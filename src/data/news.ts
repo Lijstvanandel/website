@@ -51,6 +51,11 @@ export interface NewsItem {
   podcastAppleUrl?: string;
   // Media retention & ThruPlay stats (25%, 50%, 75%, 100%)
   mediaStats?: NewsMediaStats;
+  // Verdiepend onderliggend brondocument (.PDF)
+  sourceDocumentUrl?: string;
+  sourceDocumentName?: string;
+  sourceDocumentTitle?: string;
+  sourceDocumentSize?: string;
   // Gekoppelde standpunten (/standpunten)
   linkedStandpunten?: LinkedStandpuntItem[];
 }

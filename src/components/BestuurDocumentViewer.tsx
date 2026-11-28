@@ -30,12 +30,16 @@ interface BestuurDocumentViewerProps {
   document: BestuurDocViewerItem | null;
   isOpen: boolean;
   onClose: () => void;
+  detailsLabel?: string;
+  footerNote?: string;
 }
 
 export const BestuurDocumentViewer: React.FC<BestuurDocumentViewerProps> = ({
   document,
   isOpen,
   onClose,
+  detailsLabel = "Document Details",
+  footerNote = "Officieel partijdocument van Onafhankelijk Steenwijkerland conform verenigingsstatuten.",
 }) => {
   const [isFullscreen, setIsFullscreen] = useState(false);
 
@@ -184,7 +188,7 @@ export const BestuurDocumentViewer: React.FC<BestuurDocumentViewerProps> = ({
           <div className="w-full md:w-80 border-t md:border-t-0 md:border-l border-border bg-card p-4 overflow-y-auto shrink-0 flex flex-col gap-4 text-xs">
             <div>
               <span className="text-[10px] uppercase font-bold tracking-wider text-accent block mb-1">
-                Document Details
+                {detailsLabel}
               </span>
               <h4 className="font-semibold text-foreground text-sm leading-snug">
                 {document.titel}
@@ -228,9 +232,7 @@ export const BestuurDocumentViewer: React.FC<BestuurDocumentViewerProps> = ({
             <div className="mt-auto pt-4 border-t border-border/60">
               <div className="p-3 rounded-lg bg-accent/5 border border-accent/20 flex items-start gap-2 text-[11px] text-muted-foreground">
                 <ShieldCheck className="w-4 h-4 text-accent shrink-0 mt-0.5" />
-                <span>
-                  Officieel partijdocument van Onafhankelijk Steenwijkerland conform verenigingsstatuten.
-                </span>
+                <span>{footerNote}</span>
               </div>
             </div>
           </div>

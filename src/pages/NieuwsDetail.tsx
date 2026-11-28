@@ -29,6 +29,8 @@ import {
   LogIn,
   Flag,
   Send,
+  FileText,
+  Download,
 } from "lucide-react";
 import { toast } from "sonner";
 import { NewsItem, NewsMediaStats } from "@/data/news";
@@ -37,6 +39,8 @@ import { useAuth } from "@/context/AuthContext";
 import { ShareDialog } from "@/components/ShareDialog";
 import { InteractiveArticleRenderer } from "@/components/InteractiveArticleRenderer";
 import { ChromecastButton } from "@/components/ChromecastButton";
+import { BestuurDocumentViewer } from "@/components/BestuurDocumentViewer";
+import { getSafeDocumentUrl } from "@/lib/documentUrl";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -63,6 +67,7 @@ export default function NieuwsDetail() {
   const [loading, setLoading] = useState<boolean>(true);
   const [notFound, setNotFound] = useState<boolean>(false);
   const [shareDialogOpen, setShareDialogOpen] = useState<boolean>(false);
+  const [sourcePdfViewerOpen, setSourcePdfViewerOpen] = useState<boolean>(false);
   const [isGooglePrefVisible, setIsGooglePrefVisible] = useState<boolean>(() => {
     try {
       return (
@@ -270,6 +275,7 @@ export default function NieuwsDetail() {
   useEffect(() => {
     setLoading(true);
     setNotFound(false);
+    setSourcePdfViewerOpen(false);
     fetch(`/api/news/${id}`)
       .then(async (res) => {
         if (!res.ok) {
@@ -1318,6 +1324,58 @@ export default function NieuwsDetail() {
                 <InteractiveArticleRenderer content={article.content || ""} />
               </div>
 
+              {/* Onderliggend verdiepend brondocument (.PDF) — uitsluitend zichtbaar indien gekoppeld */}
+              {article.sourceDocumentUrl && (
+                <div className="mb-10 rounded-2xl border border-accent/35 bg-gradient-to-br from-accent/10 via-card to-card p-5 sm:p-6 shadow-sm">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-accent/15 border border-accent/30 flex items-center justify-center text-accent shrink-0 mt-0.5">
+                        <FileText className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-accent/15 text-accent border border-accent/30">
+                            Verdiepend Brondocument (.PDF)
+                          </span>
+                          {article.sourceDocumentSize && (
+                            <span className="text-[11px] font-mono text-muted-foreground">
+                              {article.sourceDocumentSize}
+                            </span>
+                          )}
+                        </div>
+                        <h2 className="font-display text-lg sm:text-xl font-bold text-foreground leading-snug">
+                          {article.sourceDocumentTitle || article.sourceDocumentName || "Onderliggend brondocument"}
+                        </h2>
+                        <p className="text-xs text-muted-foreground leading-relaxed">
+                          Bekijk het volledige onderliggende document direct in de geïntegreerde PDF-viewer
+                          {article.sourceDocumentName ? ` (${article.sourceDocumentName})` : ""}.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Button
+                        type="button"
+                        onClick={() => setSourcePdfViewerOpen(true)}
+                        className="bg-accent text-accent-foreground hover:bg-accent/90 font-semibold text-xs uppercase tracking-wider shadow-xs cursor-pointer"
+                      >
+                        <Eye className="w-4 h-4 mr-1.5" />
+                        Bekijk in PDF-viewer
+                      </Button>
+                      <a
+                        href={getSafeDocumentUrl(article.sourceDocumentUrl, article.sourceDocumentName)}
+                        download={article.sourceDocumentName || "brondocument.pdf"}
+                        className="inline-flex items-center justify-center h-9 w-9 rounded-md border border-border bg-background text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                        title="Download PDF-brondocument"
+                        aria-label="Download PDF-brondocument"
+                      >
+                        <Download className="w-4 h-4" />
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Gekoppeld(e) Standpunt(en) (in identieke kaartstijl als /video/1008) */}
               {linkedStandpuntenDetails.length > 0 && (
                 <div className="pt-8 border-t border-border space-y-4 mb-8">
@@ -1562,6 +1620,32 @@ export default function NieuwsDetail() {
         url={window.location.href}
         imageUrl={article.headerUrl || article.thumbnailUrl || article.image}
       />
+
+      {article.sourceDocumentUrl && (!isMembersOnly || hasMemberAccess) && (
+        <BestuurDocumentViewer
+          isOpen={sourcePdfViewerOpen}
+          onClose={() => setSourcePdfViewerOpen(false)}
+          detailsLabel="Brondocument Details"
+          footerNote="Onderliggend verdiepend brondocument bij dit nieuwsartikel van Onafhankelijk Steenwijkerland."
+          document={{
+            id: article.id,
+            titel: article.sourceDocumentTitle || article.sourceDocumentName || article.title,
+            beschrijving: `Onderliggend verdiepend brondocument bij het artikel "${article.title}".`,
+            category: article.category || "Nieuws",
+            fileUrl: article.sourceDocumentUrl,
+            fileName: article.sourceDocumentName,
+            fileSize: article.sourceDocumentSize,
+            datum:
+              article.createdAt || article.date
+                ? new Date((article.createdAt || article.date) as string).toLocaleDateString("nl-NL", {
+                    day: "numeric",
+                    month: "long",
+                    year: "numeric",
+                  })
+                : undefined,
+          }}
+        />
+      )}
     </div>
   );
 }

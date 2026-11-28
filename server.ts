@@ -2221,6 +2221,8 @@ const storage = multer.diskStorage({
       subfolder = url.includes('/podcasts') ? 'public/uploads/podcasts' : 'public/uploads/videos';
     } else if (url.includes('/dataproduct') || file.fieldname === 'dataproduct' || file.originalname.toLowerCase().endsWith('.html') || file.originalname.toLowerCase().endsWith('.htm')) {
       subfolder = 'public/uploads/dataproducts';
+    } else if (file.fieldname === 'sourceDocument') {
+      subfolder = 'public/uploads/documents';
     } else if (url.includes('/news') || url.includes('/upload-image') || file.fieldname === 'image') {
       subfolder = 'public/uploads/news';
     } else if (url.includes('/events')) {
@@ -2852,7 +2854,10 @@ async function startServer() {
     for (const p of candidatePaths) {
       const resolved = path.resolve(p);
       // Strictly verify that the path is safely contained within public or dist root
-      if (!resolved.startsWith(allowedPublicRoot) && !resolved.startsWith(allowedDistRoot)) {
+      if (
+        !resolved.startsWith(allowedPublicRoot + path.sep) &&
+        !resolved.startsWith(allowedDistRoot + path.sep)
+      ) {
         continue;
       }
 
@@ -9396,11 +9401,83 @@ async function startServer() {
     res.json(publicArticle);
   });
 
+  function validateAndFormatUploadedSourcePdf(file: Express.Multer.File): {
+    valid: boolean;
+    error?: string;
+    sizeLabel: string;
+    safeOriginalName: string;
+  } {
+    const allowedDocsRoot = path.resolve(path.join(process.cwd(), "public", "uploads", "documents"));
+    const resolvedFilePath = path.resolve(file.path || "");
+    const safeRemoveIfInside = () => {
+      try {
+        if (resolvedFilePath.startsWith(allowedDocsRoot + path.sep) && fs.existsSync(resolvedFilePath)) {
+          fs.unlinkSync(resolvedFilePath);
+        }
+      } catch {
+        // Ignore cleanup failure
+      }
+    };
+
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    if (ext !== ".pdf") {
+      safeRemoveIfInside();
+      return {
+        valid: false,
+        error: "Alleen PDF-bestanden (.pdf) zijn toegestaan als verdiepend brondocument.",
+        sizeLabel: "",
+        safeOriginalName: "",
+      };
+    }
+
+    if (!resolvedFilePath.startsWith(allowedDocsRoot + path.sep) || !fs.existsSync(resolvedFilePath)) {
+      return {
+        valid: false,
+        error: "Geüpload brondocument kon niet veilig worden opgeslagen.",
+        sizeLabel: "",
+        safeOriginalName: "",
+      };
+    }
+
+    try {
+      const fd = fs.openSync(resolvedFilePath, "r");
+      const headerBuf = Buffer.alloc(5);
+      const bytesRead = fs.readSync(fd, headerBuf, 0, 5, 0);
+      fs.closeSync(fd);
+      if (bytesRead < 5 || headerBuf.toString("ascii") !== "%PDF-") {
+        safeRemoveIfInside();
+        return {
+          valid: false,
+          error: "Het geüploade bestand is geen geldig PDF-document.",
+          sizeLabel: "",
+          safeOriginalName: "",
+        };
+      }
+    } catch {
+      safeRemoveIfInside();
+      return {
+        valid: false,
+        error: "Kon het geüploade PDF-bestand niet verifiëren.",
+        sizeLabel: "",
+        safeOriginalName: "",
+      };
+    }
+
+    const bytes = Number(file.size) || 0;
+    const sizeLabel =
+      bytes >= 1024 * 1024
+        ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    const safeOriginalName = path.basename(file.originalname || file.filename);
+    return { valid: true, sizeLabel, safeOriginalName };
+  }
+
   app.post("/api/admin/news", requireAuth, requireAdmin, upload.fields([
     { name: 'thumbnail', maxCount: 1 },
     { name: 'header', maxCount: 1 },
     { name: 'video', maxCount: 1 },
     { name: 'podcastAudio', maxCount: 1 },
+    { name: 'sourceDocument', maxCount: 1 },
   ]), (req: any, res: any) => {
     const db = getDb();
     const {
@@ -9426,6 +9503,7 @@ async function startServer() {
       podcastViews,
       membersOnly,
       isMembersOnly,
+      sourceDocumentTitle,
     } = req.body;
     const files = req.files as { [fieldname: string]: Express.Multer.File[] };
     const thumbnailUrl = files?.['thumbnail']?.[0] ? `/uploads/news/${files['thumbnail'][0].filename}` : '';
@@ -9433,8 +9511,28 @@ async function startServer() {
 
     const videoFile = files?.['video']?.[0];
     const podcastAudioFile = files?.['podcastAudio']?.[0];
+    const sourceDocumentFile = files?.['sourceDocument']?.[0];
     if (videoFile) mirrorUploadToDist(path.join("uploads", "videos", videoFile.filename));
     if (podcastAudioFile) mirrorUploadToDist(path.join("uploads", "podcasts", podcastAudioFile.filename));
+
+    let sourceDocumentUrl = "";
+    let sourceDocumentName = "";
+    let resolvedSourceDocTitle = "";
+    let sourceDocumentSize = "";
+    if (sourceDocumentFile) {
+      const check = validateAndFormatUploadedSourcePdf(sourceDocumentFile);
+      if (!check.valid) {
+        return res.status(400).json({ error: check.error });
+      }
+      mirrorUploadToDist(path.join("uploads", "documents", sourceDocumentFile.filename));
+      sourceDocumentUrl = `/uploads/documents/${sourceDocumentFile.filename}`;
+      sourceDocumentName = check.safeOriginalName;
+      sourceDocumentSize = check.sizeLabel;
+      resolvedSourceDocTitle =
+        typeof sourceDocumentTitle === "string" && sourceDocumentTitle.trim()
+          ? sourceDocumentTitle.trim().slice(0, 180)
+          : check.safeOriginalName.replace(/\.pdf$/i, "");
+    }
 
     const finalVideoUrl = videoFile ? `/uploads/videos/${videoFile.filename}` : (bodyVideoUrl || '');
     const finalPodcastAudioUrl = podcastAudioFile ? `/uploads/podcasts/${podcastAudioFile.filename}` : (bodyPodcastAudioUrl || '');
@@ -9498,6 +9596,11 @@ async function startServer() {
       podcastSpotifyUrl: podcastSpotifyUrl || "",
       podcastAppleUrl: podcastAppleUrl || "",
       podcastViews: Number(podcastViews) || 0,
+      // Verdiepend brondocument (.PDF)
+      sourceDocumentUrl,
+      sourceDocumentName,
+      sourceDocumentTitle: resolvedSourceDocTitle,
+      sourceDocumentSize,
       isHidden: isHidden === "true" || isHidden === true,
       membersOnly: finalMembersOnly,
       isMembersOnly: finalMembersOnly,
@@ -9515,6 +9618,7 @@ async function startServer() {
     { name: 'header', maxCount: 1 },
     { name: 'video', maxCount: 1 },
     { name: 'podcastAudio', maxCount: 1 },
+    { name: 'sourceDocument', maxCount: 1 },
   ]), (req: any, res: any) => {
     const db = getDb();
     const index = db.news.findIndex((n: any) => String(n.id) === String(req.params.id));
@@ -9543,6 +9647,8 @@ async function startServer() {
       podcastViews,
       membersOnly,
       isMembersOnly,
+      sourceDocumentTitle,
+      removeSourceDocument,
     } = req.body;
     const files = req.files as { [fieldname: string]: Express.Multer.File[] };
     const current = db.news[index];
@@ -9552,8 +9658,39 @@ async function startServer() {
 
     const videoFile = files?.['video']?.[0];
     const podcastAudioFile = files?.['podcastAudio']?.[0];
+    const sourceDocumentFile = files?.['sourceDocument']?.[0];
     if (videoFile) mirrorUploadToDist(path.join("uploads", "videos", videoFile.filename));
     if (podcastAudioFile) mirrorUploadToDist(path.join("uploads", "podcasts", podcastAudioFile.filename));
+
+    let sourceDocumentUrl = current.sourceDocumentUrl || "";
+    let sourceDocumentName = current.sourceDocumentName || "";
+    let resolvedSourceDocTitle = current.sourceDocumentTitle || "";
+    let sourceDocumentSize = current.sourceDocumentSize || "";
+
+    if (sourceDocumentFile) {
+      const check = validateAndFormatUploadedSourcePdf(sourceDocumentFile);
+      if (!check.valid) {
+        return res.status(400).json({ error: check.error });
+      }
+      mirrorUploadToDist(path.join("uploads", "documents", sourceDocumentFile.filename));
+      sourceDocumentUrl = `/uploads/documents/${sourceDocumentFile.filename}`;
+      sourceDocumentName = check.safeOriginalName;
+      sourceDocumentSize = check.sizeLabel;
+      resolvedSourceDocTitle =
+        typeof sourceDocumentTitle === "string" && sourceDocumentTitle.trim()
+          ? sourceDocumentTitle.trim().slice(0, 180)
+          : check.safeOriginalName.replace(/\.pdf$/i, "");
+    } else if (removeSourceDocument === "true" || removeSourceDocument === true) {
+      sourceDocumentUrl = "";
+      sourceDocumentName = "";
+      resolvedSourceDocTitle = "";
+      sourceDocumentSize = "";
+    } else if (sourceDocumentTitle !== undefined && sourceDocumentUrl) {
+      resolvedSourceDocTitle =
+        typeof sourceDocumentTitle === "string" && sourceDocumentTitle.trim()
+          ? sourceDocumentTitle.trim().slice(0, 180)
+          : (sourceDocumentName || "").replace(/\.pdf$/i, "");
+    }
 
     const finalVideoUrl = videoFile
       ? `/uploads/videos/${videoFile.filename}`
@@ -9639,6 +9776,11 @@ async function startServer() {
       podcastSpotifyUrl: podcastSpotifyUrl !== undefined ? podcastSpotifyUrl : (current.podcastSpotifyUrl || ''),
       podcastAppleUrl: podcastAppleUrl !== undefined ? podcastAppleUrl : (current.podcastAppleUrl || ''),
       podcastViews: podcastViews !== undefined ? Number(podcastViews) : (current.podcastViews || 0),
+      // Verdiepend brondocument (.PDF)
+      sourceDocumentUrl,
+      sourceDocumentName,
+      sourceDocumentTitle: resolvedSourceDocTitle,
+      sourceDocumentSize,
       isHidden: parsedIsHidden,
       membersOnly: parsedMembersOnly,
       isMembersOnly: parsedMembersOnly,
