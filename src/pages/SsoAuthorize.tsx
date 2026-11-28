@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/context/AuthContext";
 import { safeJson } from "@/lib/api";
+import { useFeatureFlags } from "@/lib/featureFlags";
 
 interface ClientInfo {
   clientId: string;
@@ -29,6 +30,7 @@ interface ClientInfo {
 export default function SsoAuthorize() {
   const [searchParams] = useSearchParams();
   const { user, token, isAuthenticated, loading: authLoading, login, logout } = useAuth();
+  const features = useFeatureFlags();
 
   const clientId = searchParams.get("client_id") || "osl-dataproduct";
   const redirectUri = searchParams.get("redirect_uri") || "";
@@ -68,6 +70,10 @@ export default function SsoAuthorize() {
 
   // 1. Validate client_id and redirect_uri against server allowlist
   useEffect(() => {
+    if (!features.ssoDataproducts) {
+      setClientCheckLoading(false);
+      return;
+    }
     let mounted = true;
     setClientCheckLoading(true);
     setClientError(null);
@@ -105,7 +111,7 @@ export default function SsoAuthorize() {
     return () => {
       mounted = false;
     };
-  }, [clientId, redirectUri]);
+  }, [clientId, redirectUri, features.ssoDataproducts]);
 
   // Complete the authorization code return (popup postMessage or full redirect)
   const completeCallback = useCallback(
@@ -189,6 +195,7 @@ export default function SsoAuthorize() {
   // Log SSO prompt open (tracks anonymous/non-member visits even if user closes popup)
   useEffect(() => {
     if (
+      !features.ssoDataproducts ||
       authLoading ||
       clientCheckLoading ||
       clientError ||
@@ -236,6 +243,7 @@ export default function SsoAuthorize() {
   // Auto-authorize existing logged-in OSL sessions seamlessly
   useEffect(() => {
     if (
+      !features.ssoDataproducts ||
       authLoading ||
       clientCheckLoading ||
       clientError ||
@@ -340,6 +348,25 @@ export default function SsoAuthorize() {
     }
     window.location.href = "/";
   };
+
+  if (!features.ssoDataproducts) {
+    return (
+      <div className="min-h-screen stadium-bg flex flex-col items-center justify-center p-4 sm:p-6">
+        <div className="w-full max-w-md bg-card border border-accent/25 rounded-xl shadow-2xl p-6 text-center space-y-4">
+          <Lock className="w-10 h-10 text-muted-foreground mx-auto" />
+          <h1 className="font-display text-2xl text-foreground">SSO &amp; Dataproducten uitgeschakeld</h1>
+          <p className="text-xs text-muted-foreground">
+            De centrale Single Sign-On koppeling voor externe dataproducten is momenteel uitgeschakeld.
+          </p>
+          <Link to="/" className="block">
+            <Button className="w-full bg-primary hover:bg-primary/90 text-primary-foreground">
+              Terug naar de website
+            </Button>
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen stadium-bg flex flex-col items-center justify-center p-4 sm:p-6">

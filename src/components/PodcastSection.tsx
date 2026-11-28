@@ -19,13 +19,15 @@ import { ChromecastButton } from "./ChromecastButton";
 import { PodcastItem } from "@/types/podcast";
 import { useAuth } from "@/context/AuthContext";
 import { getInitialPublicSnapshot } from "@/lib/publicSnapshotClient";
+import { useFeatureFlags } from "@/lib/featureFlags";
 
 export function PodcastSection() {
   const { user, isAuthenticated } = useAuth();
+  const features = useFeatureFlags();
   
   // Hydrate immediately from initial public snapshot for 0ms initial render
   const initialSnapshot = getInitialPublicSnapshot();
-  const initialPodcasts = (initialSnapshot?.podcasts && Array.isArray(initialSnapshot.podcasts) && initialSnapshot.podcasts.length > 0)
+  const initialPodcasts = features.podcasts && initialSnapshot?.podcasts && Array.isArray(initialSnapshot.podcasts) && initialSnapshot.podcasts.length > 0
     ? (initialSnapshot.podcasts as PodcastItem[])
     : [];
 
@@ -59,8 +61,12 @@ export function PodcastSection() {
   );
 
   useEffect(() => {
+    if (!features.podcasts) {
+      setLoading(false);
+      return;
+    }
     fetchPodcasts();
-  }, []);
+  }, [features.podcasts]);
 
   const fetchPodcasts = async () => {
     try {
@@ -108,6 +114,10 @@ export function PodcastSection() {
         );
 
   const activePodcast = podcasts.find((p) => p.id === activePodcastId) || null;
+
+  if (!features.podcasts) {
+    return null;
+  }
 
   const trackMilestone = (podcastId: string, milestone: "start" | "p25" | "p50" | "p75" | "p100") => {
     if (!reportedMilestones.current[podcastId]) {

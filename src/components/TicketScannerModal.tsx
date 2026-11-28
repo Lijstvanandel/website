@@ -52,6 +52,9 @@ interface TicketScanData {
     role: string;
   };
   rejectionReason?: string;
+  isPartnerTicket?: boolean;
+  originSiteId?: string;
+  originSiteName?: string;
 }
 
 interface TicketScannerModalProps {
@@ -386,7 +389,12 @@ export function TicketScannerModal({ open, onOpenChange, token }: TicketScannerM
                   <div className="font-mono text-base font-bold text-accent">
                     #{scannedTicket.ticketCode}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                    {scannedTicket.originSiteName && (
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-semibold text-xs">
+                        {scannedTicket.originSiteName}
+                      </span>
+                    )}
                     {scannedTicket.isMember ? (
                       <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold text-xs">
                         Partijlid (Gratis)

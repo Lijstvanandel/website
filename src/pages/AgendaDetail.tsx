@@ -67,6 +67,14 @@ export interface EventDetailItem {
   image?: string;
   attendees?: string[];
   isPrivateForUser?: boolean;
+  shareWithPartners?: boolean;
+  isPartnerEvent?: boolean;
+  partnerSource?: {
+    siteId: string;
+    siteName: string;
+    siteUrl?: string;
+    remoteEventId?: string;
+  };
 }
 
 export default function AgendaDetail() {
@@ -464,6 +472,16 @@ export default function AgendaDetail() {
                 Gratis toegang
               </span>
             )}
+
+            {event.isPartnerEvent && event.partnerSource?.siteName ? (
+              <span className="inline-flex items-center px-3 py-1 bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 text-xs font-semibold rounded-full">
+                Partnerpartij: {event.partnerSource.siteName}
+              </span>
+            ) : event.shareWithPartners ? (
+              <span className="inline-flex items-center px-3 py-1 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-semibold rounded-full">
+                Gezamenlijk evenement
+              </span>
+            ) : null}
           </div>
 
           {/* Event Title */}

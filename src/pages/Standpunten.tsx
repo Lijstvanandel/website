@@ -173,7 +173,7 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
         {isSelected && (
           <div className="mb-3 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-sm bg-accent text-accent-foreground text-[10px] font-bold uppercase tracking-wider">
             <BookOpen className="w-3 h-3" />
-            <span>Geopend standpunt (H{hNr}.{s.nr})</span>
+            <span>Uitgelicht standpunt (H{hNr}.{s.nr})</span>
           </div>
         )}
         <div className="flex items-start gap-3 mb-4">
@@ -474,9 +474,25 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
 
 const Standpunten = () => {
   const { user } = useAuth();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const paramHoofdstuk = searchParams.get("hoofdstuk");
   const paramStandpunt = searchParams.get("standpunt");
+  const paramStandpunten = searchParams.get("standpunten");
+
+  const highlightedStandpunten = useMemo(() => {
+    const set = new Set<number>();
+    if (paramStandpunt) {
+      const single = Number(paramStandpunt);
+      if (Number.isInteger(single) && single > 0) set.add(single);
+    }
+    if (paramStandpunten) {
+      for (const rawPart of paramStandpunten.split(",")) {
+        const n = Number(rawPart.trim());
+        if (Number.isInteger(n) && n > 0) set.add(n);
+      }
+    }
+    return set;
+  }, [paramStandpunt, paramStandpunten]);
 
   const [openIdx, setOpenIdx] = useState<number | null>(() => {
     if (paramHoofdstuk) {
@@ -497,10 +513,14 @@ const Standpunten = () => {
       const h = Number(paramHoofdstuk) - 1;
       if (h >= 0 && h < 10) {
         setOpenIdx(h);
+        const chapter = hoofdstukken[h];
+        const firstHighlighted = chapter?.standpunten.find((s) => highlightedStandpunten.has(s.nr))?.nr;
+        const targetStandpuntNr = firstHighlighted ?? (paramStandpunt ? Number(paramStandpunt) : null);
+
         const scrollTarget = () => {
           requestAnimationFrame(() => {
-            if (paramStandpunt) {
-              const el = document.getElementById(`standpunt-h${paramHoofdstuk}-s${paramStandpunt}`);
+            if (targetStandpuntNr) {
+              const el = document.getElementById(`standpunt-h${paramHoofdstuk}-s${targetStandpuntNr}`);
               if (el) {
                 el.scrollIntoView({ behavior: "smooth", block: "center" });
               }
@@ -518,7 +538,7 @@ const Standpunten = () => {
         };
       }
     }
-  }, [paramHoofdstuk, paramStandpunt]);
+  }, [paramHoofdstuk, paramStandpunt, highlightedStandpunten]);
 
   useEffect(() => {
     // Ophalen van dynamische video's, fractieleden en nieuws
@@ -637,6 +657,39 @@ const Standpunten = () => {
                       ))}
                     </div>
                   )}
+                  {Number(paramHoofdstuk) === h.nr && highlightedStandpunten.size > 0 && (
+                    <div
+                      className={`${
+                        remainingParagraphs.length > 0 ? "" : "mt-5"
+                      } mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xs border border-accent/40 bg-accent/10 px-4 py-2.5 text-xs`}
+                    >
+                      <div className="flex items-center gap-2 text-foreground">
+                        <BookOpen className="w-4 h-4 text-accent shrink-0" />
+                        <span>
+                          Uitgelicht uit speerpunt:{" "}
+                          <strong className="tabular-nums">
+                            {h.standpunten.filter((s) => highlightedStandpunten.has(s.nr)).length}{" "}
+                            {h.standpunten.filter((s) => highlightedStandpunten.has(s.nr)).length === 1
+                              ? "standpunt"
+                              : "standpunten"}
+                          </strong>{" "}
+                          gemarkeerd in dit hoofdstuk
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = new URLSearchParams(searchParams);
+                          next.delete("standpunt");
+                          next.delete("standpunten");
+                          setSearchParams(next, { replace: true });
+                        }}
+                        className="text-[11px] font-semibold uppercase tracking-wider text-accent hover:underline whitespace-nowrap shrink-0"
+                      >
+                        Wis markering
+                      </button>
+                    </div>
+                  )}
                   <div
                     className={`${
                       remainingParagraphs.length > 0 ? "" : "border-t border-accent/20 pt-6"
@@ -657,7 +710,7 @@ const Standpunten = () => {
                           dynamicVideos={standpuntVideos}
                           fractieleden={fractieleden}
                           newsItems={newsItems}
-                          isSelected={Number(paramHoofdstuk) === h.nr && Number(paramStandpunt) === s.nr}
+                          isSelected={Number(paramHoofdstuk) === h.nr && highlightedStandpunten.has(s.nr)}
                         />
                       );
                     })}

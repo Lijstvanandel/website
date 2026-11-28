@@ -166,39 +166,90 @@ export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
     setTimeout(() => setCopiedQuoteId(null), 2000);
   };
 
-  // Helper to open document at exact page
-  const handleVerifyAtPage = (filename: string, page: number, quote?: string) => {
-    // Look if there's an original document in the agenda topic with a matching title or filename
-    const cleanFilename = filename.toLowerCase().replace(/\.pdf$/i, "");
+  // Helper to normalize external municipal URLs into same-origin PDF proxy URLs
+  const normalizeToViewerUrl = (rawUrl: string | undefined, docTitle: string, filename: string, docId?: string): string => {
+    const trimmed = (rawUrl || "").trim();
+    if (!trimmed || trimmed.startsWith("/uploads/fractiestukken/")) {
+      const params = new URLSearchParams();
+      if (docId) params.set("documentId", docId);
+      if (docTitle) params.set("title", docTitle);
+      if (filename) params.set("filename", filename);
+      return `/api/council/document-proxy?${params.toString()}`;
+    }
+    if (trimmed.startsWith("/api/council/document-proxy") || trimmed.startsWith("/uploads/documents/") || trimmed.startsWith("/uploads/stemgedrag/") || trimmed.startsWith("/uploads/research/")) {
+      return trimmed;
+    }
+    const resolvedExternal = trimmed.startsWith("/")
+      ? `https://steenwijkerland.bestuurlijkeinformatie.nl${trimmed}`
+      : trimmed;
+    if (resolvedExternal.startsWith("http://") || resolvedExternal.startsWith("https://")) {
+      const params = new URLSearchParams({
+        url: resolvedExternal,
+        title: docTitle,
+        filename,
+      });
+      if (docId) params.set("documentId", docId);
+      return `/api/council/document-proxy?${params.toString()}`;
+    }
+    return trimmed;
+  };
+
+  // Helper to open real document at exact page
+  const handleVerifyAtPage = (
+    filename: string,
+    page: number,
+    quote?: string,
+    explicitUrl?: string,
+    explicitTitle?: string
+  ) => {
+    const normStr = (s: string) => s.toLowerCase().replace(/\.pdf$/i, "").replace(/[^a-z0-9]+/g, " ").trim();
+    const cleanTarget = normStr(filename);
+
     const matchingTopicDoc = topic.documents?.find((d) => {
-      const cleanTitle = d.title.toLowerCase().replace(/\.pdf$/i, "");
-      // Check if title or id matches
+      const cleanTitle = normStr(d.title || "");
       return (
-        cleanTitle.includes(cleanFilename) ||
-        cleanFilename.includes(cleanTitle) ||
-        d.id === filename
+        d.id === filename ||
+        (cleanTitle && cleanTarget && (cleanTitle === cleanTarget || cleanTitle.includes(cleanTarget) || cleanTarget.includes(cleanTitle)))
       );
     });
 
-    let targetUrl = `/uploads/fractiestukken/${encodeURIComponent(filename)}`;
-    let docTitle = filename.replace(/\.pdf$/i, "").replace(/^[\d\s.\-_]+/, "");
-    
-    if (matchingTopicDoc) {
-      targetUrl = matchingTopicDoc.url || targetUrl;
-      docTitle = matchingTopicDoc.title;
-    }
+    const matchingArchiveDoc = dossier?.gefilterdeDocumenten?.find((d) => {
+      const cleanArchiveFile = normStr(d.filename || "");
+      const cleanArchiveTitle = normStr(d.title || "");
+      return (
+        (cleanArchiveFile && (cleanArchiveFile === cleanTarget || cleanArchiveFile.includes(cleanTarget) || cleanTarget.includes(cleanArchiveFile))) ||
+        (cleanArchiveTitle && (cleanArchiveTitle === cleanTarget || cleanArchiveTitle.includes(cleanTarget) || cleanTarget.includes(cleanArchiveTitle)))
+      );
+    });
 
-    // Construct MemberDocument object for viewer
+    const docTitle =
+      explicitTitle ||
+      matchingTopicDoc?.title ||
+      matchingArchiveDoc?.title ||
+      filename.replace(/\.pdf$/i, "").replace(/^[\d\s.\-_]+/, "");
+
+    const candidateUrl =
+      (explicitUrl && !explicitUrl.startsWith("/uploads/fractiestukken/") ? explicitUrl : undefined) ||
+      matchingTopicDoc?.url ||
+      (matchingArchiveDoc?.url && !matchingArchiveDoc.url.startsWith("/uploads/fractiestukken/") ? matchingArchiveDoc.url : undefined);
+
+    const targetUrl = normalizeToViewerUrl(
+      candidateUrl,
+      docTitle,
+      matchingArchiveDoc?.filename || filename,
+      matchingTopicDoc?.id
+    );
+
     const docObj: MemberDocument = {
       id: matchingTopicDoc?.id || `doc_verify_${filename.replace(/\W+/g, "_")}`,
       title: docTitle,
       fileUrl: targetUrl,
       fileType: "pdf",
       classification: matchingTopicDoc ? "openbaar" : "intern",
-      description: quote ? `Verificatiepassage pagina ${page}: "${quote.slice(0, 80)}..."` : `Bronverificatie pagina ${page}`,
-      pageCount: Math.max(page, 16),
+      description: quote ? `Verificatiepassage pagina ${page}: "${quote.slice(0, 120)}"` : `Bronverificatie pagina ${page}`,
+      pageCount: Math.max(page, 1),
       uploadedAt: new Date().toISOString(),
-      uploadedBy: matchingTopicDoc ? "iBabs Steenwijkerland" : "Gemeente Steenwijkerland",
+      uploadedBy: matchingTopicDoc ? "iBabs Steenwijkerland" : "Gemeente Steenwijkerland (Raadsarchief)",
       tags: ["Ondersteuningsdossier", "Verificatie"],
     };
 
@@ -440,7 +491,7 @@ export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
               </div>
 
               <div className="pt-3 border-t border-border/50 text-[10.5px] text-muted-foreground">
-                Bronkoppeling: Woonagenda, Omgevingsvisie &amp; eerdere raadsbesluiten.
+                Bronkoppeling: Actuele vergaderstukken &amp; onderwerpspecifiek raadsarchief.
               </div>
             </div>
 
@@ -514,11 +565,11 @@ export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
                               type="button"
                               size="sm"
                               variant="outline"
-                              onClick={() => handleVerifyAtPage(item.sourceDocName, item.page, item.quote)}
+                              onClick={() => handleVerifyAtPage(item.sourceDocName, item.page, item.quote, item.sourceDocUrl)}
                               className="h-6 text-[10.5px] px-2.5 rounded border-accent/40 bg-accent/10 hover:bg-accent/20 text-accent font-semibold flex items-center gap-1 shadow-2xs"
                             >
                               <CheckCircle2 className="w-3 h-3 text-accent" />
-                              <span>Click-to-Verify (Pagina {item.page})</span>
+                              <span>Bekijk document (Pagina {item.page})</span>
                             </Button>
                           </div>
                         </div>
@@ -528,7 +579,7 @@ export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
                           <div className="p-2 rounded bg-background/80 border border-dashed border-rose-500/30 space-y-1">
                             <div className="flex items-center justify-between text-[10.5px]">
                               <span className="font-semibold text-rose-600 dark:text-rose-400 truncate max-w-[170px]" title={item.contradictionWith.sourceDocName}>
-                                ⚖️ Tegenover: {item.contradictionWith.sourceDocName}
+                                ⚖️ Archiefstuk: {item.contradictionWith.sourceDocName}
                               </span>
                               <span className="text-muted-foreground font-mono">
                                 Pagina {item.contradictionWith.page}
@@ -543,11 +594,18 @@ export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
                                 type="button"
                                 size="sm"
                                 variant="outline"
-                                onClick={() => handleVerifyAtPage(item.contradictionWith!.sourceDocName, item.contradictionWith!.page, item.contradictionWith!.quote)}
+                                onClick={() =>
+                                  handleVerifyAtPage(
+                                    item.contradictionWith!.sourceDocName,
+                                    item.contradictionWith!.page,
+                                    item.contradictionWith!.quote,
+                                    item.contradictionWith!.sourceDocUrl
+                                  )
+                                }
                                 className="h-6 text-[10.5px] px-2.5 rounded border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 font-semibold flex items-center gap-1"
                               >
                                 <ExternalLink className="w-3 h-3" />
-                                <span>Verifieer Pagina {item.contradictionWith.page}</span>
+                                <span>Bekijk archiefstuk</span>
                               </Button>
                             </div>
                           </div>
@@ -816,7 +874,7 @@ export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() => handleVerifyAtPage(doc.filename, 1)}
+                      onClick={() => handleVerifyAtPage(doc.filename, 1, undefined, doc.url, doc.title)}
                       className="h-7 w-7 p-0 shrink-0 text-accent hover:bg-accent/10"
                       title="Bekijk archiefstuk"
                     >

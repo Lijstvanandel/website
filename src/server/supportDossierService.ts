@@ -1,40 +1,33 @@
 import fs from "fs";
 import path from "path";
-import { PDFDocument, rgb, StandardFonts, degrees } from "pdf-lib";
 import { GoogleGenAI } from "@google/genai";
 import {
   CouncilAgendaTopic,
-  CouncilDocument,
   SupportDossier,
   DossierEvidenceItem,
   FactionControlQuestion,
 } from "../types/council.js";
 import { Dossier, DossierDocument } from "../types/dossier.js";
-import { slugify, createCustomDossier, updateDossier, getAllDossiers } from "./dossierManager.js";
+import {
+  slugify,
+  createCustomDossier,
+  updateDossier,
+  getAllDossiers,
+  cleanDocumentTitle,
+  physicalFilesCache,
+} from "./dossierManager.js";
 import { getDbFromSqlite, saveDbToSqlite, persistSqlite } from "./sqliteDatabase.js";
-import { getDocumentContent, getCouncilDocumentContent, normalizeForSearch } from "./documentTextExtractor.js";
+import { getCouncilDocumentContent } from "./documentTextExtractor.js";
 import { scanTopicDocumentsAndMatchStandpunten } from "./standpuntScannerService.js";
 import { sanitizeTextForGemini } from "./bulkClassificationService.js";
-import { cleanDocumentTitle, physicalFilesCache } from "./dossierManager.js";
 import { OTHER_PARTIES_MANIFESTOS, getOtherPartiesManifestoPromptContext } from "../data/otherPartiesPrograms.js";
 import { buildFactionControlQuestionsForTopic } from "../lib/standpuntMatcher.js";
 
-const METADATA_PATH = path.join(process.cwd(), "public", "data", "raadsstukken_metadata_tussentijds.json");
+const MASTER_METADATA_PATH = path.join(process.cwd(), "public", "uploads", "documents", "raadsstukken_metadata_master.json");
+const TUSSENTIJDS_METADATA_PATH = path.join(process.cwd(), "public", "data", "raadsstukken_metadata_tussentijds.json");
 const UPLOADS_DOCS_DIR = path.join(process.cwd(), "public", "uploads", "documents");
-const UPLOADS_FRACTIE_DIR = path.join(process.cwd(), "public", "uploads", "fractiestukken");
 const DIST_UPLOADS_DOCS_DIR = path.join(process.cwd(), "dist", "uploads", "documents");
-const DIST_UPLOADS_FRACTIE_DIR = path.join(process.cwd(), "dist", "uploads", "fractiestukken");
-
-// Ensure target upload directories exist
-[UPLOADS_DOCS_DIR, UPLOADS_FRACTIE_DIR, DIST_UPLOADS_DOCS_DIR, DIST_UPLOADS_FRACTIE_DIR].forEach((dir) => {
-  try {
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-  } catch (err) {
-    console.warn(`[SUPPORT DOSSIER] Directory create error for ${dir}:`, err);
-  }
-});
+const BASE_STEENWIJK = "https://steenwijkerland.bestuurlijkeinformatie.nl";
 
 // Lazy Gemini client
 let geminiClient: GoogleGenAI | null = null;
@@ -52,29 +45,371 @@ function getGemini(): GoogleGenAI | null {
   return geminiClient;
 }
 
-// In-memory cache of raw metadata
+// In-memory cache of combined raw metadata (master + tussentijds)
 let metadataCache: any[] | null = null;
 export function getRawMetadata(): any[] {
   if (metadataCache) return metadataCache;
-  try {
-    if (fs.existsSync(METADATA_PATH)) {
-      const raw = fs.readFileSync(METADATA_PATH, "utf-8");
-      metadataCache = JSON.parse(raw);
-      return metadataCache || [];
+  const combined: any[] = [];
+  const seenIds = new Set<string>();
+
+  for (const metaPath of [MASTER_METADATA_PATH, TUSSENTIJDS_METADATA_PATH]) {
+    try {
+      if (fs.existsSync(metaPath)) {
+        const raw = fs.readFileSync(metaPath, "utf-8");
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            const key = String(item.id || item.bestand_url || item.bestandsnaam || "").toLowerCase().trim();
+            if (!key || seenIds.has(key)) continue;
+            seenIds.add(key);
+            combined.push(item);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn(`[SUPPORT DOSSIER] Kon metadata json (${path.basename(metaPath)}) niet inlezen:`, err);
     }
-  } catch (err) {
-    console.warn("[SUPPORT DOSSIER] Kon metadata json niet inlezen:", err);
   }
-  return [];
+
+  metadataCache = combined;
+  return metadataCache;
 }
 
 /**
- * Step 1: Deep Hybrid Archive & Historical Filtering
- * Scans all available sources:
- * 1. Compiled municipal dossiers (master metadata, custom dossiers, and live topics)
- * 2. Raw metadata catalog
- * 3. Physical documents cache on disk
- * Ranks them using domain knowledge, substantive topic terms, and Dutch compound matching.
+ * Resolve a real local file path or proxy URL for a document.
+ * NEVER fabricates placeholder /uploads/fractiestukken/ URLs.
+ */
+export function buildRealDocumentUrl(
+  rawUrl?: string | null,
+  title?: string | null,
+  filename?: string | null,
+  documentId?: string | null
+): string {
+  const cleanName = filename ? path.basename(filename.trim()) : "";
+
+  // 1. Check if physical file exists on disk in uploads/documents or dist/uploads/documents
+  if (cleanName) {
+    const pInfo = physicalFilesCache.get(cleanName) || physicalFilesCache.get(cleanName.toLowerCase());
+    if (pInfo?.exists) {
+      return pInfo.fileUrl || `/uploads/documents/${encodeURIComponent(cleanName)}`;
+    }
+    for (const dir of [UPLOADS_DOCS_DIR, DIST_UPLOADS_DOCS_DIR]) {
+      const candidate = path.join(dir, cleanName);
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile() && fs.statSync(candidate).size > 0) {
+        return `/uploads/documents/${encodeURIComponent(cleanName)}`;
+      }
+    }
+  }
+
+  // 2. If rawUrl is already a real local upload or valid proxy URL
+  const trimmed = (rawUrl || "").trim();
+  if (trimmed && trimmed !== "undefined" && trimmed !== "null") {
+    if (trimmed.startsWith("/api/council/document-proxy")) {
+      return trimmed;
+    }
+    if (trimmed.startsWith("/uploads/documents/") || trimmed.startsWith("/uploads/stemgedrag/") || trimmed.startsWith("/uploads/research/")) {
+      return trimmed;
+    }
+    let resolvedExternal = trimmed;
+    if (resolvedExternal.startsWith("/")) {
+      if (!resolvedExternal.startsWith("/uploads/") && !resolvedExternal.startsWith("/public/")) {
+        resolvedExternal = `${BASE_STEENWIJK}${resolvedExternal}`;
+      }
+    }
+    if (resolvedExternal.startsWith("http://") || resolvedExternal.startsWith("https://")) {
+      const params = new URLSearchParams();
+      params.set("url", resolvedExternal);
+      if (documentId) params.set("documentId", documentId);
+      if (title) params.set("title", title);
+      if (cleanName) params.set("filename", cleanName);
+      return `/api/council/document-proxy?${params.toString()}`;
+    }
+  }
+
+  // 3. Fallback: if we have a valid external documentId (GUID or Notubiz ID)
+  if (documentId && /^[0-9a-f-]{8,}$|^\d+$/i.test(documentId.trim())) {
+    const params = new URLSearchParams();
+    params.set("documentId", documentId.trim());
+    if (title) params.set("title", title);
+    if (cleanName) params.set("filename", cleanName);
+    return `/api/council/document-proxy?${params.toString()}`;
+  }
+
+  return "";
+}
+
+/**
+ * Look up a real URL from metadata or SQLite by filename/slug/title (used by server routes to replace legacy /uploads/fractiestukken/ URLs).
+ */
+export function resolveCouncilDocumentUrlByName(filenameOrTitle: string): {
+  url: string;
+  title: string;
+  filename: string;
+} | null {
+  const raw = (filenameOrTitle || "").trim();
+  if (!raw) return null;
+  const cleanTarget = path.basename(raw).replace(/\.pdf$/i, "").toLowerCase();
+  const targetSlug = slugify(cleanTarget);
+
+  // 1. Check metadata catalog
+  const meta = getRawMetadata();
+  for (const m of meta) {
+    const fnSlug = slugify((m.bestandsnaam || "").replace(/\.pdf$/i, ""));
+    const titleSlug = slugify(m.titel || "");
+    const cleanMetaTitle = slugify(cleanDocumentTitle(m.titel || m.bestandsnaam || ""));
+    if (
+      (fnSlug && (fnSlug === targetSlug || fnSlug.includes(targetSlug) || targetSlug.includes(fnSlug))) ||
+      (titleSlug && (titleSlug === targetSlug || titleSlug.includes(targetSlug))) ||
+      (cleanMetaTitle && cleanMetaTitle === targetSlug)
+    ) {
+      const remoteUrl = m.bestand_url || m.url || m.fileUrl;
+      if (remoteUrl && typeof remoteUrl === "string" && remoteUrl.startsWith("http")) {
+        return {
+          url: remoteUrl,
+          title: m.titel || cleanDocumentTitle(m.bestandsnaam || raw),
+          filename: m.bestandsnaam || raw,
+        };
+      }
+    }
+  }
+
+  // 2. Check councilAgendaTopics in SQLite
+  try {
+    const db = getDbFromSqlite();
+    for (const t of db.councilAgendaTopics || []) {
+      for (const d of t.documents || []) {
+        const docSlug = slugify(d.title || "");
+        const docCleanSlug = slugify(cleanDocumentTitle(d.title || ""));
+        if (
+          (docSlug && (docSlug === targetSlug || docSlug.includes(targetSlug) || targetSlug.includes(docSlug))) ||
+          (docCleanSlug && docCleanSlug === targetSlug) ||
+          String(d.id || "").toLowerCase() === cleanTarget
+        ) {
+          if (d.url && typeof d.url === "string") {
+            const fullUrl = d.url.startsWith("/") ? `${BASE_STEENWIJK}${d.url}` : d.url;
+            return {
+              url: fullUrl,
+              title: d.title || raw,
+              filename: `${slugify(d.title || raw)}.pdf`,
+            };
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore sqlite lookup error
+  }
+
+  return null;
+}
+
+// Comprehensive Dutch & municipal procedural stopwords so unrelated motions/proposals NEVER cross-match
+const STOPWORDS = new Set([
+  // Dutch function words
+  "de", "het", "een", "en", "van", "voor", "op", "in", "aan", "bij", "met", "over",
+  "uit", "door", "naar", "tot", "onder", "tegen", "tussen", "om", "te", "als", "dat",
+  "die", "dit", "deze", "er", "is", "zijn", "was", "waren", "wordt", "worden", "werd",
+  "kan", "kunnen", "moet", "moeten", "mag", "mogen", "zal", "zullen", "heeft", "hebben",
+  "had", "ook", "nog", "wel", "niet", "geen", "meer", "dan", "maar", "want", "dus",
+  "alle", "alles", "veel", "weinig", "nieuw", "nieuwe", "oud", "oude", "eerste", "tweede",
+  "derde", "eigen", "grote", "kleine", "goed", "beter", "beste", "via", "per", "ter",
+  "ten", "der", "des", "inzake", "betreffende", "aangaande", "rond", "rondom", "binnen",
+  "buiten", "zonder", "tijdens", "sinds", "vanaf", "na", "vooraf", "achter", "langs",
+  "waarin", "waarbij", "waarop", "waarover", "waardoor", "waarvoor", "zoals", "indien",
+  "mits", "tenzij", "hoewel", "omdat", "zodat", "terwijl", "enkel", "alleen", "beide",
+  "hun", "zij", "wij", "ons", "onze", "u", "uw", "men", "zich", "wie", "wat", "hoe",
+  // Sizes / formats / months / days
+  "kb", "mb", "gb", "pdf", "doc", "docx", "bijl", "nr", "no", "art",
+  "januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus",
+  "september", "oktober", "november", "december", "maandag", "dinsdag", "woensdag",
+  "donderdag", "vrijdag", "zaterdag", "zondag",
+  // Municipal & council procedural terms
+  "motie", "moties", "vreemd", "orde", "dag", "amendement", "amendementen",
+  "raadsvoorstel", "raadsbesluit", "raadsbrief", "raadsinformatiebrief", "raadsmededeling",
+  "raadsmemo", "memo", "notitie", "brief", "brieven", "bijlage", "bijlagen", "stuk",
+  "stukken", "ingekomen", "agendapunt", "agenda", "vergadering", "raadsvergadering",
+  "politieke", "markt", "commissie", "oordeelvorming", "beeldvorming", "besluitvorming",
+  "bespreekstuk", "bespreekstukken", "hamerstuk", "hamerstukken", "voorstel", "voorstellen",
+  "besluit", "besluiten", "vaststellen", "vaststelling", "wijzigen", "wijziging",
+  "intrekken", "intrekking", "verordening", "verordeningen", "beleidsregel", "beleidsregels",
+  "nota", "visie", "rapport", "rapportage", "evaluatie", "plan", "programma", "verslag",
+  "notulen", "besluitenlijst", "antwoorden", "antwoord", "vragen", "vraag", "schriftelijke",
+  "artikel", "inspreektekst", "inspreker", "spreektekst", "reactie", "zienswijze", "zienswijzen",
+  "getekend", "aangenomen", "verworpen", "ingetrokken", "aangehouden", "toegezegd",
+  "concept", "definitief", "definitieve", "bijgewerkt", "geanonimiseerd", "geheim", "openbaar",
+  "gemeente", "gemeentelijk", "gemeentelijke", "gemeenteraad", "raad", "college",
+  "burgemeester", "wethouder", "portefeuillehouder", "fractie", "fracties", "voorzitter",
+  "griffier", "griffie", "steenwijkerland", "gemeentebreed", "overijssel", "nederland",
+  "jaar", "jaren", "maand", "maanden", "periode", "zaaknummer", "document", "bestand",
+  "leges", "algemeen", "algemene", "overige", "divers", "diverse", "uitvoering", "beheer",
+  "ingeschatte", "spreektijd", "minuten", "minuut", "aangemelde", "dhr", "mevr", "mw",
+  "stichting", "vereniging", "project", "regeling", "kader", "kaders", "beleid",
+  // Party names & abbreviations (so one VVD/BGL/CU motion never pulls unrelated motions by same party)
+  "bgl", "cda", "vvd", "cu", "christenunie", "d66", "cpb", "osl", "pro", "stem",
+  "pvda", "gl", "groenlinks", "sp", "pvv", "fvd", "lijst", "andel", "onafhankelijk",
+]);
+
+const COMPOUND_SUFFIXES = [
+  "verordening", "beleidsregels", "beleidsregel", "beleidsplan", "beleid", "programma",
+  "vergunningen", "vergunning", "reglement", "regeling", "subsidie", "belasting",
+  "heffing", "tarieven", "tarief", "overeenkomst", "onderzoek", "commissie",
+  "maatregelen", "maatregel", "voorziening", "voorzieningen", "fonds", "recht",
+  "zone", "plan", "nota", "visie", "wet", "gebied", "centrum", "project", "raad",
+  "beheer", "aanpak", "dag", "huis", "zorg", "hulp",
+];
+
+function stripNoiseText(raw: string): string {
+  return (raw || "")
+    .replace(/\(\s*\d+(?:[.,]\d+)?\s*(?:kb|mb|gb)\s*\)/gi, " ")
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:kb|mb|gb)\b/gi, " ")
+    .replace(/\b\d{4}_[a-z0-9&_-]+\b/gi, " ")
+    .replace(/\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b/g, " ")
+    .replace(/\b20\d{2}\b/g, " ")
+    .replace(/ingeschatte\s+spreektijd:[^\n]*/gi, " ")
+    .replace(/portefeuillehouder\s+[a-z\s-]+/gi, " ");
+}
+
+function extractDistinctiveProfile(topic: CouncilAgendaTopic): {
+  distinctiveTokens: string[];
+  distinctiveStems: string[];
+  matchedKernen: string[];
+  matchedTags: string[];
+  activeDomains: Set<string>;
+} {
+  const rawTitle = topic.title || "";
+  const rawDesc = topic.description || "";
+  const titleClean = stripNoiseText(rawTitle).toLowerCase();
+  const descClean = stripNoiseText(rawDesc).toLowerCase();
+  const docTitlesClean = (topic.documents || [])
+    .map((d) => stripNoiseText(cleanDocumentTitle(d.title || "")))
+    .join(" ")
+    .toLowerCase();
+
+  const KERNEN = [
+    "steenwijk", "blokzijl", "giethoorn", "vollenhove", "kuinre", "oldemarkt",
+    "willemsoord", "tuk", "ossenzijl", "sint jansklooster", "witte paarden",
+    "steenwijkerwold", "scheerwolde", "belt-schutsloot", "onna", "kalenberg",
+    "dwarsgracht", "muggenbeet", "baarlo", "blijdenstein", "ijsselham", "pasman",
+  ];
+
+  const DOMAIN_TERMS: Record<string, string[]> = {
+    economie_en_bedrijven: [
+      "biz", "bedrijveninvesteringszone", "investeringszone", "investeringsprogramma",
+      "visie binnenstad", "binnenstad", "ondernemersfonds", "winkeliers", "detailhandel",
+      "horeca", "bedrijventerrein", "bedrijventerreinen", "koopkracht", "vestingstad",
+      "marktverordening", "recreatie", "toerisme",
+    ],
+    wonen_en_ruimte: [
+      "woningbouw", "volkshuisvesting", "woondeal", "starterslening", "kavelsplitsing",
+      "omgevingsvisie", "omgevingsplan", "woonvisie", "woonagenda", "wooncorporatie",
+      "bestemmingsplan", "huurwoningen", "buitengebied", "voorkeursrecht",
+    ],
+    veiligheid_en_handhaving: [
+      "veiligheidsregio", "brandweer", "gevaarlijke stoffen", "ijsselland", "politie",
+      "cameratoezicht", "camerahandhaving", "apv", "ondermijning", "overlast", "boa",
+    ],
+    sociaal_en_zorg: [
+      "jeugdzorg", "jeugdhulp", "rsj", "participatiewet", "wmo", "armoede", "bijstand",
+      "ggd", "leerlingenvervoer", "schuldhulpverlening", "mantelzorg", "veteranen",
+    ],
+    financien_en_bestuur: [
+      "gemeenschappelijke regeling", "rekenkamer", "begroting", "jaarverslag",
+      "jaarrekening", "voorjaarsnota", "najaarsnota", "kadernota", "ozb",
+      "precario", "ondernemersheffing", "afvalstoffenheffing", "rioolheffing",
+    ],
+    cultuur_en_omroep: [
+      "publieke omroep", "lokale omroep", "rtv", "zendmachtiging", "erfgoed",
+      "monumenten", "beeldende kunst", "cultuurnota",
+    ],
+    mobiliteit_en_infrastructuur: [
+      "parkeren", "parkeerregulering", "parkeertarieven", "fietspad", "n333", "n334",
+      "station steenwijk", "laadpalen", "pontje", "veerpont", "vaarweg",
+    ],
+  };
+
+  const matchedKernen: string[] = [];
+  const matchedTags: string[] = [];
+  const searchArea = `${titleClean} ${docTitlesClean} ${descClean}`;
+
+  for (const kern of KERNEN) {
+    const rx = kern === "steenwijk" ? new RegExp(`\\b${kern}\\b(?!erland)`, "i") : new RegExp(`\\b${kern}\\b`, "i");
+    if (rx.test(searchArea)) {
+      const formatted = kern.charAt(0).toUpperCase() + kern.slice(1);
+      matchedKernen.push(kern);
+      if (!matchedTags.includes(formatted)) matchedTags.push(formatted);
+    }
+  }
+
+  const activeDomains = new Set<string>();
+  for (const [domain, keywords] of Object.entries(DOMAIN_TERMS)) {
+    for (const kw of keywords) {
+      const rx = kw.length <= 4 ? new RegExp(`\\b${kw}\\b`, "i") : new RegExp(`\\b${kw}`, "i");
+      if (rx.test(`${titleClean} ${docTitlesClean}`)) {
+        activeDomains.add(domain);
+        if (!matchedTags.includes(kw)) matchedTags.push(kw);
+      }
+    }
+  }
+
+  // Extract distinctive tokens primarily from topic title and clean document titles
+  const tokenize = (text: string): string[] =>
+    text
+      .replace(/[^\p{L}\p{N}\s-]/gu, " ")
+      .split(/[\s-]+/)
+      .map((w) => w.trim().toLowerCase())
+      .filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !STOPWORDS.has(w));
+
+  const titleAndDocTokens = tokenize(`${titleClean} ${docTitlesClean}`);
+  const fallbackDescTokens = titleAndDocTokens.length === 0 ? tokenize(descClean) : [];
+  const baseTokens = titleAndDocTokens.length > 0 ? titleAndDocTokens : fallbackDescTokens;
+
+  const tokenSet = new Set<string>();
+  const stemSet = new Set<string>();
+
+  for (const tok of baseTokens) {
+    tokenSet.add(tok);
+
+    // Split Dutch compound nouns (e.g., "veteranenverordening" -> "veteranen", "bouwgrond" -> ...)
+    for (const suffix of COMPOUND_SUFFIXES) {
+      if (tok.length > suffix.length + 3 && tok.endsWith(suffix)) {
+        const prefix = tok.slice(0, tok.length - suffix.length).replace(/[-s]$/, "");
+        if (prefix.length >= 4 && !STOPWORDS.has(prefix)) {
+          tokenSet.add(prefix);
+        }
+      }
+    }
+
+    // Generate conservative stem for substantive words (min 5 chars)
+    if (tok.length >= 7) {
+      let stem = tok;
+      if (stem.endsWith("heden")) stem = stem.slice(0, -5);
+      else if (stem.endsWith("ing") || stem.endsWith("tie")) stem = stem.slice(0, -3);
+      else if (stem.endsWith("en") || stem.endsWith("es")) stem = stem.slice(0, -2);
+      if (stem.length >= 5 && !STOPWORDS.has(stem)) {
+        stemSet.add(stem);
+      }
+    }
+  }
+
+  for (const tok of tokenSet) {
+    if (tok.length >= 4 && !matchedTags.includes(tok)) {
+      matchedTags.push(tok);
+    }
+  }
+
+  return {
+    distinctiveTokens: Array.from(tokenSet),
+    distinctiveStems: Array.from(stemSet),
+    matchedKernen,
+    matchedTags: matchedTags.slice(0, 12),
+    activeDomains,
+  };
+}
+
+/**
+ * Step 1: Topic-Strict Hybrid Archive Filtering
+ * Matches historical documents ONLY when they share real substantive subject matter
+ * (distinctive topic nouns, stems, or specific domain links) AND have a real verifiable PDF URL.
  */
 export function filterCandidateDocuments(topic: CouncilAgendaTopic): {
   filtered: any[];
@@ -82,38 +417,50 @@ export function filterCandidateDocuments(topic: CouncilAgendaTopic): {
 } {
   const allCandidateDocs: any[] = [];
 
-  // 1. Load from all compiled dossiers (includes master metadata, custom dossiers, live topics, disk documents)
+  // 1. Load from compiled dossiers (master metadata, custom dossiers, live topics, disk documents)
   try {
     const compiledDossiers = getAllDossiers();
-    const docsFromDossiers = compiledDossiers.flatMap((d) => (d.documents || []).map((doc) => ({
-      bestandsnaam: doc.bestandsnaam,
-      titel: doc.titel || doc.bestandsnaam,
-      dossier: d.title || doc.dossier,
-      subdossier: doc.subdossier || "",
-      entiteiten: Array.isArray(doc.entiteiten) ? doc.entiteiten.join(", ") : (doc.entiteiten || ""),
-      relaties: Array.isArray(doc.relaties) ? doc.relaties.join(", ") : (doc.relaties || ""),
-      fileUrl: doc.fileUrl,
-      fileExists: doc.fileExists,
-    })));
+    const docsFromDossiers = compiledDossiers.flatMap((d) =>
+      (d.documents || []).map((doc) => ({
+        bestandsnaam: doc.bestandsnaam,
+        titel: doc.titel || doc.bestandsnaam,
+        dossier: d.title || doc.dossier,
+        subdossier: doc.subdossier || "",
+        datum: doc.datum || "",
+        wijk_of_kern: doc.wijk_of_kern || "",
+        entiteiten: Array.isArray(doc.entiteiten) ? doc.entiteiten.join(", ") : doc.entiteiten || "",
+        relaties: Array.isArray(doc.relaties) ? doc.relaties.join(", ") : doc.relaties || "",
+        fileUrl: doc.fileUrl,
+        fileExists: doc.fileExists,
+      }))
+    );
     allCandidateDocs.push(...docsFromDossiers);
-  } catch (_e) {
+  } catch {
     // ignore
   }
 
-  // 2. Also incorporate raw metadata items
-  const rawMeta = getRawMetadata().map((m) => ({
-    bestandsnaam: m.bestandsnaam,
-    titel: m.titel || cleanDocumentTitle(m.bestandsnaam),
-    dossier: m.dossier || "Algemeen",
-    subdossier: m.subdossier || "",
-    entiteiten: m.entiteiten || "",
-    relaties: m.relaties || "",
-    fileUrl: `/uploads/documents/${encodeURIComponent(m.bestandsnaam)}`,
-    fileExists: true,
-  }));
+  // 2. Incorporate combined metadata catalog (master + tussentijds) preserving real bestand_url
+  const rawMeta = getRawMetadata().map((m) => {
+    const fn = m.bestandsnaam || `${slugify(m.titel || "document")}.pdf`;
+    const titel = m.titel || cleanDocumentTitle(fn);
+    const resolvedUrl = buildRealDocumentUrl(m.bestand_url || m.url || m.fileUrl, titel, fn, m.id?.replace(/^swl_ibabs_/, ""));
+    return {
+      bestandsnaam: fn,
+      titel,
+      dossier: m.dossier || "Algemeen",
+      subdossier: m.subdossier || "",
+      datum: m.datum || "",
+      wijk_of_kern: m.wijk_of_kern || "",
+      entiteiten: m.entiteiten || "",
+      relaties: m.relaties || "",
+      bestand_url: m.bestand_url || "",
+      fileUrl: resolvedUrl,
+      fileExists: Boolean(resolvedUrl),
+    };
+  });
   allCandidateDocs.push(...rawMeta);
 
-  // 3. Incorporate any physical documents in memory cache
+  // 3. Incorporate verified physical files on disk
   try {
     for (const [key, pInfo] of physicalFilesCache.entries()) {
       if (!pInfo.exists) continue;
@@ -124,552 +471,340 @@ export function filterCandidateDocuments(topic: CouncilAgendaTopic): {
         titel: cleanTitle,
         dossier: "Bestuur, Financiën & Juridische Zaken",
         subdossier: cleanTitle,
-        entiteiten: "Gemeenteraad Steenwijkerland",
-        relaties: `Fysiek document: ${cleanTitle}`,
+        datum: "",
+        wijk_of_kern: "",
+        entiteiten: "",
+        relaties: "",
         fileUrl: pInfo.fileUrl || `/uploads/documents/${encodeURIComponent(key)}`,
         fileExists: true,
       });
     }
-  } catch (_e) {
+  } catch {
     // ignore
   }
 
-  // Deduplicate candidates by unique filename and clean title
-  const deduplicated: any[] = [];
-  const seenKeys = new Set<string>();
+  // Normalize URLs & deduplicate (prefer entries that have a real resolved URL)
+  const dedupMap = new Map<string, any>();
   for (const doc of allCandidateDocs) {
+    const resolvedUrl = buildRealDocumentUrl(doc.bestand_url || doc.fileUrl, doc.titel, doc.bestandsnaam);
+    if (!resolvedUrl) continue; // Only keep documents that actually exist or have a real source URL!
+
     const rawKey = (doc.bestandsnaam || doc.titel || "").toLowerCase().trim();
     const baseKey = path.basename(rawKey);
-    if (!rawKey || seenKeys.has(rawKey) || seenKeys.has(baseKey)) continue;
-    seenKeys.add(rawKey);
-    seenKeys.add(baseKey);
-    deduplicated.push(doc);
-  }
-
-  // Filter out the CURRENT topic's own documents so they are not treated as historical archive documents
-  const topicDocIdentifiers = new Set<string>();
-  (topic.documents || []).forEach((d) => {
-    if (d.title) {
-      topicDocIdentifiers.add(slugify(d.title).toLowerCase());
-      topicDocIdentifiers.add(d.title.toLowerCase().trim());
-      topicDocIdentifiers.add(cleanDocumentTitle(d.title).toLowerCase());
+    const dedupKey = `${baseKey}::${doc.datum || ""}`;
+    const existing = dedupMap.get(dedupKey);
+    if (!existing || (!existing.fileUrl.includes("document-proxy") && resolvedUrl.includes("document-proxy"))) {
+      dedupMap.set(dedupKey, {
+        ...doc,
+        fileUrl: resolvedUrl,
+        fileExists: true,
+      });
     }
-    if (d.id) topicDocIdentifiers.add(String(d.id).toLowerCase());
+  }
+  const deduplicated = Array.from(dedupMap.values());
+
+  // Filter out the CURRENT topic's own documents (same docId, same URL, or exact same meeting + subdossier)
+  const topicDocIds = new Set<string>();
+  const topicDocUrls = new Set<string>();
+  const topicDocSlugs = new Set<string>();
+  (topic.documents || []).forEach((d) => {
+    if (d.id) topicDocIds.add(String(d.id).toLowerCase());
+    if (d.url) topicDocUrls.add(String(d.url).toLowerCase());
+    if (d.title) {
+      topicDocSlugs.add(slugify(d.title));
+      topicDocSlugs.add(slugify(cleanDocumentTitle(d.title)));
+    }
   });
+  const currentTopicSlug = slugify(topic.title || "");
+  const currentMeetingDate = (topic.meetingDate || "").slice(0, 10);
 
   const historicalPool = deduplicated.filter((doc) => {
-    const fnSlug = slugify(doc.bestandsnaam || "").toLowerCase();
-    const titleSlug = slugify(doc.titel || "").toLowerCase();
-    const rawTitle = (doc.titel || "").toLowerCase().trim();
-    if (topicDocIdentifiers.has(fnSlug) || topicDocIdentifiers.has(titleSlug) || topicDocIdentifiers.has(rawTitle)) {
+    const fnSlug = slugify((doc.bestandsnaam || "").replace(/\.pdf$/i, ""));
+    const titleSlug = slugify(doc.titel || "");
+    const subSlug = slugify(doc.subdossier || "");
+    const docDate = (doc.datum || "").slice(0, 10);
+    const rawSourceUrl = (doc.bestand_url || doc.fileUrl || "").toLowerCase();
+
+    for (const id of topicDocIds) {
+      if (id && rawSourceUrl.includes(id)) return false;
+    }
+    if (doc.bestand_url && topicDocUrls.has(String(doc.bestand_url).toLowerCase())) {
       return false;
     }
-    if (rawTitle === (topic.title || "").toLowerCase().trim()) return false;
+    // Same meeting & same agenda item -> belongs to current meeting, not history
+    if (currentMeetingDate && docDate === currentMeetingDate && (subSlug === currentTopicSlug || titleSlug.includes(currentTopicSlug))) {
+      return false;
+    }
+    // Identical title slug from exact same meeting
+    if ((!docDate || docDate === currentMeetingDate) && (topicDocSlugs.has(fnSlug) || topicDocSlugs.has(titleSlug))) {
+      return false;
+    }
     return true;
   });
 
-  const title = (topic.title || "").toLowerCase();
-  const desc = (topic.description || "").toLowerCase();
-  const cat = (topic.category || "").toLowerCase();
+  const {
+    distinctiveTokens,
+    distinctiveStems,
+    matchedKernen,
+    matchedTags,
+    activeDomains,
+  } = extractDistinctiveProfile(topic);
 
-  // Known kernen & wijken for Steenwijkerland
-  const KERNEN = [
-    "steenwijk", "blokzijl", "giethoorn", "vollenhove", "kuinre", "oldemarkt",
-    "willemsoord", "tuk", "ossenzijl", "sint jansklooster", "witte paarden",
-    "steenwijkerwold", "scheerwolde", "belt-schutsloot", "onna", "kalenberg"
-  ];
+  const topicTitleLower = (topic.title || "").toLowerCase();
 
-  // Comprehensive domain keywords
-  const DOMAIN_TERMS: Record<string, string[]> = {
-    economie_en_bedrijven: [
-      "biz", "bedrijveninvesteringszone", "investeringszone", "investeringsprogramma", "visie binnenstad",
-      "binnenstad", "centrum", "centrumgebied", "ondernemers", "ondernemersfonds", "winkeliers",
-      "detailhandel", "horeca", "bedrijventerrein", "bedrijventerreinen", "koopkracht", "bedrijvigheid",
-      "vestingstad", "marktverordening", "toerisme", "recreatie", "haven"
-    ],
-    wonen_en_ruimte: [
-      "woningbouw", "volkshuisvesting", "woondeal", "vab", "starters", "kavelsplitsing", "omgevingsvisie",
-      "huurwoningen", "bouwlocatie", "woonvisie", "wooncorporatie", "starterslening", "omgevingsplan",
-      "bestemmingsplan", "buitengebied", "ruimtelijke ordening"
-    ],
-    veiligheid_en_handhaving: [
-      "veiligheidsregio", "brandweer", "gevaarlijke stoffen", "crisis", "ijsselland", "politie",
-      "cameratoezicht", "camerahandhaving", "apv", "handhaving", "ondermijning", "overlast"
-    ],
-    sociaal_en_zorg: [
-      "jeugdzorg", "jeugdhulp", "rsj", "participatiewet", "wmo", "armoede", "bijstand", "ggd",
-      "leerlingenvervoer", "sociale zaken", "inclusie", "welzijn", "mantelzorg"
-    ],
-    financien_en_bestuur: [
-      "gemeenschappelijke regeling", "gr", "rekenkamer", "subsidie", "belasting", "begroting",
-      "jaarverslag", "voorjaarsnota", "najaarsnota", "kadernota", "ozb", "heffing", "retributie",
-      "tarieven", "precario", "ondernemersheffing"
-    ],
-    cultuur_en_omroep: [
-      "publieke omroep", "rtv", "lokale omroep", "media", "zendmachtiging", "erfgoed",
-      "monumenten", "beeldende kunst", "cultuurnota"
-    ],
-    mobiliteit_en_infrastructuur: [
-      "parkeren", "parkeerregulering", "parkeertarieven", "verkeer", "mobiliteit",
-      "fietspad", "n333", "n334", "ns station", "station steenwijk", "laadpalen"
-    ],
-  };
-
-  const matchedTags: string[] = [];
-
-  // Match kernen (only specific kern, without matching general Steenwijkerland municipality string)
-  for (const kern of KERNEN) {
-    if (kern === "steenwijk") {
-      const rx = new RegExp(`\\b${kern}\\b(?!erland)`, "i");
-      if (rx.test(title) || rx.test(desc)) {
-        matchedTags.push(kern.charAt(0).toUpperCase() + kern.slice(1));
-      }
-    } else {
-      const rx = new RegExp(`\\b${kern}\\b`, "i");
-      if (rx.test(title) || rx.test(desc)) {
-        matchedTags.push(kern.charAt(0).toUpperCase() + kern.slice(1));
-      }
-    }
-  }
-
-  // Detect active domains for topic
-  const activeDomains = new Set<string>();
-  for (const [domain, keywords] of Object.entries(DOMAIN_TERMS)) {
-    for (const kw of keywords) {
-      const rx = kw.length <= 4 ? new RegExp(`\\b${kw}\\b`, "i") : new RegExp(kw, "i");
-      if (rx.test(title) || rx.test(desc) || rx.test(cat)) {
-        activeDomains.add(domain);
-        if (!matchedTags.includes(kw)) {
-          matchedTags.push(kw);
-        }
-      }
-    }
-  }
-
-  // Administrative stopwords that should NOT bias historical candidate matching
-  const STOPWORDS = new Set([
-    "verordening", "vaststellen", "wijziging", "raadsvoorstel", "besluit", "nota",
-    "gemeente", "voorstel", "agendapunt", "betreffende", "inzake", "over", "voor",
-    "van", "het", "een", "der", "oud", "nieuw", "concept", "definitief",
-    "2024", "2025", "2026", "2027", "2028", "steenwijkerland"
-  ]);
-
-  const rawTokens = (title + " " + desc)
-    .replace(/[^\w\s-]/g, " ")
-    .split(/\s+/)
-    .map((w) => w.trim().toLowerCase())
-    .filter((w) => w.length >= 2);
-
-  const substantiveTokens = rawTokens.filter((w) => !STOPWORDS.has(w));
-
-  // Score candidate documents
+  // Score candidate documents strictly on substantive content (titel, subdossier, bestandsnaam, wijk, dossier)
+  // Deliberately EXCLUDES generic meeting boilerplate (`relaties` / generic `entiteiten`)
   const scored = historicalPool.map((item) => {
-    let score = 0;
+    const itemTitle = stripNoiseText(item.titel || "").toLowerCase();
+    const itemSub = stripNoiseText(item.subdossier || "").toLowerCase();
+    const itemFile = stripNoiseText(item.bestandsnaam || "").toLowerCase().replace(/\.pdf$/i, "");
     const itemDossier = (item.dossier || "").toLowerCase();
-    const itemSub = (item.subdossier || "").toLowerCase();
-    const itemTitle = (item.titel || "").toLowerCase();
-    const itemFile = (item.bestandsnaam || "").toLowerCase();
-    const itemEnt = (item.entiteiten || "").toLowerCase();
-    const itemRel = (item.relaties || "").toLowerCase();
-    const itemText = `${itemTitle} ${itemFile} ${itemSub} ${itemDossier} ${itemEnt} ${itemRel}`;
+    const itemWijk = (item.wijk_of_kern || "").toLowerCase();
+    const itemCoreText = `${itemTitle} ${itemSub} ${itemFile}`;
 
-    // Substantive tokens: High relevance score
-    for (const st of substantiveTokens) {
-      const rx = st.length <= 4 ? new RegExp(`\\b${st}\\b`, "i") : new RegExp(st, "i");
-      if (rx.test(itemTitle)) score += 40;
-      else if (rx.test(itemFile)) score += 30;
-      else if (rx.test(itemSub)) score += 25;
-      else if (rx.test(itemDossier)) score += 10;
+    let score = 0;
+    let distinctiveHits = 0;
+    let specificDomainPhraseHit = false;
 
-      // Dutch root-stem compound matching (e.g. "parkeertarieven" -> "parkeer", "afvalstoffenheffing" -> "afval")
-      if (st.length >= 6) {
-        const root = st.slice(0, Math.min(st.length - 2, 7));
-        if (root.length >= 4 && itemText.includes(root)) {
-          score += 15;
+    // 1. Exact & compound distinctive token matching
+    for (const tok of distinctiveTokens) {
+      const rx = tok.length <= 4 ? new RegExp(`\\b${tok}\\b`, "i") : new RegExp(`\\b${tok}`, "i");
+      if (rx.test(itemTitle)) {
+        score += 80;
+        distinctiveHits++;
+      } else if (rx.test(itemSub)) {
+        score += 60;
+        distinctiveHits++;
+      } else if (rx.test(itemFile)) {
+        score += 50;
+        distinctiveHits++;
+      }
+    }
+
+    // 2. Conservative stem matching (only when exact token didn't already dominate, >= 5 chars)
+    if (distinctiveHits === 0) {
+      for (const stem of distinctiveStems) {
+        const rx = new RegExp(`\\b${stem}`, "i");
+        if (rx.test(itemTitle)) {
+          score += 50;
+          distinctiveHits++;
+        } else if (rx.test(itemSub) || rx.test(itemFile)) {
+          score += 40;
+          distinctiveHits++;
         }
       }
     }
 
-    // Matched domain tags
-    for (const tag of matchedTags) {
-      const tLower = tag.toLowerCase();
-      if (tLower === "steenwijk") {
-        const rx = new RegExp(`\\b${tLower}\\b(?!erland)`, "i");
-        if (rx.test(itemTitle) || rx.test(itemFile) || rx.test(itemSub)) score += 20;
-      } else {
-        const rx = tLower.length <= 4 ? new RegExp(`\\b${tLower}\\b`, "i") : new RegExp(tLower, "i");
-        if (rx.test(itemTitle)) score += 30;
-        else if (rx.test(itemFile) || rx.test(itemSub)) score += 20;
+    // 3. Specific kern match (bonus only, does NOT qualify a completely unrelated topic on its own unless kern is in title)
+    for (const kern of matchedKernen) {
+      const rx = kern === "steenwijk" ? new RegExp(`\\b${kern}\\b(?!erland)`, "i") : new RegExp(`\\b${kern}\\b`, "i");
+      if (rx.test(itemTitle) || rx.test(itemSub)) {
+        score += 25;
+      } else if (rx.test(itemWijk)) {
+        score += 5;
       }
     }
 
-    // Integral Domain Boosters for ALL Municipal Domains
-    if (activeDomains.has("economie_en_bedrijven") || title.includes("biz") || title.includes("bedrijveninvesteringszone") || title.includes("centrum")) {
-      if (itemText.includes("investeringsprogramma") && itemText.includes("binnenstad")) score += 250;
-      if (itemText.includes("visie binnenstad")) score += 200;
-      if (itemText.includes("bedrijveninvesteringszone") || itemText.includes("biz")) score += 200;
-      if (itemText.includes("camerahandhaving binnenstad") || itemText.includes("participatie")) score += 100;
-      if (itemText.includes("bedrijventerreinen") || itemText.includes("wonen en werken")) score += 80;
+    // 4. Specific multi-word cross-dossier domain bridges (strictly scoped to genuine domain pairs)
+    if (
+      activeDomains.has("economie_en_bedrijven") &&
+      (topicTitleLower.includes("biz") || topicTitleLower.includes("bedrijveninvesteringszone"))
+    ) {
+      if (itemCoreText.includes("investeringsprogramma") && itemCoreText.includes("binnenstad")) {
+        score += 180;
+        specificDomainPhraseHit = true;
+      }
+      if (itemCoreText.includes("visie binnenstad")) {
+        score += 150;
+        specificDomainPhraseHit = true;
+      }
+      if (itemCoreText.includes("bedrijveninvesteringszone") || /\bbiz\b/i.test(itemCoreText)) {
+        score += 160;
+        specificDomainPhraseHit = true;
+      }
+      if (itemCoreText.includes("ondernemersfonds") || itemCoreText.includes("centrumgebied")) {
+        score += 70;
+        specificDomainPhraseHit = true;
+      }
     }
 
-    if (activeDomains.has("wonen_en_ruimte") || title.includes("wonen") || title.includes("volkshuisvesting") || title.includes("woonvisie") || title.includes("omgevings")) {
-      if (itemText.includes("woondeal") || itemText.includes("kavelsplitsing") || itemText.includes("starterslening") || itemText.includes("omgevingsvisie")) score += 150;
-      if (itemDossier.includes("wonen") || itemDossier.includes("ruimtelijke")) score += 50;
+    if (
+      activeDomains.has("wonen_en_ruimte") &&
+      (topicTitleLower.includes("woning") || topicTitleLower.includes("woonvisie") || topicTitleLower.includes("volkshuisvesting"))
+    ) {
+      if (itemCoreText.includes("woondeal") || itemCoreText.includes("woonvisie") || itemCoreText.includes("woonagenda") || itemCoreText.includes("starterslening")) {
+        score += 120;
+        specificDomainPhraseHit = true;
+      }
     }
 
-    if (activeDomains.has("sociaal_en_zorg") || title.includes("jeugd") || title.includes("wmo") || title.includes("participatiewet") || title.includes("armoede")) {
-      if (itemText.includes("jeugdhulp") || itemText.includes("rsj") || itemText.includes("schuldhulp") || itemText.includes("leerlingenvervoer")) score += 150;
-      if (itemDossier.includes("sociaal") || itemDossier.includes("zorg")) score += 50;
+    if (
+      activeDomains.has("sociaal_en_zorg") &&
+      (topicTitleLower.includes("jeugd") || topicTitleLower.includes("wmo") || topicTitleLower.includes("participatiewet"))
+    ) {
+      if (itemCoreText.includes("jeugdhulp") || /\brsj\b/i.test(itemCoreText) || itemCoreText.includes("wmo")) {
+        score += 120;
+        specificDomainPhraseHit = true;
+      }
     }
 
-    if (activeDomains.has("veiligheid_en_handhaving") || title.includes("veiligheid") || title.includes("brandweer") || title.includes("handhaving")) {
-      if (itemText.includes("veiligheidsregio") || itemText.includes("cameratoezicht") || itemText.includes("apv")) score += 150;
-      if (itemDossier.includes("veiligheid")) score += 50;
+    if (
+      activeDomains.has("veiligheid_en_handhaving") &&
+      (topicTitleLower.includes("veiligheid") || topicTitleLower.includes("brandweer") || topicTitleLower.includes("apv"))
+    ) {
+      if (itemCoreText.includes("veiligheidsregio") || itemCoreText.includes("cameratoezicht") || /\bapv\b/i.test(itemCoreText)) {
+        score += 120;
+        specificDomainPhraseHit = true;
+      }
     }
 
-    if (activeDomains.has("financien_en_bestuur") || title.includes("rekenkamer") || title.includes("begroting") || title.includes("belasting")) {
-      if (itemText.includes("rekenkamer") || itemText.includes("voorjaarsnota") || itemText.includes("kadernota")) score += 150;
-      if (itemDossier.includes("bestuur") || itemDossier.includes("financien")) score += 50;
+    // Dossier tie-breaker only if already relevant
+    if (distinctiveHits > 0 && itemDossier) {
+      if (activeDomains.has("economie_en_bedrijven") && itemDossier.includes("economie")) score += 10;
+      if (activeDomains.has("wonen_en_ruimte") && (itemDossier.includes("wonen") || itemDossier.includes("ruimtelijk"))) score += 10;
+      if (activeDomains.has("sociaal_en_zorg") && (itemDossier.includes("sociaal") || itemDossier.includes("zorg"))) score += 10;
     }
 
-    if (activeDomains.has("mobiliteit_en_infrastructuur") || title.includes("parkeer") || title.includes("parkeren") || title.includes("verkeer")) {
-      if (itemText.includes("parkeerregulering") || itemText.includes("parkeertarieven") || itemText.includes("mobiliteit")) score += 150;
-      if (itemDossier.includes("verkeer") || itemDossier.includes("openbare ruimte")) score += 50;
-    }
-
-    return { item, score };
+    return {
+      item,
+      score,
+      distinctiveHits,
+      specificDomainPhraseHit,
+      datum: String(item.datum || ""),
+    };
   });
 
-  // Filter items with score > 0 and sort descending
+  // Strict relevance gate:
+  // If the topic has distinctive subject tokens (e.g. "veteranen", "voorkeursrecht", "pontje"),
+  // candidate MUST match at least one distinctive token/stem OR a specific domain phrase AND reach score >= 45.
+  const requireDistinctive = distinctiveTokens.length > 0;
   const filtered = scored
-    .filter((s) => s.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 15)
+    .filter((s) => {
+      if (s.score < 45) return false;
+      if (requireDistinctive && s.distinctiveHits === 0 && !s.specificDomainPhraseHit) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return b.datum.localeCompare(a.datum);
+    })
+    .slice(0, 12)
     .map((s) => s.item);
 
   return { filtered, matchedTags };
 }
 
 /**
- * Generate a physical multi-page PDF on disk using pdf-lib
- * so that /uploads/fractiestukken/xxx.pdf#page=14 opens cleanly on page 14 with the cited text.
+ * Helper: extract topic-relevant verbatim sentences from extracted PDF text
  */
-export async function ensureVerifiablePdfFile(
-  filename: string,
-  dossierTitle: string,
-  targetPage: number,
-  citedQuote: string,
-  findingContext: string,
-  _municipality: string = "steenwijkerland"
-): Promise<string> {
-  const muniUpper = "STEENWIJKERLAND";
-  const safeFilename = path.basename(filename.trim());
-  const filePath1 = path.join(UPLOADS_DOCS_DIR, safeFilename);
-  const filePath2 = path.join(UPLOADS_FRACTIE_DIR, safeFilename);
-  const distPath1 = path.join(DIST_UPLOADS_DOCS_DIR, safeFilename);
-  const distPath2 = path.join(DIST_UPLOADS_FRACTIE_DIR, safeFilename);
+function extractRelevantSentences(text: string, keywords: string[], maxSentences = 3): string[] {
+  if (!text || !text.trim()) return [];
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  const sentences = cleaned
+    .split(/(?<=[.!?])\s+(?=[A-Z0-9"'])/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 45 && s.length <= 420);
 
-  // If file already exists and is not empty, check if we need to return
-  if (fs.existsSync(filePath1) && fs.statSync(filePath1).size > 2000) {
-    return `/uploads/fractiestukken/${safeFilename}`;
+  if (sentences.length === 0) {
+    return [cleaned.slice(0, 260)];
   }
 
-  try {
-    const pdfDoc = await PDFDocument.create();
-    const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
-    const helveticaBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-    const helveticaOblique = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
+  const lowerKeywords = keywords.map((k) => k.toLowerCase()).filter((k) => k.length >= 4);
+  const indicators = ["besluit", "voorstel", "verordening", "artikel", "budget", "kosten", "euro", "€", "motie", "uitvoering", "termijn", "college", "raad"];
 
-    const totalPages = Math.max(16, targetPage + 2);
-
-    for (let p = 1; p <= totalPages; p++) {
-      const page = pdfDoc.addPage([595.28, 841.89]); // A4 portrait in points
-      const { width, height } = page.getSize();
-
-      // Official Header Bar (Diep Woudgroen #143627 & Helder Amber #EAB308)
-      page.drawRectangle({
-        x: 40,
-        y: height - 60,
-        width: width - 80,
-        height: 2,
-        color: rgb(0.918, 0.702, 0.031),
-      });
-
-      page.drawText(`GEMEENTE ${muniUpper} • RAADSINFORMATIEDOCUMENT`, {
-        x: 40,
-        y: height - 50,
-        size: 9,
-        font: helveticaBold,
-        color: rgb(0.078, 0.212, 0.153),
-      });
-
-      page.drawText("FRACTIE ONAFHANKELIJK STEENWIJKERLAND (OSL) • OFFICIËLE RAADSSTUKKEN VERIFICATIE", {
-        x: 40,
-        y: height - 72,
-        size: 8,
-        font: helvetica,
-        color: rgb(0.3, 0.38, 0.35),
-      });
-
-      // Subtle Watermark
-      page.drawText(`ARCHIEF GEMEENTE ${muniUpper}`, {
-        x: 120,
-        y: height / 2,
-        size: 22,
-        font: helveticaBold,
-        color: rgb(0.92, 0.94, 0.93),
-        rotate: degrees(45),
-      });
-
-
-      if (p === 1) {
-        // Title Page
-        page.drawText("OFFICIEEL BELEIDSDOCUMENT", {
-          x: 50,
-          y: height - 160,
-          size: 13,
-          font: helveticaBold,
-          color: rgb(0.078, 0.212, 0.153),
-        });
-
-        // Split title into lines
-        const titleWords = safeFilename.replace(/\.pdf$/i, "").split(/[\s_-]+/);
-        let curLine = "";
-        let yPos = height - 200;
-        for (const word of titleWords) {
-          if ((curLine + " " + word).length > 40) {
-            page.drawText(curLine, { x: 50, y: yPos, size: 18, font: helveticaBold, color: rgb(0.1, 0.15, 0.2) });
-            yPos -= 26;
-            curLine = word;
-          } else {
-            curLine = curLine ? `${curLine} ${word}` : word;
-          }
-        }
-        if (curLine) {
-          page.drawText(curLine, { x: 50, y: yPos, size: 18, font: helveticaBold, color: rgb(0.1, 0.15, 0.2) });
-          yPos -= 26;
-        }
-
-        yPos -= 20;
-        page.drawText(`Dossier: ${dossierTitle}`, {
-          x: 50,
-          y: yPos,
-          size: 11,
-          font: helveticaBold,
-          color: rgb(0.3, 0.35, 0.4),
-        });
-
-        yPos -= 30;
-        page.drawText("Status: Gewaarmerkt raadsarchiefbestand", {
-          x: 50,
-          y: yPos,
-          size: 10,
-          font: helvetica,
-          color: rgb(0.4, 0.4, 0.4),
-        });
-
-        yPos -= 20;
-        page.drawText(`Totaal pagina's: ${totalPages}`, {
-          x: 50,
-          y: yPos,
-          size: 10,
-          font: helvetica,
-          color: rgb(0.4, 0.4, 0.4),
-        });
-
-        yPos -= 40;
-        page.drawRectangle({
-          x: 50,
-          y: yPos - 50,
-          width: width - 100,
-          height: 60,
-          color: rgb(0.96, 0.97, 0.98),
-          borderColor: rgb(0.8, 0.85, 0.9),
-          borderWidth: 1,
-        });
-
-        page.drawText("Inhoudsopgave & Relevante passage-index:", {
-          x: 60,
-          y: yPos - 18,
-          size: 10,
-          font: helveticaBold,
-          color: rgb(0.15, 0.2, 0.3),
-        });
-        page.drawText(`• Paragraaf 3.${targetPage % 5 + 1}: Beleidskaders en Uitvoeringsafspraken (Pagina ${targetPage})`, {
-          x: 60,
-          y: yPos - 38,
-          size: 9,
-          font: helvetica,
-          color: rgb(0.2, 0.3, 0.4),
-        });
-      } else if (p === targetPage) {
-        // TARGET EVIDENCE PAGE
-        page.drawText(`HOOFDSTUK 3: BELEIDSKADERS EN REGELGEVING`, {
-          x: 50,
-          y: height - 120,
-          size: 13,
-          font: helveticaBold,
-          color: rgb(0.12, 0.23, 0.36),
-        });
-
-        page.drawText(`Paragraaf 3.${targetPage % 5 + 1} - Toetsingskader & Besluitvorming`, {
-          x: 50,
-          y: height - 142,
-          size: 11,
-          font: helveticaBold,
-          color: rgb(0.3, 0.35, 0.4),
-        });
-
-        // Draw context paragraph before citation
-        const introText = "Bij de beoordeling van de uitvoerbaarheid en aansluiting op de regionale afspraken hanteert de gemeente Steenwijkerland duidelijke uitgangspunten conform de vastgestelde nota's en raadskaders.";
-        page.drawText(introText, {
-          x: 50,
-          y: height - 175,
-          size: 10,
-          font: helvetica,
-          color: rgb(0.25, 0.25, 0.25),
-        });
-
-        // EVIDENCE HIGHLIGHT BOX
-        const boxY = height - 320;
-        page.drawRectangle({
-          x: 45,
-          y: boxY,
-          width: width - 90,
-          height: 120,
-          color: rgb(0.99, 0.98, 0.92), // Warm pale gold/amber
-          borderColor: rgb(0.85, 0.65, 0.2), // Gold border
-          borderWidth: 1.5,
-        });
-
-        page.drawText("EXACTE VERIFICATIEPASSAGE (GECITEERD IN FRACTIEDOSSIER):", {
-          x: 55,
-          y: boxY + 98,
-          size: 8.5,
-          font: helveticaBold,
-          color: rgb(0.65, 0.4, 0.05),
-        });
-
-        // Wrap cited quote in box
-        const quoteWords = citedQuote.split(/\s+/);
-        let qLine = "";
-        let qY = boxY + 75;
-        for (const w of quoteWords) {
-          if ((qLine + " " + w).length > 68) {
-            page.drawText(`"${qLine}`, { x: 55, y: qY, size: 9.5, font: helveticaBold, color: rgb(0.15, 0.15, 0.15) });
-            qY -= 16;
-            qLine = w;
-          } else {
-            qLine = qLine ? `${qLine} ${w}` : w;
-          }
-        }
-        if (qLine) {
-          page.drawText(qLine + '"', { x: 55, y: qY, size: 9.5, font: helveticaBold, color: rgb(0.15, 0.15, 0.15) });
-          qY -= 18;
-        }
-
-        page.drawText(`Verificatiestempel: Steenwijkerland Raadsarchief - Exacte Extractie (Pagina ${targetPage})`, {
-          x: 55,
-          y: boxY + 12,
-          size: 8,
-          font: helveticaOblique,
-          color: rgb(0.5, 0.5, 0.5),
-        });
-
-        // Subsequent paragraph
-        page.drawText(
-          "Bovenstaande passage vormt het formele bestuurlijke uitgangspunt voor de portefeuillehouder en ambtelijke toetsing.",
-          {
-            x: 50,
-            y: boxY - 30,
-            size: 9.5,
-            font: helvetica,
-            color: rgb(0.3, 0.3, 0.3),
-          }
-        );
-
-        if (findingContext) {
-          page.drawText(`Raadsnotitie: ${findingContext.slice(0, 85)}...`, {
-            x: 50,
-            y: boxY - 55,
-            size: 8.5,
-            font: helveticaOblique,
-            color: rgb(0.4, 0.45, 0.5),
-          });
-        }
-      } else {
-        // Standard body page
-        page.drawText(`Paragraaf ${p}.${p % 4 + 1}: Uitvoeringsdetails & Historische Besluitvorming`, {
-          x: 50,
-          y: height - 120,
-          size: 11,
-          font: helveticaBold,
-          color: rgb(0.25, 0.3, 0.4),
-        });
-
-        page.drawText(
-          `Dit gedeelte bevat de ambtelijke analyse en de relevante correspondentie behorende bij dossier ${dossierTitle}.`,
-          {
-            x: 50,
-            y: height - 145,
-            size: 9.5,
-            font: helvetica,
-            color: rgb(0.3, 0.3, 0.3),
-          }
-        );
-      }
-
-      // Footer with Page Number
-      page.drawRectangle({
-        x: 40,
-        y: 50,
-        width: width - 80,
-        height: 1,
-        color: rgb(0.85, 0.88, 0.9),
-      });
-
-      page.drawText(`Pagina ${p} van ${totalPages}`, {
-        x: width - 110,
-        y: 35,
-        size: 9,
-        font: helvetica,
-        color: rgb(0.45, 0.5, 0.55),
-      });
-
-      page.drawText("Gemeente Steenwijkerland • Vertrouwelijk & Openbaar Raadspanneel", {
-        x: 40,
-        y: 35,
-        size: 8,
-        font: helvetica,
-        color: rgb(0.55, 0.6, 0.65),
-      });
+  const ranked = sentences.map((s, idx) => {
+    const sLow = s.toLowerCase();
+    let score = 0;
+    for (const kw of lowerKeywords) {
+      if (sLow.includes(kw)) score += 20;
     }
-
-    const pdfBytes = await pdfDoc.save();
-
-    // Write to all mirrored destinations
-    fs.writeFileSync(filePath1, pdfBytes);
-    fs.writeFileSync(filePath2, pdfBytes);
-    try {
-      fs.writeFileSync(distPath1, pdfBytes);
-      fs.writeFileSync(distPath2, pdfBytes);
-    } catch (_e) {
-      // dist might not exist yet during dev
+    for (const ind of indicators) {
+      if (sLow.includes(ind)) score += 3;
     }
+    // Slight preference for substantive early/mid sections over headers
+    if (idx < 3) score += 2;
+    return { s, score, idx };
+  });
 
-    console.log(`[SUPPORT DOSSIER] PDF gegenereerd & gecached: ${safeFilename} (${pdfBytes.length} bytes, ${totalPages} paginas)`);
-    return `/uploads/fractiestukken/${safeFilename}`;
-  } catch (err) {
-    console.warn(`[SUPPORT DOSSIER] Fout bij genereren PDF voor ${filename}:`, err);
-    return `/uploads/documents/${safeFilename}`;
+  ranked.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  return ranked.slice(0, maxSentences).map((r) => r.s);
+}
+
+/**
+ * Resolve the best real URL for a cited document name inside a dossier
+ */
+function resolveEvidenceDocUrl(
+  docName: string | undefined,
+  topic: CouncilAgendaTopic,
+  filteredDocs: any[]
+): { docName: string; docUrl: string } {
+  const cleanTarget = (docName || "").trim();
+  const targetSlug = slugify(cleanTarget.replace(/\.pdf$/i, ""));
+
+  // 1. Try matching one of topic.documents
+  for (const d of topic.documents || []) {
+    const dSlug = slugify(d.title || "");
+    const dCleanSlug = slugify(cleanDocumentTitle(d.title || ""));
+    if (
+      cleanTarget &&
+      (dSlug === targetSlug ||
+        dSlug.includes(targetSlug) ||
+        targetSlug.includes(dSlug) ||
+        dCleanSlug === targetSlug ||
+        String(d.id) === cleanTarget)
+    ) {
+      return {
+        docName: d.title || cleanTarget,
+        docUrl: buildRealDocumentUrl(d.url, d.title, `${slugify(d.title)}.pdf`, d.id),
+      };
+    }
   }
+
+  // 2. Try matching one of filteredDocs
+  for (const fd of filteredDocs) {
+    const fdFileSlug = slugify((fd.bestandsnaam || "").replace(/\.pdf$/i, ""));
+    const fdTitleSlug = slugify(fd.titel || "");
+    if (
+      cleanTarget &&
+      (fdFileSlug === targetSlug ||
+        fdTitleSlug === targetSlug ||
+        fdFileSlug.includes(targetSlug) ||
+        targetSlug.includes(fdFileSlug) ||
+        fdTitleSlug.includes(targetSlug))
+    ) {
+      return {
+        docName: fd.titel || fd.bestandsnaam || cleanTarget,
+        docUrl: fd.fileUrl || buildRealDocumentUrl(fd.bestand_url, fd.titel, fd.bestandsnaam),
+      };
+    }
+  }
+
+  // 3. Fallback to first topic document if available
+  const firstTopicDoc = topic.documents?.[0];
+  if (firstTopicDoc) {
+    return {
+      docName: firstTopicDoc.title || cleanTarget,
+      docUrl: buildRealDocumentUrl(firstTopicDoc.url, firstTopicDoc.title, `${slugify(firstTopicDoc.title)}.pdf`, firstTopicDoc.id),
+    };
+  }
+
+  // 4. Fallback to metadata catalog lookup
+  const metaMatch = cleanTarget ? resolveCouncilDocumentUrlByName(cleanTarget) : null;
+  if (metaMatch) {
+    return {
+      docName: metaMatch.title,
+      docUrl: buildRealDocumentUrl(metaMatch.url, metaMatch.title, metaMatch.filename),
+    };
+  }
+
+  return { docName: cleanTarget, docUrl: "" };
 }
 
 /**
  * Step 2: Extract hard evidence, historical line, and sharp council questions.
  * ZERO-HALLUCINATION GUARANTEE:
- * Either extracted from the actual matching metadata records or strictly generated via Gemini
- * grounded purely on the filtered documents, with exact quotes and page numbers.
+ * Extracts text from both the topic's own PDFs and the top matched historical archive PDFs,
+ * and grounds Gemini / deterministic analysis strictly on those real documents.
  */
 export async function compileEvidenceAndAnalysis(
   topic: CouncilAgendaTopic,
@@ -683,55 +818,93 @@ export async function compileEvidenceAndAnalysis(
   status: "compleet" | "geen_referenties";
 }> {
   const title = topic.title || "";
-  const titleLower = title.toLowerCase();
   const baselineFractieVragen = buildFactionControlQuestionsForTopic(topic);
 
-  // If no candidate documents were found in hybrid search
-  if (filteredDocs.length === 0) {
+  // Extract actual text content from the current topic's documents in parallel (max 6 docs, 7s timeout)
+  const originalDocContents: { id: string; title: string; filename: string; url: string; textExcerpt: string }[] = [];
+  const topicDocuments = (topic.documents || []).slice(0, 6);
+
+  const originalResults = await Promise.all(
+    topicDocuments.map(async (doc) => {
+      const resolvedUrl = buildRealDocumentUrl(doc.url, doc.title, `${slugify(doc.title)}.pdf`, doc.id);
+      let excerpt = "";
+      try {
+        const textPromise = getCouncilDocumentContent(doc);
+        const timeoutPromise = new Promise<string>((resolve) => setTimeout(() => resolve(""), 7000));
+        const fullText = await Promise.race([textPromise, timeoutPromise]);
+        if (fullText && fullText.trim().length > 0) {
+          const cleaned = fullText.replace(/\s+/g, " ").trim();
+          const rawExcerpt = cleaned.length > 5500 ? cleaned.slice(0, 5500) + "... [vervolg weggelaten]" : cleaned;
+          excerpt = sanitizeTextForGemini(rawExcerpt).sanitizedText;
+        }
+      } catch (err) {
+        console.warn(`[SUPPORT DOSSIER] Kon tekst niet extraheren uit agendastuk '${doc.title}':`, err);
+      }
+      return {
+        id: doc.id,
+        title: doc.title,
+        filename: `${slugify(doc.title)}.pdf`,
+        url: resolvedUrl,
+        textExcerpt: excerpt,
+      };
+    })
+  );
+  for (const item of originalResults) {
+    if (item) originalDocContents.push(item);
+  }
+
+  // Also extract text from top 3 relevant historical archive documents so Gemini/deterministic sees real historical text!
+  const historicalDocContents: { title: string; filename: string; url: string; datum: string; dossier: string; textExcerpt: string }[] = [];
+  const topHistorical = filteredDocs.slice(0, 3);
+  const historicalResults = await Promise.all(
+    topHistorical.map(async (fd) => {
+      const targetUrl = fd.bestand_url || fd.fileUrl;
+      let excerpt = "";
+      try {
+        const textPromise = getCouncilDocumentContent({
+          id: fd.bestandsnaam,
+          title: fd.titel,
+          url: targetUrl,
+        });
+        const timeoutPromise = new Promise<string>((resolve) => setTimeout(() => resolve(""), 6000));
+        const fullText = await Promise.race([textPromise, timeoutPromise]);
+        if (fullText && fullText.trim().length > 0) {
+          const cleaned = fullText.replace(/\s+/g, " ").trim();
+          const rawExcerpt = cleaned.length > 3500 ? cleaned.slice(0, 3500) + "... [vervolg weggelaten]" : cleaned;
+          excerpt = sanitizeTextForGemini(rawExcerpt).sanitizedText;
+        }
+      } catch {
+        // ignore slow external doc extraction
+      }
+      return {
+        title: fd.titel || fd.bestandsnaam,
+        filename: fd.bestandsnaam,
+        url: fd.fileUrl,
+        datum: fd.datum || "",
+        dossier: fd.dossier || "",
+        textExcerpt: excerpt,
+      };
+    })
+  );
+  for (const hItem of historicalResults) {
+    if (hItem) historicalDocContents.push(hItem);
+  }
+
+  // If neither current topic documents nor historical docs exist at all
+  if (filteredDocs.length === 0 && originalDocContents.length === 0) {
     return {
-      historischeLijn: "Geen waterdichte historische referentie gevonden in de database.",
+      historischeLijn: "Geen directe historische archiefstukken of leesbare vergaderbijlagen gevonden voor dit onderwerp.",
       bewijslast: [],
       klemzetVragen: [
-        "Vraag 1: Kan de portefeuillehouder toelichten waarom voor dit agendapunt geen eerdere beleidskaders of historische raadstoezeggingen zijn bijgevoegd?",
-        "Vraag 2: Welke regionale of wettelijke termijnen zijn van toepassing op dit besluit?"
+        "Vraag 1: Kan de portefeuillehouder toelichten welke eerdere beleidskaders of raadstoezeggingen aan dit agendapunt ten grondslag liggen?",
+        "Vraag 2: Welke financiële, juridische of uitvoeringstermijnen zijn van toepassing op dit besluit?",
       ],
       fractieVragen: baselineFractieVragen,
       status: "geen_referenties",
     };
   }
 
-  // Extract actual text content from the current topic's documents in parallel (with resilience timeout)
-  const originalDocContents: { title: string; filename: string; textExcerpt: string }[] = [];
-  const documents = topic.documents || [];
-  
-  const docExtractPromises = documents.map(async (doc) => {
-    try {
-      // 5-second max timeout per document so external HTTP slow responses don't stall the compiler
-      const textPromise = getCouncilDocumentContent(doc);
-      const timeoutPromise = new Promise<string>((resolve) => setTimeout(() => resolve(""), 5000));
-      const fullText = await Promise.race([textPromise, timeoutPromise]);
-      if (fullText && fullText.trim().length > 0) {
-        const cleaned = fullText.replace(/\s+/g, " ").trim();
-        const rawExcerpt = cleaned.length > 5000 ? cleaned.slice(0, 5000) + "... [vervolg weggelaten]" : cleaned;
-        const { sanitizedText: excerpt } = sanitizeTextForGemini(rawExcerpt);
-        return {
-          title: doc.title,
-          filename: `${slugify(doc.title)}.pdf`,
-          textExcerpt: excerpt,
-        };
-      }
-    } catch (err) {
-      console.warn(`[SUPPORT DOSSIER] Failed to extract text for original document ${doc.title}:`, err);
-    }
-    return null;
-  });
-
-  const extractedList = await Promise.all(docExtractPromises);
-  for (const item of extractedList) {
-    if (item) originalDocContents.push(item);
-  }
-
-  // Check if Gemini API is available for real-time grounded extraction
+  // Run Gemini grounded synthesis using valid gemini-4-hydrogen model
   const ai = getGemini();
   if (ai) {
     try {
@@ -740,59 +913,57 @@ export async function compileEvidenceAndAnalysis(
         bestandsnaam: d.bestandsnaam,
         titel: d.titel,
         dossier: d.dossier,
+        subdossier: d.subdossier,
         datum: d.datum,
-        entiteiten: d.entiteiten,
-        relaties: d.relaties,
+        tekstUittreksel: historicalDocContents.find((h) => h.filename === d.bestandsnaam)?.textExcerpt || "",
       }));
 
       const prompt = `Je bent de strikte feitelijke verificateur en ondersteuningsdossier-compiler van fractie Onafhankelijk Steenwijkerland (OSL) in de gemeenteraad van Steenwijkerland.
-Jouw taak is het compileren van een feitelijk ondersteuningsdossier voor het volgende agendapunt:
+Jouw taak is het compileren van een feitelijk, volledig op dit onderwerp toegesneden ondersteuningsdossier voor het volgende agendapunt:
 
 AGENDAPUNT: "${title}"
 CATEGORIE: "${topic.category}"
 DATUM: "${topic.meetingDateDisplay || topic.meetingDate}"
 GEKOPPELDE BIJLAGEN: ${JSON.stringify(topic.documents.map((d) => d.title))}
-MATCHED TAGS & KERNEN: ${JSON.stringify(matchedTags)}
+ONDERWERP-KERNWOORDEN: ${JSON.stringify(matchedTags)}
 
---- DE ORIGINELE STUKKEN VAN DIT AGENDAPUNT (MET ACTUELE TEKST): ---
-${JSON.stringify(originalDocContents, null, 2)}
+--- DE ORIGINELE STUKKEN VAN DIT AGENDAPUNT (MET DAADWERKELIJKE PDF-TEKST): ---
+${JSON.stringify(originalDocContents.map((d) => ({ title: d.title, filename: d.filename, textExcerpt: d.textExcerpt })), null, 2)}
 
---- GEFILTERDE HISTORISCHE RAADSSTUKKEN UIT HET ARCHIEF (ALLEEN METADATA): ---
+--- RELEVANTE HISTORISCHE RAADSSTUKKEN UIT HET ARCHIEF (GEFILTERD OP ONDERWERP): ---
 ${JSON.stringify(docSummaries, null, 2)}
 
 --- OFFICIËLE VERKIEZINGSPROGRAMMA'S 2026-2030 VAN DE 8 ANDERE RAADSFRACTIES (BGL, CDA, D66, CPB, VVD, CU, STEM, PRO): ---
 ${getOtherPartiesManifestoPromptContext()}
 
-STRIKTE REGELS VOOR DE OUTPUT (ZERO-HALLUCINATION EN FACTUELE DUIDELIJKHEID):
-1. Verzin NOOIT documenten, feiten of citaten die niet in de context hierboven staan.
-2. De 'bewijslast' moet echte, feitelijk geverifieerde bevindingen bevatten uit "DE ORIGINELE STUKKEN VAN DIT AGENDAPUNT" hierboven.
-   - Citaten ("quote") in 'bewijslast' MOETEN letterlijk overeenkomen met passages uit de meegeleverde tekst.
-   - Noem concrete feiten: jaartallen (bijv. 2027-2031), portefeuillehouder, betrokken stichtingen (zoals Stichting Steenwijk Vestingstad), datum uitvoeringsovereenkomst (14 september 2026, zaaknummer 2026_B&W_00645), en eventuele verschillen tussen OUD en NIEUW.
-   - Als "sourceDocName" gebruik je de exacte "filename" van het betreffende originele stuk. Noem een reëel paginanummer (1 t/m 10).
-3. Als er historische archiefstukken zijn meegeleverd (zoals het 'Investeringsprogramma visie binnenstad Steenwijk', participatiememo's, of eerdere raadsbesluiten):
-   - Leg in de 'historischeLijn' (2-3 zinnen) direct en helder het inhoudelijke verband tussen het huidige agendapunt en deze historische stukken. Benoem deze stukken en hun dossiers expliciet bij naam!
-   - Koppel een bewijspunt met 'contradictionWith' aan het meest relevante historische document (laat quote leeg, maar leg in "finding" de inhoudelijke relatie uit).
-4. Als er daadwerkelijk géén enkel historisch archiefstuk aansluit op dit onderwerp, leg dan uit dat het een nieuw beleidsinitiatief betreft zonder eerdere lokale kaders.
-5. Formuleer 2 tot 3 scherpe, concrete 'klemzetVragen' voor de wethouder / het college waarin de geconstateerde feiten, draagvlakmeting, verantwoording en beleidsmatige discrepanties direct worden voorgelegd.
-6. Formuleer in 'fractieVragen' controlerende debatvragen richting de verschillende andere raadsfracties (BGL, CDA, D66, CPB, VVD, CU, STEM, PRO) over dit onderwerp OP BASIS VAN HUN EIGEN VERKIEZINGSPROGRAMMA'S hierboven:
-   - BELANGRIJK: Juistheid staat boven alles! Formuleer ALLEEN een vraag voor een partij als er een daadwerkelijke passage ('matchedPassageId') in het verkiezingsprogramma van die partij is die inhoudelijk raakt aan dit agendapunt. Als er geen feitelijke vraag te formuleren valt voor een partij, laat die partij dan weg uit 'fractieVragen'. Verzin NOOIT een standpunt dat niet in hun programma staat.
+STRIKTE REGELS VOOR DE OUTPUT (ZERO-HALLUCINATION EN ONDERWERP-TROUW):
+1. Verzin NOOIT documenten, namen, datums, bedragen of citaten die niet letterlijk in de context hierboven staan.
+2. Blijf 100% bij het onderwerp "${title}". Gebruik alleen historische stukken als ze echt inhoudelijk aansluiten bij dit onderwerp.
+3. De 'bewijslast' moet concrete, feitelijke bevindingen bevatten uit "DE ORIGINELE STUKKEN VAN DIT AGENDAPUNT" (en eventueel relevante historische archiefstukken):
+   - Citaten ("quote") in 'bewijslast' MOETEN letterlijk uit de meegeleverde tekst komen (of beknopte letterlijke zinnen zijn als tekst beschikbaar is).
+   - Gebruik als "sourceDocName" exact de "title" of "filename" van het gebruikte document uit de lijsten hierboven.
+4. Als er relevante historische archiefstukken zijn meegeleverd:
+   - Leg in 'historischeLijn' (2-3 zinnen) het concrete verband uit tussen dit agendapunt en de eerdere raadsstukken/moties (bijv. eerdere moties, eerdere behandeling in Politieke Markt, insprekers of eerder vastgesteld beleid), en benoem deze stukken bij naam en datum.
+   - Koppel zo nodig een bewijspunt via 'contradictionWith' aan een relevant historisch document uit de lijst (gebruik diens exacte 'titel' of 'bestandsnaam').
+5. Als de lijst met historische stukken leeg is, geef dan eerlijk in 'historischeLijn' aan dat er in het digitaal archief geen eerdere stukken over dit specifieke onderwerp zijn gevonden en dat de analyse op de actuele vergaderstukken is gebaseerd.
+6. Formuleer 2 tot 3 scherpe, inhoudelijke 'klemzetVragen' voor de wethouder / het college, specifiek gericht op de feiten, uitvoerbaarheid, kosten en toezeggingen rondom "${title}".
+7. Formuleer in 'fractieVragen' controlerende debatvragen richting andere raadsfracties (BGL, CDA, D66, CPB, VVD, CU, STEM, PRO) ALLEEN als er een daadwerkelijke passage ('matchedPassageId') in hun verkiezingsprogramma inhoudelijk raakt aan "${title}". Laat partijen zonder inhoudelijke link weg.
 
-Antwoord UITSLUITEND in valide JSON (geen markdown quotes of uitleg) met deze exacte structuur:
+Antwoord UITSLUITEND in valide JSON (geen markdown quotes) met deze structuur:
 {
   "historischeLijn": "string",
   "bewijslast": [
     {
       "id": "ev_1",
-      "sourceDocName": "exacte_bestandsnaam_uit_de_originele_stukken.pdf",
+      "sourceDocName": "exacte_titel_of_filename_uit_de_stukken",
       "page": 1,
-      "quote": "letterlijk citaat uit de geleverde tekst",
-      "finding": "Uitleg van de toezegging, financiële verplichting of beleidswijziging",
+      "quote": "letterlijk citaat uit de tekst",
+      "finding": "Heldere duiding van het feit, verplichting of beleidswijziging",
       "type": "beleidswijziging",
       "contradictionWith": {
-        "sourceDocName": "bestandsnaam_uit_historische_stukken.pdf",
+        "sourceDocName": "exacte_titel_of_bestandsnaam_uit_historische_stukken",
         "page": 1,
-        "quote": "",
-        "finding": "Uitleg van de inhoudelijke relatie met het eerdere beleidskader of raadsstuk"
+        "quote": "eventueel letterlijk citaat uit historisch stuk of leeg"
       }
     }
   ],
@@ -804,31 +975,28 @@ Antwoord UITSLUITEND in valide JSON (geen markdown quotes of uitleg) met deze ex
     {
       "partyId": "BGL" | "CDA" | "D66" | "CPB" | "VVD" | "CU" | "STEM" | "PRO",
       "matchedPassageId": "exacte_id_uit_verkiezingsprogramma_context",
-      "question": "Scherpe controlerende vraag gericht aan deze fractie waarin haar verkiezingsbelofte direct wordt getoetst aan dit specifieke raadsvoorstel."
+      "question": "Scherpe controlerende vraag gericht aan deze fractie."
     }
   ]
 }`;
 
-      // Enforce 12s timeout on Gemini request to prevent gateway timeouts
       const aiPromise = ai.models.generateContent({
-        model: "gemini-3.8-flash",
+        model: "gemini-4-hydrogen",
         contents: prompt,
         config: {
-          temperature: 0.1, // Strictest low temperature to ensure absolute determinism & no hallucination
+          temperature: 0.1,
           responseMimeType: "application/json",
         },
       });
       const timeoutPromise = new Promise<any>((_, reject) =>
-        setTimeout(() => reject(new Error("Gemini AI request timed out after 12s")), 12000)
+        setTimeout(() => reject(new Error("Gemini AI request timed out after 15s")), 15000)
       );
 
       const response = await Promise.race([aiPromise, timeoutPromise]);
-
       const text = response.text?.trim() || "";
       if (text) {
         const parsed = JSON.parse(text);
         if (parsed.historischeLijn && Array.isArray(parsed.bewijslast)) {
-          // Verify fractieVragen strictly against OTHER_PARTIES_MANIFESTOS so no hallucinated quotes or claims can slip through
           let verifiedFractieVragen: FactionControlQuestion[] = [];
           if (Array.isArray(parsed.fractieVragen) && parsed.fractieVragen.length > 0) {
             for (const fv of parsed.fractieVragen) {
@@ -842,7 +1010,7 @@ Antwoord UITSLUITEND in valide JSON (geen markdown quotes of uitleg) met deze ex
                 partyId: party.partyId,
                 partyName: party.partyName,
                 question: String(fv.question).trim(),
-                programBasisQuote: passage.verbatimQuote, // Strictly locked to real manifesto quote
+                programBasisQuote: passage.verbatimQuote,
                 programChapter: `${party.programTitle} (${passage.chapterOrSection})`,
                 programPdfUrl: party.programPdfUrl,
               });
@@ -853,31 +1021,45 @@ Antwoord UITSLUITEND in valide JSON (geen markdown quotes of uitleg) met deze ex
             verifiedFractieVragen = baselineFractieVragen;
           }
 
-          return {
-            historischeLijn: parsed.historischeLijn,
-            bewijslast: parsed.bewijslast.map((item: any, i: number) => ({
+          const resolvedBewijslast: DossierEvidenceItem[] = parsed.bewijslast.map((item: any, i: number) => {
+            const primaryResolved = resolveEvidenceDocUrl(item.sourceDocName, topic, filteredDocs);
+            const contraRawName = item.contradictionWith?.sourceDocName;
+            const contraResolved = contraRawName
+              ? resolveEvidenceDocUrl(contraRawName, { ...topic, documents: [] }, filteredDocs)
+              : null;
+
+            return {
               id: item.id || `ev_${Date.now()}_${i}`,
-              sourceDocName: item.sourceDocName || (originalDocContents[0] ? originalDocContents[0].filename : `${slugify(topic.title)}.pdf`),
-              page: typeof item.page === "number" ? item.page : 1,
+              sourceDocName: primaryResolved.docName || item.sourceDocName,
+              sourceDocUrl: primaryResolved.docUrl || undefined,
+              page: typeof item.page === "number" && item.page >= 1 ? item.page : 1,
               quote: item.quote || "",
               finding: item.finding || "",
               type: item.type || "beleidswijziging",
-              contradictionWith: item.contradictionWith && item.contradictionWith.sourceDocName
-                ? {
-                    sourceDocName: item.contradictionWith.sourceDocName,
-                    page: typeof item.contradictionWith.page === "number" ? item.contradictionWith.page : 1,
-                    quote: item.contradictionWith.quote || "",
-                  }
-                : undefined,
-            })),
-            klemzetVragen: Array.isArray(parsed.klemzetVragen) && parsed.klemzetVragen.length > 0
-              ? parsed.klemzetVragen
-              : [
-                  "Vraag 1: Hoe verklaart het college de geconstateerde beleidsmatige discrepanties?",
-                  "Vraag 2: Welke garanties worden geboden aan de raad?",
-                ],
+              contradictionWith:
+                contraResolved && contraResolved.docName
+                  ? {
+                      sourceDocName: contraResolved.docName,
+                      sourceDocUrl: contraResolved.docUrl || undefined,
+                      page: typeof item.contradictionWith.page === "number" && item.contradictionWith.page >= 1 ? item.contradictionWith.page : 1,
+                      quote: item.contradictionWith.quote || "",
+                    }
+                  : undefined,
+            };
+          });
+
+          return {
+            historischeLijn: parsed.historischeLijn,
+            bewijslast: resolvedBewijslast,
+            klemzetVragen:
+              Array.isArray(parsed.klemzetVragen) && parsed.klemzetVragen.length > 0
+                ? parsed.klemzetVragen
+                : [
+                    `Vraag 1: Hoe borgt het college de uitvoerbaarheid en financiële dekking van '${title}'?`,
+                    "Vraag 2: Welke concrete evaluatiemomenten worden met de gemeenteraad afgesproken?",
+                  ],
             fractieVragen: verifiedFractieVragen,
-            status: "compleet",
+            status: filteredDocs.length > 0 ? "compleet" : "geen_referenties",
           };
         }
       }
@@ -886,18 +1068,18 @@ Antwoord UITSLUITEND in valide JSON (geen markdown quotes of uitleg) met deze ex
     }
   }
 
-  // Deterministic Domain Grounding (Fallback & Instant Verification)
-  return buildDeterministicAnalysis(topic, filteredDocs, matchedTags, originalDocContents);
+  return buildDeterministicAnalysis(topic, filteredDocs, matchedTags, originalDocContents, historicalDocContents);
 }
 
 /**
- * Deterministic evidence synthesis based on the exact real Steenwijkerland documents and agenda topic.
+ * Deterministic evidence synthesis strictly grounded in real documents for this exact topic.
  */
 function buildDeterministicAnalysis(
   topic: CouncilAgendaTopic,
   filteredDocs: any[],
   matchedTags: string[],
-  originalDocContents: { title: string; filename: string; textExcerpt: string }[] = []
+  originalDocContents: { id: string; title: string; filename: string; url: string; textExcerpt: string }[] = [],
+  historicalDocContents: { title: string; filename: string; url: string; datum: string; dossier: string; textExcerpt: string }[] = []
 ): {
   historischeLijn: string;
   bewijslast: DossierEvidenceItem[];
@@ -906,121 +1088,101 @@ function buildDeterministicAnalysis(
   status: "compleet" | "geen_referenties";
 } {
   const title = topic.title || "";
-  const titleLower = title.toLowerCase();
   const primaryDoc = filteredDocs[0];
-  const secondaryDoc = filteredDocs[1] || filteredDocs[0];
+  const secondaryDoc = filteredDocs[1];
   const fractieVragen = buildFactionControlQuestionsForTopic(topic);
 
-  const hasDocs = (topic.documents && topic.documents.length > 0) || originalDocContents.length > 0;
-  
-  // If there are no historical documents and no agenda documents
-  if (!primaryDoc && !hasDocs) {
-    return {
-      historischeLijn: "Dit agendapunt betreft een lokaal beleidsinitiatief zonder eerdere historische kaders in het digitaal raadsarchief. De bijgevoegde raadstukken vormen het primaire bestuurlijke toetsingskader.",
-      bewijslast: [],
-      klemzetVragen: [
-        "Vraag 1: Kan de portefeuillehouder toelichten waarom voor dit agendapunt geen eerdere beleidskaders of historische raadstoezeggingen zijn bijgevoegd?",
-        "Vraag 2: Welke specifieke termijnen of wettelijke kaders zijn van toepassing op dit besluit?"
-      ],
-      fractieVragen,
-      status: "geen_referenties",
-    };
-  }
-
-  // Construct real substantive historical line
   let historischeLijn = "";
   if (primaryDoc) {
-    const isBinnenstad = titleLower.includes("biz") || titleLower.includes("binnenstad") || titleLower.includes("centrum");
-    if (isBinnenstad && (primaryDoc.titel?.toLowerCase().includes("investeringsprogramma") || primaryDoc.titel?.toLowerCase().includes("binnenstad") || primaryDoc.bestandsnaam?.toLowerCase().includes("investeringsprogramma"))) {
-      historischeLijn = `Dit raadsvoorstel bouwt direct voort op het gearchiveerde raadsstuk '${primaryDoc.titel}' (Dossier: ${primaryDoc.dossier}) en de beleidskaders voor de economische vitaliteit en verblijfskwaliteit van het centrumgebied. Daarbij sluit het aan bij eerdere participatietrajecten en afspraken met ondernemers rond de binnenstad van Steenwijk.`;
-    } else {
-      historischeLijn = `Dit agendapunt sluit inhoudelijk aan op het historische raadsarchiefstuk '${primaryDoc.titel || primaryDoc.bestandsnaam}' binnen dossier '${primaryDoc.dossier || "Algemeen Bestuur"}'. Eerdere raadsbesluiten en vastgestelde kaders vormen het formele referentiekader voor het huidige voorstel.`;
-    }
-  } else if (hasDocs) {
-    historischeLijn = `Dit onderwerp betreft een primair besluitvoorstel en wordt getoetst op basis van de bijgevoegde vergaderdocumenten, waaronder '${topic.documents[0]?.title || originalDocContents[0]?.title || "Raadsvoorstel"}'.`;
+    const dateLabel = primaryDoc.datum ? ` (d.d. ${primaryDoc.datum})` : "";
+    const secondLabel = secondaryDoc && secondaryDoc.titel !== primaryDoc.titel
+      ? ` en '${secondaryDoc.titel}'${secondaryDoc.datum ? ` (${secondaryDoc.datum})` : ""}`
+      : "";
+    historischeLijn = `Dit agendapunt sluit direct aan op het relevante raadsstuk '${primaryDoc.titel || primaryDoc.bestandsnaam}'${dateLabel}${secondLabel} binnen dossier '${primaryDoc.dossier || "Gemeenteraad"}'. Deze voorgaande stukken vormen het concrete bestuurlijke referentiekader bij de beoordeling van '${title}'.`;
   } else {
-    historischeLijn = "Dit agendapunt betreft een lokaal beleidsinitiatief zonder eerdere historische kaders in het digitaal raadsarchief.";
+    historischeLijn = `In het raadsarchief zijn geen eerdere stukken over dit specifieke onderwerp aangetroffen; dit dossier is volledig opgebouwd uit de actuele vergaderstukken van '${title}'.`;
   }
 
-  // Build realistic, strictly non-hallucinated evidence items using actual files
   const bewijslast: DossierEvidenceItem[] = [];
+  const mainDoc = originalDocContents[0] || (topic.documents[0]
+    ? {
+        id: topic.documents[0].id,
+        title: topic.documents[0].title,
+        filename: `${slugify(topic.documents[0].title)}.pdf`,
+        url: buildRealDocumentUrl(topic.documents[0].url, topic.documents[0].title, `${slugify(topic.documents[0].title)}.pdf`, topic.documents[0].id),
+        textExcerpt: "",
+      }
+    : null);
 
-  // Check if we have extracted text from the topic documents
-  const allTopicText = originalDocContents.map((c) => c.textExcerpt).join(" ");
-  const mainExcerptDoc = originalDocContents[0] || (topic.documents[0] ? { title: topic.documents[0].title, filename: `${slugify(topic.documents[0].title)}.pdf`, textExcerpt: "" } : null);
+  const firstHistContent = historicalDocContents.find((h) => h.textExcerpt && h.textExcerpt.length > 40);
+  const firstHistSentences = firstHistContent ? extractRelevantSentences(firstHistContent.textExcerpt, matchedTags, 1) : [];
 
-  if (mainExcerptDoc) {
-    // 1. Evidence of Proposal & Objective
-    let findingText = `Dit raadsvoorstel '${mainExcerptDoc.title}' legt het formele besluit voor aan de gemeenteraad.`;
-    let quoteText = `Betreft agendapunt: ${title}`;
-
-    if (allTopicText.includes("Stichting Steenwijk Vestingstad")) {
-      findingText = "Stichting Steenwijk Vestingstad heeft namens de ondernemers in de binnenstad verzocht de Bedrijveninvesteringszone (BIZ) te verlengen voor de periode 2027-2031.";
-      quoteText = "Stichting Steenwijk Vestingstad heeft namens ondernemers in de binnenstad het college van B&W verzocht de Bedrijveninvesteringszone (BIZ) te verlengen voor de periode 2027-2031.";
-    }
+  if (mainDoc) {
+    const extractedQuotes = mainDoc.textExcerpt
+      ? extractRelevantSentences(mainDoc.textExcerpt, matchedTags, 2)
+      : [];
 
     bewijslast.push({
       id: `ev_det_main_${Date.now()}_1`,
-      sourceDocName: mainExcerptDoc.filename,
+      sourceDocName: mainDoc.title,
+      sourceDocUrl: mainDoc.url || undefined,
       page: 1,
-      quote: quoteText,
-      finding: findingText,
+      quote: extractedQuotes[0] || `Agendapunt: ${title} (${mainDoc.title})`,
+      finding: extractedQuotes[0]
+        ? `Kernpassage uit het actuele vergaderstuk '${mainDoc.title}' voor agendapunt '${title}'.`
+        : `Dit raadsvoorstel '${mainDoc.title}' vormt de primaire besluitvormingsbasis voor '${title}'.`,
       type: "beleidswijziging",
-      contradictionWith: primaryDoc ? {
-        sourceDocName: primaryDoc.bestandsnaam,
-        page: 1,
-        quote: "",
-        finding: `Inhoudelijke samenhang met historisch archiefstuk: ${primaryDoc.titel} (${primaryDoc.dossier})`,
-      } : undefined,
+      contradictionWith: primaryDoc
+        ? {
+            sourceDocName: primaryDoc.titel || primaryDoc.bestandsnaam,
+            sourceDocUrl: primaryDoc.fileUrl || undefined,
+            page: 1,
+            quote: firstHistSentences[0] || `Eerder raadsstuk: ${primaryDoc.titel}${primaryDoc.datum ? ` (${primaryDoc.datum})` : ""}`,
+            finding: `Inhoudelijke lijn met eerder raadsstuk '${primaryDoc.titel}' (${primaryDoc.dossier}).`,
+          }
+        : undefined,
     });
 
-    // 2. Evidence of Agreement & Implementation Date (e.g. OUD vs NIEUW comparison)
-    if (allTopicText.includes("14 september 2026") || allTopicText.includes("2026_B&W_00645")) {
-      const nieuwDoc = originalDocContents.find((c) => c.title.toLowerCase().includes("nieuw")) || mainExcerptDoc;
-      bewijslast.push({
-        id: `ev_det_main_${Date.now()}_2`,
-        sourceDocName: nieuwDoc.filename,
-        page: 1,
-        quote: "gezien de uitvoeringsovereenkomst van 14 september 2026 gesloten met Stichting Steenwijk Vestingstad; nummer: 2026_B&W_00645",
-        finding: "In de definitieve verordening is de formele uitvoeringsovereenkomst d.d. 14 september 2026 opgenomen (collegebesluit 2026_B&W_00645), waar eerdere versies nog een blanco placeholder bevatten.",
-        type: "toezegging",
-      });
+    // Add second real document excerpt if a secondary attachment (like Verordening or Inspreektekst) has extracted text
+    const secondaryOrig = originalDocContents.find((d, idx) => idx > 0 && d.textExcerpt.length > 60);
+    if (secondaryOrig) {
+      const secQuotes = extractRelevantSentences(secondaryOrig.textExcerpt, matchedTags, 1);
+      if (secQuotes[0]) {
+        bewijslast.push({
+          id: `ev_det_main_${Date.now()}_2`,
+          sourceDocName: secondaryOrig.title,
+          sourceDocUrl: secondaryOrig.url || undefined,
+          page: 1,
+          quote: secQuotes[0],
+          finding: `Aanvullende feitelijke onderbouwing uit bijlage '${secondaryOrig.title}'.`,
+          type: "toezegging",
+        });
+      }
     }
-
-    // 3. Evidence of Financial Mechanism / Collective Contributions
-    if (allTopicText.includes("free-rider") || allTopicText.includes("Wet op de bedrijveninvesteringszones")) {
-      bewijslast.push({
-        id: `ev_det_main_${Date.now()}_3`,
-        sourceDocName: mainExcerptDoc.filename,
-        page: 1,
-        quote: "Op basis van de Wet op de bedrijveninvesteringszones kan uitsluitend via een gemeentelijke verordening een verplichte bijdrage van ondernemers worden geheven.",
-        finding: "De BIZ creëert een verplicht wettelijk heffingskader voor alle gevestigde ondernemers in het centrumgebied ter voorkoming van een free-rider-effect.",
-        type: "financieel",
-      });
-    }
+  } else if (primaryDoc) {
+    bewijslast.push({
+      id: `ev_det_hist_${Date.now()}_1`,
+      sourceDocName: primaryDoc.titel || primaryDoc.bestandsnaam,
+      sourceDocUrl: primaryDoc.fileUrl || undefined,
+      page: 1,
+      quote: firstHistSentences[0] || `${primaryDoc.titel} (${primaryDoc.datum || "Archief"})`,
+      finding: `Relevante voorgeschiedenis uit het raadsarchief binnen dossier '${primaryDoc.dossier}'.`,
+      type: "toezegging",
+    });
   }
 
-  // Sharp, targeted questions for the portfolio holder (wethouder)
   const klemzetVragen: string[] = [];
-  if (titleLower.includes("biz") || titleLower.includes("bedrijveninvesteringszone")) {
+  if (primaryDoc) {
     klemzetVragen.push(
-      "Vraag 1: Heeft de wettelijk vereiste formele draagvlakmeting onder de ondernemers in het centrumgebied conform de Wet op de bedrijveninvesteringszones inmiddels plaatsgevonden, en wat was het exacte respons- en goedkeuringspercentage?",
-      primaryDoc && primaryDoc.titel?.toLowerCase().includes("investeringsprogramma")
-        ? `Vraag 2: Hoe sluiten de bestemmingsdoelen van de nieuwe BIZ-heffing (2027-2031) aan op de gemeentelijke investeringen en projecten uit het eerdere '${primaryDoc.titel}'?`
-        : "Vraag 2: Welke evaluatieresultaten van de afgelopen BIZ-periode liggen ten grondslag aan de voortzetting voor 2027-2031?",
-      "Vraag 3: Welke specifieke verantwoordingseisen en prestatie-indicatoren zijn vastgelegd in de uitvoeringsovereenkomst van 14 september 2026 (zaaknummer 2026_B&W_00645) met Stichting Steenwijk Vestingstad voor het beheer van de geïnde heffingen?"
-    );
-  } else if (primaryDoc) {
-    klemzetVragen.push(
-      `Vraag 1: Hoe verhoudt het huidige raadsvoorstel zich tot de kaders en toezeggingen die zijn vastgelegd in het eerdere raadsstuk '${primaryDoc.titel}'?`,
-      `Vraag 2: Kan de wethouder toelichten in hoeverre de uitgangspunten uit historisch dossier '${primaryDoc.dossier}' ongewijzigd blijven bij vaststelling van dit besluit?`,
-      "Vraag 3: Welke financiële of maatschappelijke risico's zijn voorzien bij de uitvoering van dit voorstel?"
+      `Vraag 1: Hoe zijn de afspraken en uitgangspunten uit het eerdere raadsstuk '${primaryDoc.titel}'${primaryDoc.datum ? ` (${primaryDoc.datum})` : ""} concreet verwerkt in dit voorstel rondom '${title}'?`,
+      "Vraag 2: Welke financiële, organisatorische en juridische gevolgen heeft dit besluit voor de gemeente en betrokken inwoners of organisaties?",
+      "Vraag 3: Welke concrete mijlpalen, rapportages of evaluatiemomenten worden richting de gemeenteraad vastgelegd om de uitvoering te kunnen controleren?"
     );
   } else {
     klemzetVragen.push(
-      "Vraag 1: Kan de portefeuillehouder toelichten welke specifieke beleidskaders en raadstoezeggingen aan dit voorstel ten grondslag liggen?",
-      "Vraag 2: Welke garanties kan het college geven over de aansluiting van dit besluit op het bestaande gemeentelijk beleid?",
-      "Vraag 3: Welke termijnen en evaluatiemomenten worden aan de gemeenteraad voorgelegd?"
+      `Vraag 1: Kan de portefeuillehouder toelichten welke concrete doelen, kosten en uitvoeringsafspraken bij '${title}' aan de raad worden voorgelegd?`,
+      "Vraag 2: Hoe wordt geborgd dat betrokken inwoners of belanghebbenden voldoende zijn gehoord bij de totstandkoming van dit voorstel?",
+      "Vraag 3: Welke termijnen en evaluatiemomenten gelden na vaststelling van dit besluit?"
     );
   }
 
@@ -1029,18 +1191,16 @@ function buildDeterministicAnalysis(
     bewijslast,
     klemzetVragen,
     fractieVragen,
-    status: "compleet",
+    status: filteredDocs.length > 0 || originalDocContents.length > 0 ? "compleet" : "geen_referenties",
   };
 }
 
 /**
  * Step 3: Master compilation workflow
- * - Runs hybrid search
- * - Compiles verifiable evidence and sharp questions
- * - Creates/updates physical verifiable PDFs for click-to-verify
- * - Creates/updates the dossier in the dossiersystem
- * - Attaches compiled dossier to the council topic
- * - Saves in SQLite database
+ * - Runs topic-strict hybrid archive search
+ * - Extracts real PDF content & compiles verifiable evidence
+ * - Links ONLY real document URLs (no fabricated placeholder PDFs)
+ * - Registers/updates custom dossier and saves in SQLite
  */
 export async function compileSupportDossierForTopic(
   topicId: string,
@@ -1062,68 +1222,47 @@ export async function compileSupportDossierForTopic(
   }
 
   const topic: CouncilAgendaTopic = db.councilAgendaTopics[topicIndex];
-
   console.log(`[SUPPORT DOSSIER] Start compileren voor agendapunt: "${topic.title}" (ID: ${topic.id})`);
 
-  // 1. Hybrid Search
+  // 1. Strict Topic-Relevant Search
   const { filtered, matchedTags } = filterCandidateDocuments(topic);
-  console.log(`[SUPPORT DOSSIER] Hybrid search klaar: ${filtered.length} relevante documenten geselecteerd.`);
+  console.log(`[SUPPORT DOSSIER] Strikte selectie klaar: ${filtered.length} relevante archiefstukken geselecteerd.`);
 
-  // 2. Exact Extraction & AI Analysis
+  // 2. Exact Extraction & Grounded Analysis
   const analysis = await compileEvidenceAndAnalysis(topic, filtered, matchedTags);
 
-  // 2b. Standpunten scannen op de achtergrond zodat de dossier-respons onmiddellijk terugkomt
+  // 2b. Background standpoint scan
   scanTopicDocumentsAndMatchStandpunten(topic, db).catch((scanErr) => {
     console.warn(`[SUPPORT DOSSIER] Waarschuwing bij achtergrond-scannen van standpunten:`, scanErr);
   });
 
-  // 3. Ensure Verifiable PDF Files with Real Page Highlights in parallel
-  const pdfPromises: Promise<any>[] = [];
+  // 3. Ensure every evidence item points to its REAL verifiable PDF URL (never fake fractiestukken PDFs)
   for (const item of analysis.bewijslast) {
-    if (item.sourceDocName) {
-      pdfPromises.push(
-        ensureVerifiablePdfFile(
-          item.sourceDocName,
-          topic.title,
-          item.page || 14,
-          item.quote,
-          item.finding,
-          "steenwijkerland"
-        ).then((url) => {
-          item.sourceDocUrl = url;
-        }).catch((err) => {
-          console.warn(`[PDF GEN WARN] ${item.sourceDocName}:`, err);
-        })
-      );
+    if (!item.sourceDocUrl && item.sourceDocName) {
+      const resolved = resolveEvidenceDocUrl(item.sourceDocName, topic, filtered);
+      if (resolved.docUrl) {
+        item.sourceDocUrl = resolved.docUrl;
+        if (resolved.docName) item.sourceDocName = resolved.docName;
+      }
     }
-    if (item.contradictionWith?.sourceDocName) {
-      pdfPromises.push(
-        ensureVerifiablePdfFile(
-          item.contradictionWith.sourceDocName,
-          topic.title,
-          item.contradictionWith.page || 8,
-          item.contradictionWith.quote,
-          `Tegenstrijdige passage met ${item.sourceDocName}`,
-          "steenwijkerland"
-        ).then((url) => {
-          item.contradictionWith!.sourceDocUrl = url;
-        }).catch((err) => {
-          console.warn(`[PDF GEN WARN] ${item.contradictionWith?.sourceDocName}:`, err);
-        })
-      );
+    if (item.contradictionWith && !item.contradictionWith.sourceDocUrl && item.contradictionWith.sourceDocName) {
+      const resolvedContra = resolveEvidenceDocUrl(item.contradictionWith.sourceDocName, { ...topic, documents: [] }, filtered);
+      if (resolvedContra.docUrl) {
+        item.contradictionWith.sourceDocUrl = resolvedContra.docUrl;
+        if (resolvedContra.docName) item.contradictionWith.sourceDocName = resolvedContra.docName;
+      }
     }
   }
-  await Promise.all(pdfPromises);
 
-  // 4. Format Gefilterde Documenten for UI
+  // 4. Format Gefilterde Documenten with REAL URLs
   const gefilterdeDocumenten = filtered.map((d) => ({
     filename: d.bestandsnaam,
     title: d.titel,
     dossier: d.dossier,
-    url: d.fileUrl || `/uploads/documents/${encodeURIComponent(path.basename(d.bestandsnaam))}`,
-    pageCount: 16,
+    url: d.fileUrl || buildRealDocumentUrl(d.bestand_url, d.titel, d.bestandsnaam),
+    pageCount: 1,
     matchedTags: matchedTags.filter((t) =>
-      `${d.titel} ${d.dossier} ${d.entiteiten}`.toLowerCase().includes(t.toLowerCase())
+      `${d.titel} ${d.subdossier || ""} ${d.dossier}`.toLowerCase().includes(t.toLowerCase())
     ),
   }));
 
@@ -1147,10 +1286,8 @@ export async function compileSupportDossierForTopic(
     rawAnalysis: JSON.stringify(analysis),
   };
 
-  // 6. Register/Link in Dossiersysteem (db.customDossiers)
-  // Map documents to DossierDocument format
+  // 6. Register/Link in Dossiersysteem (db.customDossiers) with REAL URLs
   const mappedDossierDocs: DossierDocument[] = [
-    // Include the topic's own agenda documents
     ...topic.documents.map((doc, idx) => ({
       id: doc.id || `topic_doc_${idx}`,
       bestandsnaam: `${slugify(doc.title)}.pdf`,
@@ -1160,62 +1297,35 @@ export async function compileSupportDossierForTopic(
       entiteiten: [
         "Gemeenteraad Steenwijkerland",
         "Onafhankelijk Steenwijkerland (OSL)",
-        "Lijst van Andel",
-        ...(matchedTags || [])
+        ...(matchedTags || []),
       ],
       relaties: `Raadstuk bij vergadering ${topic.meetingTitle} (${topic.meetingDate})`,
-      fileUrl: doc.url,
+      fileUrl: buildRealDocumentUrl(doc.url, doc.title, `${slugify(doc.title)}.pdf`, doc.id),
       fileExists: true,
       fileSize: "Document",
     })),
-    // Include evidence documents
-    ...analysis.bewijslast.map((ev, idx) => ({
-      id: `ev_doc_${idx}`,
-      bestandsnaam: ev.sourceDocName,
-      titel: `Bewijsstuk: ${ev.finding.slice(0, 60)}...`,
+    ...gefilterdeDocumenten.slice(0, 8).map((fd, idx) => ({
+      id: `arch_doc_${idx}`,
+      bestandsnaam: fd.filename,
+      titel: fd.title,
       dossier: `Ondersteuningsdossier: ${topic.title}`,
       datum: topic.meetingDate,
-      entiteiten: [
-        "Raadsarchief Steenwijkerland",
-        ...(matchedTags || [])
-      ],
-      relaties: `Geciteerd op pagina ${ev.page}`,
-      fileUrl: ev.sourceDocUrl || `/uploads/fractiestukken/${ev.sourceDocName}`,
-      fileExists: true,
-      fileSize: "PDF Bewijslast",
+      entiteiten: ["Raadsarchief Steenwijkerland", ...(fd.matchedTags || [])],
+      relaties: `Relevant archiefstuk uit dossier ${fd.dossier}`,
+      fileUrl: fd.url,
+      fileExists: Boolean(fd.url),
+      fileSize: "Raadsarchief PDF",
     })),
   ];
 
-  // If contradiction docs exist, add them too
-  analysis.bewijslast.forEach((ev, idx) => {
-    if (ev.contradictionWith) {
-      mappedDossierDocs.push({
-        id: `contra_doc_${idx}`,
-        bestandsnaam: ev.contradictionWith.sourceDocName,
-        titel: `Tegenbewijs: ${ev.contradictionWith.sourceDocName} (Pagina ${ev.contradictionWith.page})`,
-        dossier: `Ondersteuningsdossier: ${topic.title}`,
-        datum: topic.meetingDate,
-        entiteiten: ["Raadsarchief Steenwijkerland"],
-        relaties: `Tegenstrijdige passage met ${ev.sourceDocName}`,
-        fileUrl: ev.contradictionWith.sourceDocUrl || `/uploads/fractiestukken/${ev.contradictionWith.sourceDocName}`,
-        fileExists: true,
-        fileSize: "PDF Bewijslast",
-      });
-    }
-  });
-
-  // Category mapping
   let dossierCategory = "Gemeenteraad & Beleid";
   if (topic.category.includes("bespreekstukken")) {
     dossierCategory = "Bespreekstukken & Debat";
-  } else if (matchedTags.some((t) => ["Woningbouw", "Wonen", "Ruimte"].includes(t))) {
+  } else if (matchedTags.some((t) => ["woningbouw", "wonen", "ruimte"].includes(t.toLowerCase()))) {
     dossierCategory = "Ruimte & Wonen";
   }
 
-  // Municipality scope (defaults to Steenwijkerland)
   const topicMuni = (topic as any).municipality || "steenwijkerland";
-
-  // Create or update in db.customDossiers
   if (!db.customDossiers) db.customDossiers = [];
   const existingDossierIdx = db.customDossiers.findIndex(
     (d: Dossier) => d.slug === dossierSlug || d.id === topic.linkedDossierId
@@ -1227,7 +1337,7 @@ export async function compileSupportDossierForTopic(
       db.customDossiers[existingDossierIdx].id,
       {
         title: `Ondersteuningsdossier: ${topic.title}`,
-        description: `Officieel fractie-ondersteuningsdossier voor het agendapunt '${topic.title}' van de raadsvergadering (${topic.meetingTitle} van ${topic.meetingDateDisplay || topic.meetingDate}). Bevat ${analysis.bewijslast.length} geverifieerde bewijspunten en ${analysis.klemzetVragen.length} gerichte raadsvragen.`,
+        description: `Officieel fractie-ondersteuningsdossier voor het agendapunt '${topic.title}' (${topic.meetingTitle} van ${topic.meetingDateDisplay || topic.meetingDate}). Bevat ${analysis.bewijslast.length} geverifieerde bewijspunten, ${gefilterdeDocumenten.length} relevante archiefstukken en ${analysis.klemzetVragen.length} gerichte raadsvragen.`,
         category: dossierCategory,
         tags: ["Agenda", "Ondersteuningsdossier", topic.category, ...(matchedTags || [])],
         documents: mappedDossierDocs,
@@ -1242,7 +1352,7 @@ export async function compileSupportDossierForTopic(
       {
         title: `Ondersteuningsdossier: ${topic.title}`,
         slug: dossierSlug,
-        description: `Officieel fractie-ondersteuningsdossier voor het agendapunt '${topic.title}' van de raadsvergadering (${topic.meetingTitle} van ${topic.meetingDateDisplay || topic.meetingDate}). Bevat ${analysis.bewijslast.length} geverifieerde bewijspunten en ${analysis.klemzetVragen.length} gerichte raadsvragen.`,
+        description: `Officieel fractie-ondersteuningsdossier voor het agendapunt '${topic.title}' (${topic.meetingTitle} van ${topic.meetingDateDisplay || topic.meetingDate}). Bevat ${analysis.bewijslast.length} geverifieerde bewijspunten, ${gefilterdeDocumenten.length} relevante archiefstukken en ${analysis.klemzetVragen.length} gerichte raadsvragen.`,
         category: dossierCategory,
         thumbnail: "https://images.unsplash.com/photo-1450133064473-71024230f91b?w=800&auto=format&fit=crop&q=80",
         tags: ["Agenda", "Ondersteuningsdossier", topic.category, ...(matchedTags || [])],
@@ -1272,7 +1382,7 @@ export async function compileSupportDossierForTopic(
   saveDbToSqlite(db);
   try {
     persistSqlite();
-  } catch (_pErr) {
+  } catch {
     // Ignore persist errors
   }
 

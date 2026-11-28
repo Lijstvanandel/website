@@ -29,6 +29,17 @@ export interface EventItem {
   nonMemberPrice?: number;
   ticketNotes?: string;
   locationHiddenUntil12h?: boolean;
+  attendeesCount?: number;
+  shareWithPartners?: boolean;
+  federationUid?: string;
+  isPartnerEvent?: boolean;
+  canEditLocally?: boolean;
+  partnerSource?: {
+    siteId: string;
+    siteName: string;
+    siteUrl?: string;
+    remoteEventId?: string;
+  };
 }
 
 export const events: EventItem[] = [

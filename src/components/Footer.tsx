@@ -4,6 +4,7 @@ import { Facebook, Instagram, Linkedin, Twitter, Mail, CheckCircle2, ArrowRight,
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
+import { useFeatureFlags } from "@/lib/featureFlags";
 
 const socials = [
   { icon: Facebook, label: "Facebook", href: "#" },
@@ -13,6 +14,7 @@ const socials = [
 ];
 
 export const Footer = () => {
+  const features = useFeatureFlags();
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [subscribed, setSubscribed] = useState(false);
@@ -45,7 +47,7 @@ export const Footer = () => {
 
   return (
     <footer className="border-t border-border/20 dark:border-accent/20 bg-twente-black transition-colors">
-      <div className="container py-12 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
+      <div className={`container py-12 grid grid-cols-1 md:grid-cols-2 ${features.newsletter ? "lg:grid-cols-4" : "lg:grid-cols-3"} gap-8`}>
         <div>
           <Link to="/" className="inline-block mb-4 group" aria-label="Onafhankelijk Steenwijkerland">
             <img
@@ -140,6 +142,7 @@ export const Footer = () => {
           </div>
         </div>
 
+        {features.newsletter && (
         <div>
           <h4 className="font-display text-lg text-accent mb-3">Nieuwsbrief</h4>
           <p className="text-xs text-muted-foreground leading-relaxed mb-3">
@@ -190,6 +193,7 @@ export const Footer = () => {
             </form>
           )}
         </div>
+        )}
       </div>
       <div className="border-t border-accent/10">
         <div className="container py-5 flex flex-col md:flex-row justify-between items-center gap-3 text-xs text-muted-foreground">

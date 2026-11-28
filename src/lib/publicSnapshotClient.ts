@@ -8,7 +8,14 @@ export interface ClientPublicSnapshot {
   wijken?: any[];
   categories: any[];
   faqs: any[];
+  speerpunten?: any[];
   podcasts?: any[];
+  features?: {
+    podcasts: boolean;
+    newsletter: boolean;
+    ssoDataproducts: boolean;
+    councilAuditLogs: boolean;
+  };
 }
 
 declare global {

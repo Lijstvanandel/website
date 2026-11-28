@@ -6,9 +6,11 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { toast } from "sonner";
 import { safeJson } from "@/lib/api";
+import { useFeatureFlags } from "@/lib/featureFlags";
 
 export default function NieuwsbriefAfmelden() {
   const [searchParams] = useSearchParams();
+  const features = useFeatureFlags();
   const emailParam = searchParams.get("email") || "";
   const tokenParam = searchParams.get("token") || "";
 
@@ -21,10 +23,10 @@ export default function NieuwsbriefAfmelden() {
 
   // Automatically process unsubscribe if email is passed from link
   useEffect(() => {
-    if (emailParam) {
+    if (emailParam && features.newsletter) {
       handleUnsubscribe(emailParam, tokenParam);
     }
-  }, [emailParam, tokenParam]);
+  }, [emailParam, tokenParam, features.newsletter]);
 
   const handleUnsubscribe = async (targetEmail: string, targetToken?: string) => {
     if (!targetEmail || !targetEmail.includes("@")) {
@@ -74,6 +76,31 @@ export default function NieuwsbriefAfmelden() {
       setResubscribing(false);
     }
   };
+
+  if (!features.newsletter) {
+    return (
+      <div className="min-h-[75vh] flex items-center justify-center px-4 py-16 bg-muted/20">
+        <Card className="max-w-md w-full border-accent/30 shadow-lg bg-card">
+          <CardHeader className="text-center pb-4">
+            <div className="mx-auto w-14 h-14 rounded-full bg-muted border border-border flex items-center justify-center mb-3">
+              <Mail className="w-7 h-7 text-muted-foreground" />
+            </div>
+            <CardTitle className="font-display text-2xl">Nieuwsbrief uitgeschakeld</CardTitle>
+            <CardDescription className="text-sm">
+              De nieuwsbriefmodule is momenteel uitgeschakeld op deze website.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="text-center">
+            <Link to="/">
+              <Button variant="outline" className="w-full">
+                <ArrowLeft className="w-4 h-4 mr-2" /> Terug naar de homepage
+              </Button>
+            </Link>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-[75vh] flex items-center justify-center px-4 py-16 bg-muted/20">

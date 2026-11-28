@@ -76,6 +76,7 @@ import {
   KeyRound,
   Plus,
   Film,
+  Compass,
 } from "lucide-react";
 import { FractielidBelofte, FractielidMonthlyResult } from "@/components/FractielidWidget";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -111,7 +112,9 @@ import { PodcastManager } from "@/components/admin/PodcastManager";
 import { PerformanceLogsManager } from "@/components/admin/PerformanceLogsManager";
 import { LoginBenefitsManager } from "@/components/admin/LoginBenefitsManager";
 import { SsoAnalyticsManager } from "@/components/admin/SsoAnalyticsManager";
+import { SpeerpuntenManager } from "@/components/admin/SpeerpuntenManager";
 import { safeJson } from "@/lib/api";
+import { useFeatureFlags } from "@/lib/featureFlags";
 import { WIJKEN_EN_KERNEN } from "@/data/wijken";
 import { NewsItem, LinkedStandpuntItem } from "@/data/news";
 import { PodcastItem } from "@/types/podcast";
@@ -201,6 +204,8 @@ interface EventAttendee {
   };
   rejectionReason?: string;
   registeredAt?: string;
+  isPartnerTicket?: boolean;
+  originSiteName?: string;
 }
 
 interface EventCancellationItem {
@@ -235,6 +240,17 @@ interface EventItem {
   ticketNotes?: string;
   locationHiddenUntil12h?: boolean;
   attendees?: EventAttendee[];
+  attendeesCount?: number;
+  shareWithPartners?: boolean;
+  federationUid?: string;
+  isPartnerEvent?: boolean;
+  canEditLocally?: boolean;
+  partnerSource?: {
+    siteId: string;
+    siteName: string;
+    siteUrl?: string;
+    remoteEventId?: string;
+  };
 }
 
 export interface ContactMessage {
@@ -253,6 +269,7 @@ export interface ContactMessage {
 
 export default function AdminDashboard() {
   const { user, token, isAuthenticated, updateUser } = useAuth();
+  const features = useFeatureFlags();
   const [activeTab, setActiveTab] = useState(
     user?.role === "voorzitter"
       ? "voorzitter"
@@ -272,6 +289,26 @@ export default function AdminDashboard() {
       setActiveTab((prev) => (prev === "users" ? "penningmeester" : prev));
     }
   }, [user?.role]);
+
+  useEffect(() => {
+    const fallbackTab =
+      user?.role === "voorzitter"
+        ? "voorzitter"
+        : user?.role === "secretaris"
+        ? "secretaris"
+        : user?.role === "penningmeester"
+        ? "penningmeester"
+        : "users";
+
+    if (
+      (activeTab === "podcasts" && !features.podcasts) ||
+      (activeTab === "newsletter" && !features.newsletter) ||
+      (activeTab === "council-audit" && !features.councilAuditLogs) ||
+      (activeTab === "sso-analytics" && !features.ssoDataproducts)
+    ) {
+      setActiveTab(fallbackTab);
+    }
+  }, [activeTab, features.podcasts, features.newsletter, features.councilAuditLogs, features.ssoDataproducts, user?.role]);
 
   const [users, setUsers] = useState<UserItem[]>([]);
   const [fractieleden, setFractieleden] = useState<FractielidItem[]>([]);
@@ -619,6 +656,23 @@ export default function AdminDashboard() {
   const [eNonMemberPrice, setENonMemberPrice] = useState("0");
   const [eTicketNotes, setETicketNotes] = useState("");
   const [eLocationHiddenUntil12h, setELocationHiddenUntil12h] = useState(true);
+  const [eShareWithPartners, setEShareWithPartners] = useState(false);
+  const [federationStatus, setFederationStatus] = useState<{
+    configured: boolean;
+    hasSecret: boolean;
+    ownSite: { siteId: string; siteName: string; baseUrl: string };
+    partners: Array<{
+      siteId: string;
+      siteName: string;
+      baseUrl: string;
+      lastSyncAt: string | null;
+      lastStatus: "ok" | "error" | "never";
+      lastError?: string | null;
+      eventCount: number;
+    }>;
+    importedEventsCount: number;
+  } | null>(null);
+  const [syncingPartners, setSyncingPartners] = useState(false);
 
   // Cancellation and ticket management states
   const [cancellationsMap, setCancellationsMap] = useState<Record<string, EventCancellationItem[]>>({});
@@ -964,6 +1018,37 @@ export default function AdminDashboard() {
     }
   }, [headers]);
 
+  const fetchFederationStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/federation/status", { headers });
+      if (res.ok) {
+        const data = await safeJson(res, null);
+        if (data) setFederationStatus(data);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }, [headers]);
+
+  const handleSyncPartners = async () => {
+    setSyncingPartners(true);
+    try {
+      const res = await fetch("/api/admin/events/sync-partners", { method: "POST", headers });
+      const data = await safeJson(res, {});
+      if (res.ok && data.success) {
+        toast.success(`Partner-evenementen gesynchroniseerd (${data.totalSynced ?? 0} gevonden).`);
+        if (data.status) setFederationStatus(data.status);
+        fetchEvents();
+      } else {
+        toast.error(data.error || "Synchroniseren mislukt");
+      }
+    } catch {
+      toast.error("Netwerkfout bij synchroniseren met partnerpartijen");
+    } finally {
+      setSyncingPartners(false);
+    }
+  };
+
   useEffect(() => {
     if (user?.role === "admin") {
       fetchUsers();
@@ -974,10 +1059,11 @@ export default function AdminDashboard() {
       fetchExternalNews();
       fetchEvents();
       fetchCancellationAnalytics();
+      fetchFederationStatus();
       fetchCategories();
       fetchMessages();
     }
-  }, [user?.role, fetchUsers, fetchMembershipSettings, fetchFractieleden, fetchVideos, fetchNews, fetchExternalNews, fetchEvents, fetchCancellationAnalytics, fetchCategories, fetchMessages]);
+  }, [user?.role, fetchUsers, fetchMembershipSettings, fetchFractieleden, fetchVideos, fetchNews, fetchExternalNews, fetchEvents, fetchCancellationAnalytics, fetchFederationStatus, fetchCategories, fetchMessages]);
 
   useEffect(() => {
     if (selectedMessageId) {
@@ -2146,6 +2232,7 @@ export default function AdminDashboard() {
     setENonMemberPrice(ev.nonMemberPrice !== undefined ? String(ev.nonMemberPrice) : "0");
     setETicketNotes(ev.ticketNotes || "");
     setELocationHiddenUntil12h(ev.locationHiddenUntil12h !== false);
+    setEShareWithPartners(Boolean(ev.shareWithPartners));
     setEThumb(null);
     setEBgImage(null);
     setEExistingThumbUrl(ev.thumbnailUrl || "");
@@ -2170,6 +2257,7 @@ export default function AdminDashboard() {
     setENonMemberPrice("0");
     setETicketNotes("");
     setELocationHiddenUntil12h(true);
+    setEShareWithPartners(false);
     setEThumb(null);
     setEBgImage(null);
     setEExistingThumbUrl("");
@@ -2194,6 +2282,7 @@ export default function AdminDashboard() {
     formData.append("nonMemberPrice", eNonMemberPrice || "0");
     formData.append("ticketNotes", eTicketNotes);
     formData.append("locationHiddenUntil12h", String(eLocationHiddenUntil12h));
+    formData.append("shareWithPartners", String(eShareWithPartners));
     if (eThumb) {
       formData.append("thumbnail", eThumb);
     } else if (eRemoveThumb) {
@@ -2531,9 +2620,11 @@ export default function AdminDashboard() {
           <TabsTrigger value="videos" className="gap-2 text-xs">
             <Video className="w-4 h-4" /> Video's
           </TabsTrigger>
-          <TabsTrigger value="podcasts" className="gap-2 text-xs font-semibold text-purple-600 dark:text-purple-400">
-            <Headphones className="w-4 h-4 text-purple-600 dark:text-purple-400" /> Podcasts
-          </TabsTrigger>
+          {features.podcasts && (
+            <TabsTrigger value="podcasts" className="gap-2 text-xs font-semibold text-purple-600 dark:text-purple-400">
+              <Headphones className="w-4 h-4 text-purple-600 dark:text-purple-400" /> Podcasts
+            </TabsTrigger>
+          )}
           <TabsTrigger value="news" className="gap-2 text-xs">
             <Newspaper className="w-4 h-4" /> Nieuws
           </TabsTrigger>
@@ -2549,6 +2640,9 @@ export default function AdminDashboard() {
           <TabsTrigger value="faqs" className="gap-2 text-xs">
             <HelpCircle className="w-4 h-4 text-accent" /> FAQ Beheer
           </TabsTrigger>
+          <TabsTrigger value="speerpunten" className="gap-2 text-xs">
+            <Compass className="w-4 h-4 text-accent" /> Speerpunten
+          </TabsTrigger>
           <TabsTrigger value="wijken" className="gap-2 text-xs">
             <MapPin className="w-4 h-4 text-accent" /> Wijken & Kernen
           </TabsTrigger>
@@ -2561,12 +2655,16 @@ export default function AdminDashboard() {
           <TabsTrigger value="belafspraken" className="gap-2 text-xs">
             <Phone className="w-4 h-4 text-accent" /> Belafspraken
           </TabsTrigger>
-          <TabsTrigger value="newsletter" className="gap-2 text-xs text-accent">
-            <Mail className="w-4 h-4 text-accent" /> Nieuwsbrief & Mailings
-          </TabsTrigger>
-          <TabsTrigger value="council-audit" className="gap-2 text-xs text-accent">
-            <FileSearch className="w-4 h-4 text-accent" /> Raadsarchief Auditlogs
-          </TabsTrigger>
+          {features.newsletter && (
+            <TabsTrigger value="newsletter" className="gap-2 text-xs text-accent">
+              <Mail className="w-4 h-4 text-accent" /> Nieuwsbrief & Mailings
+            </TabsTrigger>
+          )}
+          {features.councilAuditLogs && (
+            <TabsTrigger value="council-audit" className="gap-2 text-xs text-accent">
+              <FileSearch className="w-4 h-4 text-accent" /> Raadsarchief Auditlogs
+            </TabsTrigger>
+          )}
           <TabsTrigger value="overijssel-notubiz" className="gap-2 text-xs text-emerald-600 dark:text-emerald-400">
             <Building2 className="w-4 h-4" /> Provincie Overijssel Sync
           </TabsTrigger>
@@ -2576,9 +2674,11 @@ export default function AdminDashboard() {
           <TabsTrigger value="performance" className="gap-2 text-xs font-semibold text-rose-600 dark:text-rose-400">
             <Activity className="w-4 h-4 text-rose-500" /> Laadtijden &amp; Diagnostiek
           </TabsTrigger>
-          <TabsTrigger value="sso-analytics" className="gap-2 text-xs font-semibold text-accent">
-            <Database className="w-4 h-4 text-accent" /> SSO &amp; Dataproducten
-          </TabsTrigger>
+          {features.ssoDataproducts && (
+            <TabsTrigger value="sso-analytics" className="gap-2 text-xs font-semibold text-accent">
+              <Database className="w-4 h-4 text-accent" /> SSO &amp; Dataproducten
+            </TabsTrigger>
+          )}
           <TabsTrigger value="system" className="gap-2 text-xs text-accent">
             <Server className="w-4 h-4" /> Systeem & Updates
           </TabsTrigger>
@@ -2594,10 +2694,12 @@ export default function AdminDashboard() {
                   <span className="px-2.5 py-0.5 rounded-full bg-muted border border-border font-medium">
                     {users.length} leden totaal
                   </span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-semibold flex items-center gap-1">
-                    <Mail className="w-3 h-3" />
-                    {users.filter((u) => u.newsletterSubscribed !== false && u.isActive !== false).length} nieuwsbrief
-                  </span>
+                  {features.newsletter && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 font-semibold flex items-center gap-1">
+                      <Mail className="w-3 h-3" />
+                      {users.filter((u) => u.newsletterSubscribed !== false && u.isActive !== false).length} nieuwsbrief
+                    </span>
+                  )}
                   <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 font-semibold flex items-center gap-1">
                     <CreditCard className="w-3 h-3" />
                     {users.filter((u) => u.billingStatus === "paid").length} voldaan (€{users.filter((u) => u.billingStatus === "paid").reduce((sum, u) => sum + (u.paidAmount || 12), 0).toFixed(0)})
@@ -2610,28 +2712,30 @@ export default function AdminDashboard() {
               </div>
 
               {/* Export Buttons */}
-              <div className="flex flex-wrap items-center gap-2.5">
-                <Button
-                  onClick={copyNewsletterEmails}
-                  variant="outline"
-                  size="sm"
-                  className="h-9 px-3.5 text-xs font-semibold border-border bg-background hover:bg-muted"
-                  title="Kopieer alle e-mailadressen van nieuwsbriefontvangers naar klembord"
-                >
-                  <Copy className="w-3.5 h-3.5 mr-1.5" />
-                  Kopieer E-mails
-                </Button>
+              {features.newsletter && (
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <Button
+                    onClick={copyNewsletterEmails}
+                    variant="outline"
+                    size="sm"
+                    className="h-9 px-3.5 text-xs font-semibold border-border bg-background hover:bg-muted"
+                    title="Kopieer alle e-mailadressen van nieuwsbriefontvangers naar klembord"
+                  >
+                    <Copy className="w-3.5 h-3.5 mr-1.5" />
+                    Kopieer E-mails
+                  </Button>
 
-                <Button
-                  onClick={exportNewsletterCsv}
-                  size="sm"
-                  className="h-9 px-4 text-xs font-semibold bg-accent text-accent-foreground hover:bg-accent/90 shadow-sm"
-                  title="Download een CSV bestand met alle nieuwsbriefleden voor Excel of Mailchimp"
-                >
-                  <Download className="w-3.5 h-3.5 mr-1.5" />
-                  Exporteer Nieuwsbrief (CSV)
-                </Button>
-              </div>
+                  <Button
+                    onClick={exportNewsletterCsv}
+                    size="sm"
+                    className="h-9 px-4 text-xs font-semibold bg-accent text-accent-foreground hover:bg-accent/90 shadow-sm"
+                    title="Download een CSV bestand met alle nieuwsbriefleden voor Excel of Mailchimp"
+                  >
+                    <Download className="w-3.5 h-3.5 mr-1.5" />
+                    Exporteer Nieuwsbrief (CSV)
+                  </Button>
+                </div>
+              )}
             </div>
 
             {/* Aanmeldingen in afwachting van goedkeuring (Fractieleden) */}
@@ -2700,7 +2804,7 @@ export default function AdminDashboard() {
                     <th className="px-4 py-3">Rol</th>
                     <th className="px-4 py-3">Gemeente</th>
                     <th className="px-4 py-3">Contributie</th>
-                    <th className="px-4 py-3">Nieuwsbrief</th>
+                    {features.newsletter && <th className="px-4 py-3">Nieuwsbrief</th>}
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3 text-right">Acties</th>
                   </tr>
@@ -2805,6 +2909,7 @@ export default function AdminDashboard() {
                             </div>
                           )}
                         </td>
+                        {features.newsletter && (
                         <td className="px-4 py-3">
                           <button
                             type="button"
@@ -2823,6 +2928,7 @@ export default function AdminDashboard() {
                             )}
                           </button>
                         </td>
+                        )}
                         <td className="px-4 py-3">
                           {u.portalApproved === false ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
@@ -4454,9 +4560,11 @@ export default function AdminDashboard() {
         </TabsContent>
 
         {/* PODCASTS (Zelfstandige beheerpagina) */}
-        <TabsContent value="podcasts">
-          <PodcastManager />
-        </TabsContent>
+        {features.podcasts && (
+          <TabsContent value="podcasts">
+            <PodcastManager />
+          </TabsContent>
+        )}
 
         {/* NIEUWS */}
         <TabsContent value="news">
@@ -5053,7 +5161,9 @@ export default function AdminDashboard() {
                 <div>
                   <h2 className="text-2xl font-display mb-1">Gepubliceerd Nieuws ({news.length})</h2>
                   <p className="text-xs text-muted-foreground">
-                    Overzicht van alle geplaatste artikelen, podcasts en video's.
+                    {features.podcasts
+                      ? "Overzicht van alle geplaatste artikelen, podcasts en video's."
+                      : "Overzicht van alle geplaatste artikelen en video's."}
                   </p>
                 </div>
               </div>
@@ -5082,14 +5192,16 @@ export default function AdminDashboard() {
                 >
                   <Video className="w-3 h-3" /> Met Video ({news.filter((n) => Boolean(n.videoUrl)).length})
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("podcasts")}
-                  className="px-3 py-1.5 rounded-lg transition-all flex items-center gap-1 cursor-pointer text-purple-600 dark:text-purple-400 hover:bg-purple-500/10 border border-purple-500/20"
-                  title="Ga naar het losse Podcast Beheer"
-                >
-                  <Headphones className="w-3 h-3" /> Naar Podcasts Beheer →
-                </button>
+                {features.podcasts && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("podcasts")}
+                    className="px-3 py-1.5 rounded-lg transition-all flex items-center gap-1 cursor-pointer text-purple-600 dark:text-purple-400 hover:bg-purple-500/10 border border-purple-500/20"
+                    title="Ga naar het losse Podcast Beheer"
+                  >
+                    <Headphones className="w-3 h-3" /> Naar Podcasts Beheer →
+                  </button>
+                )}
               </div>
 
               <div className="space-y-3">
@@ -5138,7 +5250,7 @@ export default function AdminDashboard() {
                           {n.category || "Algemeen"}
                         </span>
                         {/* Podcast Badge & Live Weergaventeller */}
-                        {(n.isPodcast || n.podcastAudioUrl) && (
+                        {features.podcasts && (n.isPodcast || n.podcastAudioUrl) && (
                           <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-700 dark:text-purple-300 flex items-center gap-1 border border-purple-500/30" title={`${n.podcastViews || 0} weergaven geregistreerd`}>
                             <Headphones className="w-2.5 h-2.5" /> Podcast • {n.podcastViews || 0} weergaven
                           </span>
@@ -5989,6 +6101,15 @@ export default function AdminDashboard() {
                     />{" "}
                     Direct publiceren
                   </label>
+                  <label className="flex items-center text-sm gap-2 cursor-pointer font-medium text-indigo-700 dark:text-indigo-300">
+                    <input
+                      type="checkbox"
+                      checked={eShareWithPartners}
+                      onChange={(e) => setEShareWithPartners(e.target.checked)}
+                      className="rounded border-border text-indigo-600 focus:ring-indigo-500"
+                    />{" "}
+                    Toon bij partnerpartijen (gezamenlijke agenda & ticketscanner)
+                  </label>
                 </div>
 
                 <div className="flex gap-3 pt-2">
@@ -6010,10 +6131,70 @@ export default function AdminDashboard() {
             </div>
 
             <div className="lg:col-span-5 bg-card rounded-xl border border-border p-6 shadow-sm">
-              <h2 className="text-2xl font-display mb-2">Evenementen Beheer ({events.length})</h2>
-              <p className="text-xs text-muted-foreground mb-6">
-                Overzicht van alle geplande bijeenkomsten en activiteiten.
-              </p>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="text-2xl font-display mb-1">Evenementen Beheer ({events.length})</h2>
+                  <p className="text-xs text-muted-foreground">
+                    Overzicht van alle geplande en gedeelde partnerbijeenkomsten.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleSyncPartners}
+                  disabled={syncingPartners || !federationStatus?.configured}
+                  className="text-xs h-8 shrink-0"
+                  title={
+                    federationStatus?.configured
+                      ? "Haal gedeelde evenementen op bij verbonden partnerpartijen"
+                      : "Stel PARTNER_SITE_URLS en PARTNER_FEDERATION_SECRET in via .env"
+                  }
+                >
+                  <RotateCcw className={`w-3.5 h-3.5 mr-1.5 ${syncingPartners ? "animate-spin" : ""}`} />
+                  Synchroniseer partner-evenementen
+                </Button>
+              </div>
+
+              {federationStatus && (
+                <div className="mb-5 p-3 rounded-lg bg-muted/40 border border-border/70 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold flex items-center gap-1.5 text-foreground">
+                      <Globe className="w-3.5 h-3.5 text-indigo-500" />
+                      Partnerkoppeling ({federationStatus.ownSite.siteId})
+                    </span>
+                    {federationStatus.configured ? (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 font-semibold text-[10px]">
+                        {federationStatus.partners.length} partner(s) gekoppeld
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 font-semibold text-[10px]">
+                        Niet geconfigureerd in .env
+                      </span>
+                    )}
+                  </div>
+                  {federationStatus.partners.length > 0 ? (
+                    <div className="space-y-1 text-[11px] text-muted-foreground">
+                      {federationStatus.partners.map((p) => (
+                        <div key={p.baseUrl} className="flex items-center justify-between gap-2">
+                          <span className="truncate font-medium text-foreground/85">{p.siteName} ({p.baseUrl})</span>
+                          <span className={p.lastStatus === "error" ? "text-red-500" : "text-emerald-600"}>
+                            {p.lastStatus === "ok"
+                              ? `${p.eventCount} evenement(en)`
+                              : p.lastStatus === "error"
+                              ? "Sync fout"
+                              : "Wacht op sync"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-muted-foreground">
+                      Vul <code>PARTNER_SITE_URLS</code> en <code>PARTNER_FEDERATION_SECRET</code> in uw <code>.env</code> om automatisch evenementen en tickets uit te wisselen.
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div className="space-y-4">
                 {events.length === 0 && (
@@ -6043,6 +6224,15 @@ export default function AdminDashboard() {
                           <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-accent/15 text-accent font-semibold">
                             {e.isPublic ? "Publiek" : "Alleen leden"}
                           </span>
+                          {e.isPartnerEvent && e.partnerSource?.siteName ? (
+                            <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-semibold">
+                              Partner: {e.partnerSource.siteName}
+                            </span>
+                          ) : e.shareWithPartners ? (
+                            <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 font-semibold">
+                              Gedeeld met partners
+                            </span>
+                          ) : null}
                           {e.nonMemberPrice && Number(e.nonMemberPrice) > 0 ? (
                             <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 font-semibold">
                               Niet-leden: €{Number(e.nonMemberPrice).toFixed(2)}
@@ -6085,42 +6275,50 @@ export default function AdminDashboard() {
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
                         </a>
-                        <Button
-                          variant={editingEventId === e.id ? "default" : "outline"}
-                          size="sm"
-                          onClick={() => startEditEvent(e)}
-                          className="h-8 w-8 p-0"
-                          title="Evenement bewerken"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => toggleEventField(e.id, "isPublished", !e.isPublished)}
-                          className="text-xs h-8 px-2"
-                          title={e.isPublished ? "Depubliceer" : "Publiceer"}
-                        >
-                          {e.isPublished ? "Depubliceer" : "Publiceer"}
-                        </Button>
-                        <Button
-                          variant={e.isCancelled ? "secondary" : "destructive"}
-                          size="sm"
-                          onClick={() => toggleEventField(e.id, "isCancelled", !e.isCancelled)}
-                          className="text-xs h-8 px-2"
-                          title={e.isCancelled ? "Herstel" : "Cancel"}
-                        >
-                          {e.isCancelled ? "Herstel" : "Cancel"}
-                        </Button>
-                        <Button
-                          variant="destructive"
-                          size="sm"
-                          onClick={() => deleteEvent(e.id)}
-                          className="h-8 w-8 p-0"
-                          title="Verwijderen"
-                        >
-                          <X className="w-4 h-4" />
-                        </Button>
+                        {!e.isPartnerEvent ? (
+                          <>
+                            <Button
+                              variant={editingEventId === e.id ? "default" : "outline"}
+                              size="sm"
+                              onClick={() => startEditEvent(e)}
+                              className="h-8 w-8 p-0"
+                              title="Evenement bewerken"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => toggleEventField(e.id, "isPublished", !e.isPublished)}
+                              className="text-xs h-8 px-2"
+                              title={e.isPublished ? "Depubliceer" : "Publiceer"}
+                            >
+                              {e.isPublished ? "Depubliceer" : "Publiceer"}
+                            </Button>
+                            <Button
+                              variant={e.isCancelled ? "secondary" : "destructive"}
+                              size="sm"
+                              onClick={() => toggleEventField(e.id, "isCancelled", !e.isCancelled)}
+                              className="text-xs h-8 px-2"
+                              title={e.isCancelled ? "Herstel" : "Cancel"}
+                            >
+                              {e.isCancelled ? "Herstel" : "Cancel"}
+                            </Button>
+                            <Button
+                              variant="destructive"
+                              size="sm"
+                              onClick={() => deleteEvent(e.id)}
+                              className="h-8 w-8 p-0"
+                              title="Verwijderen"
+                            >
+                              <X className="w-4 h-4" />
+                            </Button>
+                          </>
+                        ) : (
+                          <span className="text-[10px] text-muted-foreground px-2 py-1 rounded bg-muted/60 border border-border/50">
+                            Alleen-lezen
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -6136,7 +6334,7 @@ export default function AdminDashboard() {
                           className="flex-1 text-xs h-7"
                         >
                           <Ticket className="w-3 h-3 mr-1.5" />
-                          Aanmeldingen ({e.attendees?.length || 0})
+                          Aanmeldingen ({e.attendeesCount ?? e.attendees?.length ?? 0})
                         </Button>
                         <Button
                           variant={activeAttendeeTab[e.id] === "cancellations" ? "secondary" : "ghost"}
@@ -6183,6 +6381,11 @@ export default function AdminDashboard() {
                                     ) : (
                                       <span className="px-1.5 py-0.2 rounded bg-sky-500/15 text-sky-600 font-semibold text-[10px]">
                                         Gast
+                                      </span>
+                                    )}
+                                    {a.isPartnerTicket && a.originSiteName && (
+                                      <span className="px-1.5 py-0.2 rounded bg-indigo-500/15 text-indigo-600 font-semibold text-[10px]">
+                                        Via {a.originSiteName}
                                       </span>
                                     )}
                                     {a.paid && (
@@ -6724,6 +6927,11 @@ export default function AdminDashboard() {
           <FaqManager token={token} />
         </TabsContent>
 
+        {/* SPEERPUNTEN BEHEER */}
+        <TabsContent value="speerpunten">
+          <SpeerpuntenManager token={token} />
+        </TabsContent>
+
         {/* WIJKEN & KERNEN BEHEER */}
         <TabsContent value="wijken">
           <WijkManager token={token} />
@@ -6755,14 +6963,18 @@ export default function AdminDashboard() {
         </TabsContent>
 
         {/* NIEUWSBRIEF & MAILINGS */}
-        <TabsContent value="newsletter">
-          <NewsletterManager token={token || effectiveToken} />
-        </TabsContent>
+        {features.newsletter && (
+          <TabsContent value="newsletter">
+            <NewsletterManager token={token || effectiveToken} />
+          </TabsContent>
+        )}
 
         {/* RAADSARCHIEF AUDIT & GEBRUIKSLOGS */}
-        <TabsContent value="council-audit">
-          <CouncilAuditManager />
-        </TabsContent>
+        {features.councilAuditLogs && (
+          <TabsContent value="council-audit">
+            <CouncilAuditManager />
+          </TabsContent>
+        )}
 
         {/* PROVINCIE OVERIJSSEL NOTUBIZ SCRAPER & EXPORT */}
         <TabsContent value="overijssel-notubiz">
@@ -6785,9 +6997,11 @@ export default function AdminDashboard() {
         </TabsContent>
 
         {/* SSO & DATAPRODUCT EXPORTS */}
-        <TabsContent value="sso-analytics">
-          <SsoAnalyticsManager token={token || effectiveToken} />
-        </TabsContent>
+        {features.ssoDataproducts && (
+          <TabsContent value="sso-analytics">
+            <SsoAnalyticsManager token={token || effectiveToken} />
+          </TabsContent>
+        )}
 
         {/* SYSTEEM, CACHE & GITHUB UPDATES */}
         <TabsContent value="system">

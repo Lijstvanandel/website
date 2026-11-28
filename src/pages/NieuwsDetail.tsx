@@ -40,11 +40,13 @@ import { hoofdstukken, Hoofdstuk, Standpunt } from "@/data/partijprogramma";
 import { mathToSpeechText, FormattedMathText } from "@/utils/mathRenderer";
 import { GooglePreferredSourceCard } from "@/components/GooglePreferredSourceCard";
 import { buildCanonicalUrl, stripHtmlForMeta, updateClientSeoHead } from "@/lib/seoHead";
+import { useFeatureFlags } from "@/lib/featureFlags";
 
 export default function NieuwsDetail() {
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
   const { user, isAuthenticated } = useAuth();
+  const features = useFeatureFlags();
   const [article, setArticle] = useState<NewsItem | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [notFound, setNotFound] = useState<boolean>(false);
@@ -447,10 +449,13 @@ export default function NieuwsDetail() {
   }, [article, embeddedDossierText]);
 
   // Compute media retention stats & completion percentages for current active tab (podcast or video)
+  const effectiveRetentionTab: "podcast" | "video" =
+    !features.podcasts && article?.videoUrl ? "video" : activeRetentionTab;
+
   const currentRetStats = useMemo(() => {
-    const statsObj = activeRetentionTab === "video" ? mediaStats?.video : mediaStats?.podcast;
+    const statsObj = effectiveRetentionTab === "video" ? mediaStats?.video : mediaStats?.podcast;
     const fallbackStarts =
-      activeRetentionTab === "podcast"
+      effectiveRetentionTab === "podcast"
         ? Math.max(podcastViews, statsObj?.starts || 0)
         : statsObj?.starts || 0;
 
@@ -477,7 +482,7 @@ export default function NieuwsDetail() {
       pct75,
       pct100,
     };
-  }, [activeRetentionTab, mediaStats, podcastViews]);
+  }, [effectiveRetentionTab, mediaStats, podcastViews]);
 
   const handleToggleSpeech = () => {
     if (!article) return;
@@ -667,7 +672,7 @@ export default function NieuwsDetail() {
             )}
 
             <div className="flex items-center text-xs sm:text-sm text-muted-foreground font-medium ml-auto gap-3 flex-wrap">
-              {isAdmin && (article.isPodcast || article.podcastAudioUrl) && (
+              {isAdmin && features.podcasts && (article.isPodcast || article.podcastAudioUrl) && (
                 <div
                   className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/15 text-purple-700 dark:text-purple-300 font-semibold text-xs border border-purple-500/30"
                   title="Aantal podcast weergaven (zichtbaar voor beheerders)"
@@ -697,7 +702,7 @@ export default function NieuwsDetail() {
           </h1>
 
           {/* Beheerderspaneel voor Kijkduur-diepte & ThruPlays (indien ingelogd als admin) */}
-          {isAdmin && (article.isPodcast || article.podcastAudioUrl || article.videoUrl) && (
+          {isAdmin && ((features.podcasts && (article.isPodcast || article.podcastAudioUrl)) || article.videoUrl) && (
             <div className="mb-8 p-5 sm:p-6 rounded-2xl bg-gradient-to-br from-purple-500/10 via-background to-secondary/30 border-2 border-purple-500/40 shadow-sm animate-fade-up">
               {/* Header with Title and Mode Switcher */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-border/80">
@@ -725,13 +730,13 @@ export default function NieuwsDetail() {
 
                 <div className="flex items-center gap-2 self-start sm:self-auto">
                   {/* Toggle between Podcast and Video if both exist */}
-                  {(article.isPodcast || article.podcastAudioUrl) && article.videoUrl && (
+                  {features.podcasts && (article.isPodcast || article.podcastAudioUrl) && article.videoUrl && (
                     <div className="flex items-center bg-muted/60 p-1 rounded-xl border border-border">
                       <button
                         type="button"
                         onClick={() => setActiveRetentionTab("podcast")}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                          activeRetentionTab === "podcast"
+                          effectiveRetentionTab === "podcast"
                             ? "bg-purple-600 text-white shadow-xs"
                             : "text-muted-foreground hover:text-foreground"
                         }`}
@@ -742,7 +747,7 @@ export default function NieuwsDetail() {
                         type="button"
                         onClick={() => setActiveRetentionTab("video")}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${
-                          activeRetentionTab === "video"
+                          effectiveRetentionTab === "video"
                             ? "bg-blue-600 text-white shadow-xs"
                             : "text-muted-foreground hover:text-foreground"
                         }`}
@@ -814,7 +819,7 @@ export default function NieuwsDetail() {
                 <div className="flex items-center justify-between text-xs font-semibold text-foreground">
                   <span>Voltooiingspercentage over kijktijd / luistertijd (Milestones)</span>
                   <span className="text-muted-foreground font-normal text-[11px]">
-                    {activeRetentionTab === "video" ? "Video Retentie" : "Podcast Luisterdiepte"}
+                    {effectiveRetentionTab === "video" ? "Video Retentie" : "Podcast Luisterdiepte"}
                   </span>
                 </div>
 
@@ -915,7 +920,7 @@ export default function NieuwsDetail() {
           )}
 
           {/* Podcast Audiospeler & Details */}
-          {(article.isPodcast || article.podcastAudioUrl) && (
+          {features.podcasts && (article.isPodcast || article.podcastAudioUrl) && (
             <div className="mb-8 p-5 sm:p-6 rounded-2xl bg-gradient-to-br from-purple-500/10 via-purple-500/5 to-transparent border-2 border-purple-500/30 shadow-md">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
                 <div className="flex items-center gap-3">

@@ -14,6 +14,8 @@ import { nl } from "date-fns/locale";
 import { FormattedMathText } from "@/utils/mathRenderer";
 import { getInitialPublicSnapshot } from "@/lib/publicSnapshotClient";
 import { getResponsiveImageAttrs, normalizeStaticAssetWebp } from "@/lib/imageOptimizer";
+import { SpeerpuntItem } from "@/types/speerpunt";
+import { DEFAULT_SPEERPUNTEN } from "@/data/defaultSpeerpunten";
 
 const formatDateSafe = (dateStr?: string) => {
   if (!dateStr) return "";
@@ -52,6 +54,9 @@ const Home = () => {
   );
   const [fractieleden, setFractieleden] = useState<any[]>(
     initialSnap?.fractieleden?.length ? initialSnap.fractieleden : DEFAULT_FRACTIELEDEN
+  );
+  const [speerpunten, setSpeerpunten] = useState<SpeerpuntItem[]>(
+    initialSnap?.speerpunten?.length ? initialSnap.speerpunten : DEFAULT_SPEERPUNTEN
   );
   const [hoveredWijkSlug, setHoveredWijkSlug] = useState<string | null>(null);
   const [bgLayerA, setBgLayerA] = useState<{ url: string; visible: boolean }>({ url: "", visible: false });
@@ -94,6 +99,15 @@ const Home = () => {
       .then((data) => {
         if (Array.isArray(data) && data.length > 0) {
           setFractieleden(data);
+        }
+      })
+      .catch(() => {});
+
+    fetch("/api/speerpunten")
+      .then((res) => (res.ok ? res.json().catch(() => []) : []))
+      .then((data) => {
+        if (Array.isArray(data) && data.length > 0) {
+          setSpeerpunten(data);
         }
       })
       .catch(() => {});
@@ -422,77 +436,76 @@ const Home = () => {
       <section className="container pt-2 sm:pt-4 pb-6 sm:pb-8">
         <div className="text-xs uppercase tracking-[0.3em] text-accent mb-2.5">Waar wij voor staan</div>
         <h2 className="font-display text-4xl sm:text-5xl md:text-6xl mb-6 sm:mb-8 border-gold-line pb-4">Speerpunten</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5 sm:gap-4">
-          {[
-            {
-              image: "/assets/speerpunt-voorrang.webp",
-              title: "Voorrang voor inwoners",
-              text: "Lokale binding telt bij woningtoewijzing. Onze eigen jongeren en starters verdienen een eerlijke kans op een betaalbaar thuis.",
-              to: "/standpunten",
-            },
-            {
-              image: "/assets/speerpunt-natuur.webp",
-              title: "Behoud van natuur",
-              text: "Bescherming van Nationaal Park Weerribben-Wieden en onze kenmerkende landschappen als groen erfgoed.",
-              to: "/standpunten",
-            },
-            {
-              image: "/assets/speerpunt-boeren.webp",
-              title: "Boer terug in beleid",
-              text: "Een gemeente die als betrouwbare bondgenoot náást de agrariërs en lokale ondernemers staat, niet ertegenover.",
-              to: "/standpunten",
-            },
-            {
-              image: "/assets/speerpunt-lasten.webp",
-              title: "Geen lastenverhoging",
-              text: "Zuinig huishoudboekje en een lage OZB. De gemeente moet eerst op eigen apparaat besparen voordat lasten stijgen.",
-              to: "/standpunten",
-            },
-            {
-              image: "/assets/speerpunt-kernen.webp",
-              title: "Leefbare kernen",
-              text: "Behoud van dorpshuizen, scholen, veilige fietspaden en directe inspraak voor alle 43 wijken en kernen.",
-              to: "/standpunten",
-            },
-          ].map((f) => {
-            const spAttrs = getResponsiveImageAttrs(f.image, {
-              sizes: "(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 260px",
-            });
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 ${
+            speerpunten.length === 1
+              ? "lg:grid-cols-1 max-w-md"
+              : speerpunten.length === 2
+                ? "lg:grid-cols-2"
+                : speerpunten.length === 3
+                  ? "lg:grid-cols-3"
+                  : speerpunten.length === 4
+                    ? "lg:grid-cols-4"
+                    : "lg:grid-cols-5"
+          } gap-3.5 sm:gap-4`}
+        >
+          {speerpunten.map((sp) => {
+            const imgUrl = sp.imageUrl || "/assets/speerpunt-voorrang.webp";
+            const isPresetAsset = imgUrl.startsWith("/assets/speerpunt-");
+            const spAttrs = isPresetAsset
+              ? getResponsiveImageAttrs(imgUrl, {
+                  sizes: "(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 260px",
+                })
+              : null;
+            const validNrs = Array.isArray(sp.standpuntNrs)
+              ? sp.standpuntNrs.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+              : [];
+            const targetTo =
+              validNrs.length > 0
+                ? `/standpunten?hoofdstuk=${sp.hoofdstukNr}&standpunten=${validNrs.join(",")}`
+                : `/standpunten?hoofdstuk=${sp.hoofdstukNr || 1}`;
+
             return (
-            <Link
-              key={f.title}
-              to={f.to}
-              className="group flex flex-col justify-between bg-card border border-border/80 hover:border-accent/60 rounded-xs overflow-hidden hover-lift transition-all"
-            >
-              <div>
-                <div className="relative h-40 w-full overflow-hidden bg-black/20 border-b border-border/50">
-                  <img
-                    src={spAttrs.src}
-                    srcSet={spAttrs.srcSet}
-                    sizes={spAttrs.sizes}
-                    alt={f.title}
-                    width={600}
-                    height={400}
-                    loading="lazy"
-                    decoding="async"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-75 group-hover:opacity-40 transition-opacity" />
+              <Link
+                key={sp.id || sp.title}
+                to={targetTo}
+                className="group flex flex-col justify-between bg-card border border-border/80 hover:border-accent/60 rounded-xs overflow-hidden hover-lift transition-all"
+              >
+                <div>
+                  <div className="relative h-40 w-full overflow-hidden bg-black/20 border-b border-border/50">
+                    <img
+                      src={spAttrs ? spAttrs.src : imgUrl}
+                      srcSet={spAttrs ? spAttrs.srcSet : undefined}
+                      sizes={spAttrs ? spAttrs.sizes : undefined}
+                      alt={sp.title}
+                      width={600}
+                      height={400}
+                      loading="lazy"
+                      decoding="async"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        if (!e.currentTarget.src.endsWith("/assets/speerpunt-voorrang.webp")) {
+                          e.currentTarget.srcset = "";
+                          e.currentTarget.src = "/assets/speerpunt-voorrang.webp";
+                        }
+                      }}
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent opacity-75 group-hover:opacity-40 transition-opacity" />
+                  </div>
+                  <div className="p-4 sm:p-5">
+                    <h3 className="font-display text-lg sm:text-xl font-bold mb-2 text-foreground group-hover:text-accent transition-colors leading-snug">
+                      {sp.title}
+                    </h3>
+                    <p className="text-xs sm:text-[13px] text-muted-foreground leading-relaxed">
+                      {sp.description}
+                    </p>
+                  </div>
                 </div>
-                <div className="p-4 sm:p-5">
-                  <h3 className="font-display text-lg sm:text-xl font-bold mb-2 text-foreground group-hover:text-accent transition-colors leading-snug">
-                    {f.title}
-                  </h3>
-                  <p className="text-xs sm:text-[13px] text-muted-foreground leading-relaxed">
-                    {f.text}
-                  </p>
+                <div className="px-4 pb-4 sm:px-5 sm:pb-5 pt-0 text-[11px] uppercase tracking-widest text-accent font-semibold flex items-center gap-1.5 group-hover:gap-2.5 transition-all">
+                  Lees meer <ArrowRight className="w-3 h-3" />
                 </div>
-              </div>
-              <div className="px-4 pb-4 sm:px-5 sm:pb-5 pt-0 text-[11px] uppercase tracking-widest text-accent font-semibold flex items-center gap-1.5 group-hover:gap-2.5 transition-all">
-                Lees meer <ArrowRight className="w-3 h-3" />
-              </div>
-            </Link>
+              </Link>
             );
           })}
         </div>

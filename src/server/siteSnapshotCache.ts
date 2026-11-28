@@ -2,6 +2,9 @@ import crypto from "crypto";
 import path from "path";
 import { DEFAULT_FRACTIELEDEN } from "../data/fractieleden.js";
 import { BUURTKAART_43_WIJKEN } from "../data/defaultWijken.js";
+import { DEFAULT_SPEERPUNTEN } from "../data/defaultSpeerpunten.js";
+import { getFeatureFlags, ModuleFeatureFlags } from "./featureFlags.js";
+import { getPartnerEventsSnapshot } from "./partnerFederation.js";
 import {
   invalidateVideoThumbnailCache,
   prebakeAllVideoThumbnails,
@@ -35,8 +38,10 @@ export interface PublicSiteSnapshot {
   wijken: any[];
   categories: any[];
   faqs: any[];
+  speerpunten: any[];
   stemgedrag: any[];
   podcasts: any[];
+  features: ModuleFeatureFlags;
   inlineBootstrapScript: string;
 }
 
@@ -135,7 +140,11 @@ export function sanitizePublicEventForSnapshot(e: any, includeDescription = true
     nonMemberPrice: typeof e.nonMemberPrice === "number" ? e.nonMemberPrice : Number(e.nonMemberPrice) || 0,
     ...(e.ticketNotes ? { ticketNotes: e.ticketNotes } : {}),
     locationHiddenUntil12h: e.locationHiddenUntil12h !== false,
-    attendeesCount: Array.isArray(e.attendees) ? e.attendees.length : 0,
+    attendeesCount: Array.isArray(e.attendees) ? e.attendees.length : Number(e.attendeesCount) || 0,
+    ...(e.shareWithPartners ? { shareWithPartners: true } : {}),
+    ...(e.federationUid ? { federationUid: e.federationUid } : {}),
+    ...(e.isPartnerEvent ? { isPartnerEvent: true } : {}),
+    ...(e.partnerSource ? { partnerSource: e.partnerSource } : {}),
     ...(e.createdAt ? { createdAt: e.createdAt } : {}),
     ...(e.updatedAt ? { updatedAt: e.updatedAt } : {}),
   };
@@ -335,12 +344,19 @@ export function buildPublicSiteSnapshot(db: any, forceNewVersion = false): Publi
     });
   }
 
-  // 4. Public-Only Events, Wijken, Categories, FAQs, Stemgedrag, Podcasts (Strict Allowlist — ZERO PII)
-  const events = Array.isArray(db?.events)
-    ? db.events
-        .filter((e: any) => e && e.isPublished !== false && e.isPublic !== false)
-        .map((e: any) => sanitizePublicEventForSnapshot(e, true))
+  // 4. Public-Only Events (Local + Published Partner Events), Wijken, Categories, FAQs, Stemgedrag, Podcasts (Strict Allowlist — ZERO PII)
+  const localPublicEvents = Array.isArray(db?.events)
+    ? db.events.filter((e: any) => e && e.isPublished !== false && e.isPublic !== false)
     : [];
+  const partnerPublicEvents = getPartnerEventsSnapshot().filter(
+    (pe: any) => pe && pe.isPublished !== false && pe.isPublic !== false
+  );
+  const seenEventUids = new Set(localPublicEvents.map((e: any) => e.federationUid || e.id));
+  const mergedPublicEvents = [
+    ...localPublicEvents,
+    ...partnerPublicEvents.filter((pe: any) => !seenEventUids.has(pe.federationUid || pe.id)),
+  ];
+  const events = mergedPublicEvents.map((e: any) => sanitizePublicEventForSnapshot(e, true));
   const rawWijken =
     Array.isArray(db?.wijken) && db.wijken.length > 0 ? db.wijken : BUURTKAART_43_WIJKEN;
   const wijken = rawWijken.map((w: any) => {
@@ -363,17 +379,27 @@ export function buildPublicSiteSnapshot(db: any, forceNewVersion = false): Publi
   const faqs = Array.isArray(db?.faqs)
     ? db.faqs.filter((f: any) => f && f.published !== false).map(stripInternalAuditFields)
     : [];
+  const rawSpeerpunten =
+    Array.isArray(db?.speerpunten) && db.speerpunten.length > 0
+      ? db.speerpunten
+      : DEFAULT_SPEERPUNTEN;
+  const speerpunten = rawSpeerpunten
+    .filter((s: any) => s && s.published !== false)
+    .sort((a: any, b: any) => Number(a.order ?? 99) - Number(b.order ?? 99))
+    .map(stripInternalAuditFields);
   const stemgedrag = Array.isArray(db?.stemgedrag) ? db.stemgedrag.map(stripInternalAuditFields) : [];
-  const podcasts = Array.isArray(db?.podcasts)
-    ? db.podcasts.map((p: any) => {
-        const cleaned = stripInternalAuditFields(p);
-        return {
-          ...cleaned,
-          ...(cleaned.author !== undefined ? { author: cleanPublicAuthor(cleaned.author) } : {}),
-          ...(cleaned.authorName !== undefined ? { authorName: cleanPublicAuthor(cleaned.authorName) } : {}),
-        };
-      })
-    : [];
+  const features = getFeatureFlags();
+  const podcasts =
+    features.podcasts && Array.isArray(db?.podcasts)
+      ? db.podcasts.map((p: any) => {
+          const cleaned = stripInternalAuditFields(p);
+          return {
+            ...cleaned,
+            ...(cleaned.author !== undefined ? { author: cleanPublicAuthor(cleaned.author) } : {}),
+            ...(cleaned.authorName !== undefined ? { authorName: cleanPublicAuthor(cleaned.authorName) } : {}),
+          };
+        })
+      : [];
 
   // 5. Compact Bootstrap Payload injected directly into index.html for 0ms First Load (Zero PII)
   const inlinePayload = {
@@ -388,7 +414,9 @@ export function buildPublicSiteSnapshot(db: any, forceNewVersion = false): Publi
     events: events.slice(0, 16).map((e: any) => sanitizePublicEventForSnapshot(e, false)),
     categories,
     faqs,
+    speerpunten,
     podcasts,
+    features,
   };
 
   // Safe JSON serialization for inline <script> tag (escapes </script> and unicode separators)
@@ -403,7 +431,9 @@ export function buildPublicSiteSnapshot(db: any, forceNewVersion = false): Publi
 
   const etagHash = crypto
     .createHash("sha1")
-    .update(`${version}_${fractieleden.length}_${videos.length}_${newsSummaries.length}_${podcasts.length}`)
+    .update(
+      `${version}_${fractieleden.length}_${videos.length}_${newsSummaries.length}_${podcasts.length}_${speerpunten.length}_${JSON.stringify(features)}`
+    )
     .digest("hex")
     .slice(0, 16);
 
@@ -418,8 +448,10 @@ export function buildPublicSiteSnapshot(db: any, forceNewVersion = false): Publi
     wijken,
     categories,
     faqs,
+    speerpunten,
     stemgedrag,
     podcasts,
+    features,
     inlineBootstrapScript,
   };
 

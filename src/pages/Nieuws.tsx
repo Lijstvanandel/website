@@ -26,6 +26,7 @@ import { PodcastSection } from "@/components/PodcastSection";
 import { useAuth } from "@/context/AuthContext";
 import { FormattedMathText } from "@/utils/mathRenderer";
 import { getInitialPublicSnapshot } from "@/lib/publicSnapshotClient";
+import { useFeatureFlags } from "@/lib/featureFlags";
 
 export interface ExternalNewsItem {
   id: string;
@@ -69,6 +70,7 @@ function renderSourceLogo(sourceLogo?: string, sourceName?: string) {
 
 export default function Nieuws() {
   const { user, isAuthenticated } = useAuth();
+  const features = useFeatureFlags();
   const initialSnap = getInitialPublicSnapshot();
   const [news, setNews] = useState<NewsItem[]>(
     initialSnap?.newsSummaries?.length ? initialSnap.newsSummaries : []
@@ -247,7 +249,7 @@ export default function Nieuws() {
                       <Lock className="w-2.5 h-2.5" /> Leden
                     </span>
                   )}
-                  {(item.isPodcast || item.podcastAudioUrl) && (
+                  {features.podcasts && (item.isPodcast || item.podcastAudioUrl) && (
                     <span className="px-2.5 py-1 bg-purple-600/95 backdrop-blur-sm text-white text-[11px] font-semibold rounded-full shadow-sm flex items-center gap-1 border border-purple-400/40">
                       <Headphones className="w-2.5 h-2.5" /> Podcast
                       {isAdmin && (
@@ -482,7 +484,7 @@ export default function Nieuws() {
         </div>
 
         {/* Sectie: Podcasts (Nieuw vak onder 'Onafhankelijk Steenwijkerland in het nieuws') */}
-        <PodcastSection />
+        {features.podcasts && <PodcastSection />}
       </div>
 
       <ShareDialog

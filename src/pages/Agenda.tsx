@@ -297,6 +297,15 @@ export default function Agenda() {
                     <span className="px-2.5 py-1 bg-accent/10 text-accent text-xs font-semibold uppercase tracking-wider rounded-full">
                       {item.isPublic ? "Publiek" : "Alleen voor leden"}
                     </span>
+                    {item.isPartnerEvent && item.partnerSource?.siteName ? (
+                      <span className="px-2.5 py-1 bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 text-xs font-semibold rounded-full">
+                        Partnerpartij: {item.partnerSource.siteName}
+                      </span>
+                    ) : item.shareWithPartners ? (
+                      <span className="px-2.5 py-1 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-xs font-semibold rounded-full">
+                        Gezamenlijk evenement
+                      </span>
+                    ) : null}
                     {item.isPublic && item.nonMemberPrice && Number(item.nonMemberPrice) > 0 ? (
                       <span className="px-2.5 py-1 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-xs font-semibold rounded-full">
                         Niet-leden: €{Number(item.nonMemberPrice).toFixed(2)}

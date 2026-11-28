@@ -41,6 +41,8 @@ import Stripe from "stripe";
 import { createServer as createViteServer } from "vite";
 import { BUURTKAART_43_WIJKEN, syncWijkenWithBuurtkaart, LEGACY_SLUG_MAP } from "./src/data/defaultWijken.js";
 import { DEFAULT_FRACTIELEDEN } from "./src/data/fractieleden.js";
+import { DEFAULT_SPEERPUNTEN } from "./src/data/defaultSpeerpunten.js";
+import { hoofdstukken } from "./src/data/partijprogramma.js";
 import {
   DEFAULT_LOGIN_BENEFITS,
   DEFAULT_LOGIN_SETTINGS,
@@ -63,6 +65,30 @@ import {
   getServerCacheDiagnostics,
   forcePurgeAllCaches,
 } from "./src/server/siteSnapshotCache.js";
+import { getFeatureFlags } from "./src/server/featureFlags.js";
+import {
+  getOwnSiteIdentity,
+  getConfiguredPartners,
+  verifyFederationSignature,
+  getMergedEvents,
+  findMergedEventById,
+  toPartnerEventExportPayload,
+  upsertSyncedPartnerEvent,
+  removeSyncedPartnerEvent,
+  pullAllPartnerEvents,
+  pushEventToAllPartners,
+  upsertFederatedRemoteTicket,
+  getFederatedRemoteTicketsForEvent,
+  findFederatedRemoteTicketByCode,
+  updateFederatedRemoteTicketCancellation,
+  updateFederatedRemoteTicketScan,
+  lookupTicketOnPartners,
+  forwardScanDecisionToPartners,
+  syncTicketUpsertToPartners,
+  syncTicketCancelToPartners,
+  getFederationStatusSummary,
+  validatePartnerUrl,
+} from "./src/server/partnerFederation.js";
 import { LEGAL_DOCUMENTS } from "./src/data/legalDocuments.js";
 import { getPageMetadata, injectMetadataIntoHtml } from "./src/server/metaGenerator.js";
 import { generateNewsletterHtml, generateNewsletterText, prepareNewsletterForDispatch } from "./src/server/newsletterTemplate.js";
@@ -191,7 +217,7 @@ import {
 } from "./src/server/dossierManager.js";
 import {
   compileSupportDossierForTopic,
-  ensureVerifiablePdfFile,
+  resolveCouncilDocumentUrlByName,
 } from "./src/server/supportDossierService.js";
 import {
   ensureBestuurDocumentPdf,
@@ -411,6 +437,7 @@ const UPLOAD_DIRS = [
   "public/uploads/news",
   "public/uploads/events",
   "public/uploads/wijken",
+  "public/uploads/speerpunten",
   "public/uploads/documents",
   "public/uploads/stemgedrag",
   "public/uploads/dataproducts",
@@ -2143,6 +2170,10 @@ function getDb() {
     db.loginImages = [];
     saveDb(db);
   }
+  if (!db.speerpunten || !Array.isArray(db.speerpunten) || db.speerpunten.length === 0) {
+    db.speerpunten = JSON.parse(JSON.stringify(DEFAULT_SPEERPUNTEN));
+    saveDb(db);
+  }
 
   isInitialDbSeeded = true;
   return db;
@@ -2183,6 +2214,8 @@ const storage = multer.diskStorage({
       subfolder = 'public/uploads/news';
     } else if (url.includes('/events')) {
       subfolder = 'public/uploads/events';
+    } else if (url.includes('/speerpunten') || file.fieldname === 'speerpuntImage') {
+      subfolder = 'public/uploads/speerpunten';
     } else if (url.includes('/wijken') || file.fieldname === 'banner' || file.fieldname === 'foto') {
       subfolder = 'public/uploads/wijken';
     } else if (url.includes('/stemgedrag') || url.includes('/moties')) {
@@ -2428,12 +2461,17 @@ async function startServer() {
     }
   }));
 
-  // Support raw body for Stripe webhook signature verification
-  app.use((req, res, next) => {
+  // Support raw body for Stripe webhook and partner federation HMAC signature verification
+  app.use((req: any, res, next) => {
     if (req.originalUrl === '/api/stripe/webhook') {
       next();
     } else {
-      express.json({ limit: "50mb" })(req, res, next);
+      express.json({
+        limit: "50mb",
+        verify: (verifyReq: any, _res, buf) => {
+          verifyReq.rawBody = buf;
+        },
+      })(req, res, next);
     }
   });
 
@@ -2621,36 +2659,65 @@ async function startServer() {
       }
     }
 
-    // If PDF does not exist yet on disk, synthesize official verifiable PDF on-demand
+    // Try resolving real municipal archive URL from metadata / councilAgendaTopics before returning 404
     if (safeFilename.toLowerCase().endsWith(".pdf")) {
-      try {
-        const genPath = await ensureBestuurDocumentPdf(safeFilename);
-        if (genPath && fs.existsSync(genPath)) {
-          res.setHeader("Content-Type", "application/pdf");
-          res.setHeader("Content-Disposition", `inline; filename="${safeFilename}"`);
-          return res.sendFile(genPath);
+      const resolvedCouncil = resolveCouncilDocumentUrlByName(safeFilename);
+      if (resolvedCouncil?.url) {
+        const params = new URLSearchParams({
+          url: resolvedCouncil.url,
+          title: resolvedCouncil.title,
+          filename: resolvedCouncil.filename,
+        });
+        return res.redirect(302, `/api/council/document-proxy?${params.toString()}`);
+      }
+
+      // Only generate party governance PDFs for recognized organization/board filenames (never random council files)
+      const lower = safeFilename.toLowerCase();
+      const orgFiles = new Set([
+        "statuten_osl.pdf",
+        "statuten_lijstvanandel.pdf",
+        "statuten.pdf",
+        "huishoudelijk_reglement.pdf",
+        "huishoudelijk.pdf",
+        "integriteitscode_osl.pdf",
+        "integriteitscode_lijstvanandel.pdf",
+        "integriteitscode.pdf",
+        "integriteit.pdf",
+        "bestuursreglement.pdf",
+        "kandidaatstellingsreglement.pdf",
+      ]);
+      const dbOrgDocs = Array.isArray(getDb().organizationDocs) ? getDb().organizationDocs : [];
+      const isKnownOrgDoc = orgFiles.has(lower) || dbOrgDocs.some((d: any) => String(d.fileName || "").toLowerCase() === lower);
+
+      if (isKnownOrgDoc) {
+        try {
+          const genPath = await ensureBestuurDocumentPdf(safeFilename);
+          if (genPath && fs.existsSync(genPath)) {
+            res.setHeader("Content-Type", "application/pdf");
+            res.setHeader("Content-Disposition", `inline; filename="${safeFilename}"`);
+            return res.sendFile(genPath);
+          }
+        } catch (err) {
+          console.warn(`[DOC VIEW] Kon bestuursdocument niet on-demand genereren voor ${safeFilename}:`, err);
         }
-      } catch (err) {
-        console.warn(`[DOC VIEW] Kon bestuursdocument niet on-demand genereren voor ${safeFilename}:`, err);
       }
     }
 
     next();
   });
 
-  // Serve verifiable fractiestukken with exact page anchoring support & on-demand caching
-  app.get("/uploads/fractiestukken/:filename", async (req: any, res: any, next: any) => {
+  // Serve real council documents for fractiestukken links (redirecting missing local files to real iBabs/Notubiz proxy URLs, never fabricating fake PDFs)
+  app.get("/uploads/fractiestukken/:filename", async (req: any, res: any) => {
     const safeFilename = path.basename(req.params.filename.trim());
     const candidates = [
-      path.join(uploadsPath, "fractiestukken", safeFilename),
       path.join(uploadsPath, "documents", safeFilename),
-      path.join(distUploadsPath, "fractiestukken", safeFilename),
       path.join(distUploadsPath, "documents", safeFilename),
+      path.join(uploadsPath, "stemgedrag", safeFilename),
       path.join(uploadsPath, safeFilename),
     ];
 
     for (const cand of candidates) {
-      if (fs.existsSync(cand)) {
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 0) {
         if (cand.endsWith(".pdf")) {
           res.setHeader("Content-Type", "application/pdf");
           res.setHeader("Content-Disposition", "inline");
@@ -2659,28 +2726,17 @@ async function startServer() {
       }
     }
 
-    // If PDF does not exist yet on disk, synthesize official verifiable PDF on-demand
-    if (safeFilename.endsWith(".pdf")) {
-      try {
-        await ensureVerifiablePdfFile(
-          safeFilename,
-          "Fractiedossier Verificatiestuk",
-          14,
-          "Geverifieerde raadsverklaring en beleidsmatige passage uit het gemeentelijk archief.",
-          "Gevalideerd raadsinformatiedocument Onafhankelijk Steenwijkerland (OSL)"
-        );
-        const genPath = path.join(uploadsPath, "fractiestukken", safeFilename);
-        if (fs.existsSync(genPath)) {
-          res.setHeader("Content-Type", "application/pdf");
-          res.setHeader("Content-Disposition", "inline");
-          return res.sendFile(genPath);
-        }
-      } catch (err) {
-        console.warn(`[FRACTIESTUKKEN] Kon document niet genereren voor ${safeFilename}:`, err);
-      }
+    const resolvedCouncil = resolveCouncilDocumentUrlByName(safeFilename);
+    if (resolvedCouncil?.url) {
+      const params = new URLSearchParams({
+        url: resolvedCouncil.url,
+        title: resolvedCouncil.title,
+        filename: resolvedCouncil.filename,
+      });
+      return res.redirect(302, `/api/council/document-proxy?${params.toString()}`);
     }
 
-    next();
+    return res.status(404).json({ error: "Origineel raadsdocument kon niet worden gevonden." });
   });
 
   // Health and Version Check Endpoints for Platform and Dev Server Watchdog
@@ -2699,6 +2755,12 @@ async function startServer() {
       // ignore version read error
     }
     res.status(200).json(versionData);
+  });
+
+  // Public feature-flag endpoint (dynamic per-request check of .env toggles)
+  app.get("/api/features", (_req: any, res: any) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.status(200).json(getFeatureFlags());
   });
 
   // Guaranteed document streaming endpoint that Nginx static regex will NEVER intercept (bypasses .pdf static regex)
@@ -3577,6 +3639,35 @@ async function startServer() {
     next();
   };
 
+  // Module feature-flag middlewares (.env: ENABLE_PODCASTS, ENABLE_NEWSLETTER, ENABLE_SSO_DATAPRODUCTS, ENABLE_COUNCIL_AUDIT_LOGS)
+  const requirePodcastsEnabled = (_req: any, res: any, next: any) => {
+    if (!getFeatureFlags().podcasts) {
+      return res.status(403).json({ error: "Podcastmodule is uitgeschakeld via .env (ENABLE_PODCASTS=0).", code: "MODULE_DISABLED" });
+    }
+    next();
+  };
+
+  const requireNewsletterEnabled = (_req: any, res: any, next: any) => {
+    if (!getFeatureFlags().newsletter) {
+      return res.status(403).json({ error: "Nieuwsbrief- & mailingmodule is uitgeschakeld via .env (ENABLE_NEWSLETTER=0).", code: "MODULE_DISABLED" });
+    }
+    next();
+  };
+
+  const requireSsoEnabled = (_req: any, res: any, next: any) => {
+    if (!getFeatureFlags().ssoDataproducts) {
+      return res.status(403).json({ error: "SSO & Dataproducten module is uitgeschakeld via .env (ENABLE_SSO_DATAPRODUCTS=0).", code: "MODULE_DISABLED" });
+    }
+    next();
+  };
+
+  const requireCouncilAuditEnabled = (_req: any, res: any, next: any) => {
+    if (!getFeatureFlags().councilAuditLogs) {
+      return res.status(403).json({ error: "Raadsarchief Auditlogs module is uitgeschakeld via .env (ENABLE_COUNCIL_AUDIT_LOGS=0).", code: "MODULE_DISABLED" });
+    }
+    next();
+  };
+
   // Rate Limiting: Max 3 belafspraken per IP per uur ter voorkoming van spam / abuse
   const belafspraakLimiter = rateLimit({
     windowMs: 60 * 60 * 1000, // 1 uur
@@ -4008,14 +4099,14 @@ async function startServer() {
   );
 
   // Publieke RS256 sleutel voor offline JWT-verificatie door gekoppelde dashboards
-  app.get("/.well-known/jwks.json", (_req: any, res: any) => {
+  app.get("/.well-known/jwks.json", requireSsoEnabled, (_req: any, res: any) => {
     applySsoCors(_req, res, true);
     res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=3600");
     return res.json(getJwksResponse());
   });
 
   // OpenID Connect Discovery metadata
-  app.get("/.well-known/openid-configuration", (req: any, res: any) => {
+  app.get("/.well-known/openid-configuration", requireSsoEnabled, (req: any, res: any) => {
     applySsoCors(req, res, true);
     const iss = getIssuerBaseUrl();
     return res.json({
@@ -4036,7 +4127,7 @@ async function startServer() {
   });
 
   // Valideer client_id & redirect_uri voor het /authorize scherm (en /sso/logout)
-  app.get("/api/sso/client-info", (req: any, res: any) => {
+  app.get("/api/sso/client-info", requireSsoEnabled, (req: any, res: any) => {
     const clientId = typeof req.query.client_id === "string" ? req.query.client_id : "";
     const redirectUri = typeof req.query.redirect_uri === "string" ? req.query.redirect_uri : "";
     const allowed = isAllowedRedirectUri(redirectUri);
@@ -4055,7 +4146,7 @@ async function startServer() {
   });
 
   // Geef een eenmalige autorisatiecode (+ optionele PKCE challenge) af voor de ingelogde gebruiker
-  app.post("/api/sso/authorize", requireAuth, (req: any, res: any) => {
+  app.post("/api/sso/authorize", requireSsoEnabled, requireAuth, (req: any, res: any) => {
     const {
       client_id,
       redirect_uri,
@@ -4104,6 +4195,7 @@ async function startServer() {
   // Wissel autorisatiecode (+ code_verifier) of refresh_token om voor RS256 JWT access_token
   app.post(
     "/api/auth/token",
+    requireSsoEnabled,
     express.urlencoded({ extended: false }),
     loginLimiter,
     (req: any, res: any) => {
@@ -4192,6 +4284,7 @@ async function startServer() {
   // Publiek CORS & sendBeacon telemetry-endpoint voor gekoppelde dataproducten
   app.post(
     "/api/sso/telemetry",
+    requireSsoEnabled,
     express.text({ type: "text/plain", limit: "32kb" }),
     ssoTelemetryLimiter,
     (req: any, res: any) => {
@@ -4290,7 +4383,7 @@ async function startServer() {
   );
 
   // Interne registratie vanuit /authorize zodat ook geannuleerde SSO-aanvragen vanuit dashboards zichtbaar zijn
-  app.post("/api/sso/prompt-opened", ssoTelemetryLimiter, (req: any, res: any) => {
+  app.post("/api/sso/prompt-opened", requireSsoEnabled, ssoTelemetryLimiter, (req: any, res: any) => {
     const body = req.body || {};
     const clientId = String(body.client_id || "osl-dataproduct").trim();
     const redirectUri = typeof body.redirect_uri === "string" ? body.redirect_uri : undefined;
@@ -4442,10 +4535,10 @@ async function startServer() {
   };
 
   // Live verificatie en gebruikersinfo voor gekoppelde dashboard-backends of SPAs
-  app.get("/api/auth/verify", handleSsoVerify);
-  app.post("/api/auth/verify", handleSsoVerify);
+  app.get("/api/auth/verify", requireSsoEnabled, handleSsoVerify);
+  app.post("/api/auth/verify", requireSsoEnabled, handleSsoVerify);
 
-  app.get("/api/auth/userinfo", (req: any, res: any) => {
+  app.get("/api/auth/userinfo", requireSsoEnabled, (req: any, res: any) => {
     applySsoCors(req, res, true);
     const authHeader = String(req.headers.authorization || "");
     const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
@@ -4460,7 +4553,7 @@ async function startServer() {
     return res.json(result.claims);
   });
 
-  app.post("/api/auth/logout", (req: any, res: any) => {
+  app.post("/api/auth/logout", requireSsoEnabled, (req: any, res: any) => {
     applySsoCors(req, res, true);
     const refreshToken = req.body?.refresh_token;
     const revoked = revokeRefreshToken(typeof refreshToken === "string" ? refreshToken : null);
@@ -4468,11 +4561,11 @@ async function startServer() {
   });
 
   // Admin SSO & Dataproduct Export Analytics
-  app.get("/api/admin/sso/analytics", requireAuth, requireAdmin, (_req: any, res: any) => {
+  app.get("/api/admin/sso/analytics", requireSsoEnabled, requireAuth, requireAdmin, (_req: any, res: any) => {
     return res.json(getSsoAnalyticsSummary());
   });
 
-  app.post("/api/admin/sso/analytics/reset", requireAuth, requireAdmin, (_req: any, res: any) => {
+  app.post("/api/admin/sso/analytics/reset", requireSsoEnabled, requireAuth, requireAdmin, (_req: any, res: any) => {
     return res.json(resetSsoAnalytics());
   });
 
@@ -7010,7 +7103,7 @@ async function startServer() {
     res.json({ message: "Gemeente bijgewerkt", user: getSafeUserWithMembership(user) });
   });
 
-  app.patch("/api/admin/users/:id/newsletter", requireAuth, requireAdmin, (req: any, res: any) => {
+  app.patch("/api/admin/users/:id/newsletter", requireNewsletterEnabled, requireAuth, requireAdmin, (req: any, res: any) => {
     const { newsletterSubscribed } = req.body;
     const db = getDb();
     const user = db.users.find((u: any) => u.id === req.params.id);
@@ -7021,7 +7114,7 @@ async function startServer() {
   });
 
   // Export all newsletter subscribers
-  app.get("/api/admin/users/export-newsletter", requireAuth, requireAdmin, (req: any, res: any) => {
+  app.get("/api/admin/users/export-newsletter", requireNewsletterEnabled, requireAuth, requireAdmin, (req: any, res: any) => {
     const db = getDb();
     const format = (req.query.format as string) || "csv";
     
@@ -7115,7 +7208,7 @@ async function startServer() {
   }
 
   // Public: Subscribe to newsletter
-  app.post("/api/newsletter/subscribe", newsletterLimiter, (req: any, res: any) => {
+  app.post("/api/newsletter/subscribe", requireNewsletterEnabled, newsletterLimiter, (req: any, res: any) => {
     const { email, name } = req.body;
     if (!email || typeof email !== "string" || !email.includes("@")) {
       return res.status(400).json({ error: "Vul alstublieft een geldig e-mailadres in." });
@@ -7164,7 +7257,7 @@ async function startServer() {
   });
 
   // Public: Unsubscribe from newsletter (POST)
-  app.post("/api/newsletter/unsubscribe", (req: any, res: any) => {
+  app.post("/api/newsletter/unsubscribe", requireNewsletterEnabled, (req: any, res: any) => {
     const { email, token } = req.body;
     if (!email || typeof email !== "string" || !email.includes("@")) {
       return res.status(400).json({ error: "Vul een geldig e-mailadres in." });
@@ -7227,14 +7320,14 @@ async function startServer() {
   });
 
   // Public: Unsubscribe GET redirect
-  app.get("/api/newsletter/unsubscribe", (req: any, res: any) => {
+  app.get("/api/newsletter/unsubscribe", requireNewsletterEnabled, (req: any, res: any) => {
     const email = (req.query.email as string) || "";
     const token = (req.query.token as string) || "";
     return res.redirect(`/nieuwsbrief/afmelden?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`);
   });
 
   // Admin: Get newsletter subscribers
-  app.get("/api/admin/newsletter/subscribers", requireAuth, requireAdmin, (req: any, res: any) => {
+  app.get("/api/admin/newsletter/subscribers", requireNewsletterEnabled, requireAuth, requireAdmin, (req: any, res: any) => {
     const db = getDb();
     const activeRecipients = getActiveNewsletterRecipients(db);
     const externalSubscribers = (db.newsletterSubscribers || []).map((s: any) => ({
@@ -7269,7 +7362,7 @@ async function startServer() {
   });
 
   // Admin: Add subscriber manually
-  app.post("/api/admin/newsletter/subscribers", requireAuth, requireAdmin, (req: any, res: any) => {
+  app.post("/api/admin/newsletter/subscribers", requireNewsletterEnabled, requireAuth, requireAdmin, (req: any, res: any) => {
     const { email, name } = req.body;
     if (!email || typeof email !== "string" || !email.includes("@")) {
       return res.status(400).json({ error: "Vul een geldig e-mailadres in." });
@@ -7300,7 +7393,7 @@ async function startServer() {
   });
 
   // Admin: Remove / Unsubscribe subscriber
-  app.delete("/api/admin/newsletter/subscribers", requireAuth, requireAdmin, (req: any, res: any) => {
+  app.delete("/api/admin/newsletter/subscribers", requireNewsletterEnabled, requireAuth, requireAdmin, (req: any, res: any) => {
     const email = req.body?.email || req.query?.email;
     if (!email) return res.status(400).json({ error: "E-mailadres is verplicht." });
 
@@ -7327,13 +7420,13 @@ async function startServer() {
   });
 
   // Admin: Newsletter Mailings History & Drafts
-  app.get("/api/admin/newsletter/history", requireAuth, requireAdmin, (req: any, res: any) => {
+  app.get("/api/admin/newsletter/history", requireNewsletterEnabled, requireAuth, requireAdmin, (req: any, res: any) => {
     const db = getDb();
     return res.json(db.newsletters || []);
   });
 
   // Admin: Save Newsletter Draft
-  app.post("/api/admin/newsletter/save", requireAuth, requireAdmin, (req: any, res: any) => {
+  app.post("/api/admin/newsletter/save", requireNewsletterEnabled, requireAuth, requireAdmin, (req: any, res: any) => {
     const { id, subject, preheader, bannerUrl, introTitle, introText, ctaButtonText, ctaButtonUrl, ctaButtonColor, items } = req.body;
     if (!subject) return res.status(400).json({ error: "Onderwerp is verplicht." });
 
@@ -7373,7 +7466,7 @@ async function startServer() {
   });
 
   // Admin: Delete Newsletter Draft or History
-  app.delete("/api/admin/newsletter/:id", requireAuth, requireAdmin, (req: any, res: any) => {
+  app.delete("/api/admin/newsletter/:id", requireNewsletterEnabled, requireAuth, requireAdmin, (req: any, res: any) => {
     const db = getDb();
     if (!db.newsletters) db.newsletters = [];
     db.newsletters = db.newsletters.filter((n: any) => n.id !== req.params.id);
@@ -7382,7 +7475,7 @@ async function startServer() {
   });
 
   // Admin: Preview Newsletter HTML
-  app.post("/api/admin/newsletter/preview", requireAuth, requireAdmin, (req: any, res: any) => {
+  app.post("/api/admin/newsletter/preview", requireNewsletterEnabled, requireAuth, requireAdmin, (req: any, res: any) => {
     const { newsletter } = req.body;
     if (!newsletter) return res.status(400).json({ error: "Nieuwsbrief data ontbreekt." });
 
@@ -7400,7 +7493,7 @@ async function startServer() {
   });
 
   // Admin: Send Newsletter (Test or Live to All)
-  app.post("/api/admin/newsletter/send", requireAuth, requireAdmin, async (req: any, res: any) => {
+  app.post("/api/admin/newsletter/send", requireNewsletterEnabled, requireAuth, requireAdmin, async (req: any, res: any) => {
     const { newsletter, isTest, testEmail, testRecipient } = req.body;
     if (!newsletter || !newsletter.subject) {
       return res.status(400).json({ error: "Nieuwsbrief onderwerp en inhoud zijn verplicht." });
@@ -9603,6 +9696,10 @@ async function startServer() {
   // --- PODCASTS API (Losgekoppeld van nieuws, geserveerd met caching) ---
   app.get("/api/podcasts", (req: any, res: any) => {
     res.setHeader("Content-Type", "application/json; charset=utf-8");
+    if (!getFeatureFlags().podcasts) {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      return res.json([]);
+    }
     res.setHeader("Cache-Control", "public, max-age=30, s-maxage=300, stale-while-revalidate=600");
 
     const snap = getPublicSiteSnapshot(getDb);
@@ -9642,6 +9739,9 @@ async function startServer() {
   });
 
   app.get("/api/podcasts/:id", (req: any, res: any) => {
+    if (!getFeatureFlags().podcasts) {
+      return res.status(404).json({ error: "Podcastmodule is uitgeschakeld." });
+    }
     const db = getDb();
     if (!db.podcasts) db.podcasts = [];
     const item = db.podcasts.find((p: any) => p.id === req.params.id);
@@ -9649,7 +9749,7 @@ async function startServer() {
     res.json(item);
   });
 
-  app.post("/api/admin/podcasts", requireAuth, requireAdmin, upload.fields([
+  app.post("/api/admin/podcasts", requirePodcastsEnabled, requireAuth, requireAdmin, upload.fields([
     { name: "thumbnail", maxCount: 1 },
     { name: "audio", maxCount: 1 }
   ]), (req: any, res: any) => {
@@ -9715,7 +9815,7 @@ async function startServer() {
     }
   });
 
-  app.put("/api/admin/podcasts/:id", requireAuth, requireAdmin, upload.fields([
+  app.put("/api/admin/podcasts/:id", requirePodcastsEnabled, requireAuth, requireAdmin, upload.fields([
     { name: "thumbnail", maxCount: 1 },
     { name: "audio", maxCount: 1 }
   ]), (req: any, res: any) => {
@@ -9784,7 +9884,7 @@ async function startServer() {
     }
   });
 
-  app.delete("/api/admin/podcasts/:id", requireAuth, requireAdmin, (req: any, res: any) => {
+  app.delete("/api/admin/podcasts/:id", requirePodcastsEnabled, requireAuth, requireAdmin, (req: any, res: any) => {
     try {
       const db = getDb();
       if (!db.podcasts) db.podcasts = [];
@@ -9802,6 +9902,9 @@ async function startServer() {
   });
 
   app.post("/api/podcasts/:id/view", (req: any, res: any) => {
+    if (!getFeatureFlags().podcasts) {
+      return res.status(404).json({ error: "Podcastmodule is uitgeschakeld." });
+    }
     const db = getDb();
     if (!db.podcasts) db.podcasts = [];
     const idx = db.podcasts.findIndex((p: any) => p.id === req.params.id);
@@ -10142,6 +10245,251 @@ async function startServer() {
     return false;
   }
 
+  // ============================================================================
+  // PARTNERPARTIJ FEDERATIE ROUTES (HMAC-SHA256 Server-to-Server)
+  // ============================================================================
+  const requireFederationAuth = (req: any, res: any, next: any) => {
+    const check = verifyFederationSignature({
+      method: req.method,
+      path: req.originalUrl || req.url,
+      rawBody: req.rawBody ?? (req.body && Object.keys(req.body).length > 0 ? JSON.stringify(req.body) : ""),
+      timestampHeader: req.headers["x-partner-timestamp"] as string | undefined,
+      signatureHeader: req.headers["x-partner-signature"] as string | undefined,
+      senderSiteId: req.headers["x-partner-id"] as string | undefined,
+    });
+    if (!check.ok) {
+      return res.status(check.status).json({ error: check.error || "Niet geautoriseerd" });
+    }
+    next();
+  };
+
+  app.get("/api/federation/events", requireFederationAuth, (req: any, res: any) => {
+    const db = getDb();
+    const own = getOwnSiteIdentity();
+    const ownOrigin = own.baseUrl || resolveRequestOrigin(req);
+    const sharedEvents = (db.events || [])
+      .filter((e: any) => e && e.shareWithPartners && e.isPublished !== false)
+      .map((e: any) => toPartnerEventExportPayload(e, ownOrigin));
+
+    res.json({
+      site: {
+        id: own.siteId,
+        name: own.siteName,
+        baseUrl: ownOrigin,
+      },
+      events: sharedEvents,
+    });
+  });
+
+  app.post("/api/federation/events/sync", requireFederationAuth, (req: any, res: any) => {
+    const { action, event, federationUid, originSiteId, remoteEventId } = req.body || {};
+    if (action === "delete") {
+      const targetUid = federationUid || (originSiteId && remoteEventId ? `${originSiteId}:${remoteEventId}` : "");
+      const removed = removeSyncedPartnerEvent(targetUid);
+      invalidatePublicSiteSnapshot();
+      return res.json({ success: true, action: "delete", removed });
+    }
+
+    if (!event || typeof event !== "object") {
+      return res.status(400).json({ error: "Geen geldig evenement in sync-payload." });
+    }
+
+    const saved = upsertSyncedPartnerEvent(event);
+    invalidatePublicSiteSnapshot();
+    res.json({ success: true, action: "upsert", event: saved });
+  });
+
+  app.get("/api/federation/tickets/scan/:ticketCode", requireFederationAuth, (req: any, res: any) => {
+    const db = getDb();
+    const own = getOwnSiteIdentity();
+    const code = String(req.params.ticketCode || "").trim().toLowerCase();
+
+    const localTicket = (db.eventTickets || []).find(
+      (t: any) => String(t.ticketCode || "").toLowerCase() === code || String(t.id || "").toLowerCase() === code
+    );
+
+    if (localTicket) {
+      const ev = findMergedEventById(db, localTicket.eventId);
+      const isSharedOrPartner = Boolean(ev?.shareWithPartners || ev?.isPartnerEvent || localTicket.isSharedEvent);
+      if (!isSharedOrPartner) {
+        return res.status(404).json({ error: "Ticket behoort niet tot een gedeeld partner-evenement." });
+      }
+      return res.json({
+        success: true,
+        ticket: {
+          id: localTicket.id,
+          ticketCode: localTicket.ticketCode,
+          eventId: localTicket.eventId,
+          federationUid: ev?.federationUid || `${own.siteId}:${localTicket.eventId}`,
+          eventTitle: ev?.title || localTicket.eventTitle || "Evenement",
+          eventDate: ev?.date || localTicket.eventDate || "",
+          eventTime: ev?.startTime || localTicket.eventTime || "19:30",
+          eventCity: extractCity(ev?.address),
+          eventAddress: ev?.address || "",
+          fullName: localTicket.fullName,
+          email: localTicket.email,
+          phone: localTicket.phone || "",
+          isMember: Boolean(localTicket.isMember),
+          price: localTicket.price || 0,
+          paid: localTicket.paid !== false,
+          status: localTicket.status || "active",
+          checkedIn: Boolean(localTicket.checkedIn),
+          checkedInAt: localTicket.checkedInAt || null,
+          checkInStatus: localTicket.checkInStatus || (localTicket.checkedIn ? "accepted" : "pending"),
+          scannedBy: localTicket.scannedBy || null,
+          rejectionReason: localTicket.rejectionReason || "",
+          originSiteId: localTicket.originSiteId || own.siteId,
+          originSiteName: localTicket.originSiteName || own.siteName,
+        },
+      });
+    }
+
+    const remoteTicket = findFederatedRemoteTicketByCode(code);
+    if (remoteTicket) {
+      const ev = findMergedEventById(db, remoteTicket.eventId) || findMergedEventById(db, remoteTicket.federationUid);
+      return res.json({
+        success: true,
+        ticket: {
+          ...remoteTicket,
+          eventTitle: ev?.title || "Gezamenlijk evenement",
+          eventDate: ev?.date || "",
+          eventTime: ev?.startTime || "19:30",
+          eventCity: extractCity(ev?.address),
+          eventAddress: ev?.address || "",
+        },
+      });
+    }
+
+    return res.status(404).json({ error: "Geen ticket gevonden met deze code." });
+  });
+
+  app.post("/api/federation/tickets/:ticketCode/scan-decision", requireFederationAuth, (req: any, res: any) => {
+    const db = getDb();
+    const own = getOwnSiteIdentity();
+    const code = String(req.params.ticketCode || "").trim().toLowerCase();
+    const { decision = "accepted", reason = "", scannedBy = null } = req.body || {};
+
+    let updatedPayload: any = null;
+    const localTicket = (db.eventTickets || []).find(
+      (t: any) => String(t.ticketCode || "").toLowerCase() === code || String(t.id || "").toLowerCase() === code
+    );
+
+    if (localTicket) {
+      const ev = findMergedEventById(db, localTicket.eventId);
+      if (decision === "accepted") {
+        localTicket.checkedIn = true;
+        localTicket.checkInStatus = "accepted";
+        localTicket.checkedInAt = new Date().toISOString();
+        localTicket.scannedBy = scannedBy || { id: "partner", name: "Partner Scanner", role: "partner" };
+        localTicket.rejectionReason = "";
+      } else if (decision === "rejected") {
+        localTicket.checkedIn = false;
+        localTicket.checkInStatus = "rejected";
+        localTicket.checkedInAt = new Date().toISOString();
+        localTicket.scannedBy = scannedBy || { id: "partner", name: "Partner Scanner", role: "partner" };
+        localTicket.rejectionReason = String(reason || "Toegang geweigerd door partner").trim();
+      } else {
+        localTicket.checkedIn = false;
+        localTicket.checkInStatus = "pending";
+        localTicket.checkedInAt = null;
+        localTicket.scannedBy = null;
+        localTicket.rejectionReason = "";
+      }
+      saveDb(db);
+      updatedPayload = {
+        ...localTicket,
+        eventTitle: ev?.title || localTicket.eventTitle,
+        eventDate: ev?.date || localTicket.eventDate,
+        eventTime: ev?.startTime || localTicket.eventTime,
+        eventCity: extractCity(ev?.address),
+        eventAddress: ev?.address || "",
+        originSiteId: localTicket.originSiteId || own.siteId,
+        originSiteName: localTicket.originSiteName || own.siteName,
+      };
+    }
+
+    const remoteUpdated = updateFederatedRemoteTicketScan(
+      code,
+      decision,
+      scannedBy || { id: "partner", name: "Partner Scanner", role: "partner" },
+      reason
+    );
+
+    if (!updatedPayload && remoteUpdated) {
+      const ev = findMergedEventById(db, remoteUpdated.eventId) || findMergedEventById(db, remoteUpdated.federationUid);
+      updatedPayload = {
+        ...remoteUpdated,
+        eventTitle: ev?.title || "Gezamenlijk evenement",
+        eventDate: ev?.date || "",
+        eventTime: ev?.startTime || "19:30",
+        eventCity: extractCity(ev?.address),
+        eventAddress: ev?.address || "",
+      };
+    }
+
+    if (!updatedPayload) {
+      return res.status(404).json({ error: "Ticket niet gevonden op deze server." });
+    }
+
+    res.json({ success: true, ticket: updatedPayload });
+  });
+
+  app.post("/api/federation/tickets/upsert", requireFederationAuth, (req: any, res: any) => {
+    const { ticket } = req.body || {};
+    if (!ticket || typeof ticket !== "object" || !ticket.ticketCode) {
+      return res.status(400).json({ error: "Ongeldig ticket-object." });
+    }
+    const db = getDb();
+    const matchedEv =
+      findMergedEventById(db, ticket.federationUid) ||
+      findMergedEventById(db, ticket.remoteEventId) ||
+      findMergedEventById(db, ticket.eventId);
+
+    upsertFederatedRemoteTicket({
+      ...ticket,
+      eventId: matchedEv ? matchedEv.id : ticket.eventId,
+      syncedAt: new Date().toISOString(),
+    });
+    res.json({ success: true });
+  });
+
+  app.post("/api/federation/tickets/cancel", requireFederationAuth, (req: any, res: any) => {
+    const { ticketCode, reason } = req.body || {};
+    if (!ticketCode) return res.status(400).json({ error: "Ticketcode ontbreekt." });
+
+    const code = String(ticketCode).trim().toLowerCase();
+    const db = getDb();
+    const localTicket = (db.eventTickets || []).find(
+      (t: any) => String(t.ticketCode || "").toLowerCase() === code || String(t.id || "").toLowerCase() === code
+    );
+    if (localTicket && localTicket.status !== "cancelled") {
+      localTicket.status = "cancelled";
+      localTicket.cancelledAt = new Date().toISOString();
+      localTicket.cancelReason = reason || "Geannuleerd via partnerwebsite";
+      saveDb(db);
+    }
+    updateFederatedRemoteTicketCancellation(code, reason);
+    res.json({ success: true });
+  });
+
+  app.get("/api/admin/federation/status", requireAuth, requireAdmin, (_req: any, res: any) => {
+    res.json(getFederationStatusSummary());
+  });
+
+  app.post("/api/admin/events/sync-partners", requireAuth, requireAdmin, async (_req: any, res: any) => {
+    try {
+      const result = await pullAllPartnerEvents();
+      invalidatePublicSiteSnapshot();
+      res.json({
+        success: true,
+        ...result,
+        status: getFederationStatusSummary(),
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err?.message || "Synchronisatie mislukt" });
+    }
+  });
+
   // Events/Agenda Routes
   app.get("/api/events", (req: any, res: any) => {
     const db = getDb();
@@ -10163,7 +10511,7 @@ async function startServer() {
       }
     }
 
-    let events = db.events.filter((e: any) => e.isPublished);
+    let events = getMergedEvents(db).filter((e: any) => e && e.isPublished);
     if (!isMember) {
       events = events.filter((e: any) => e.isPublic);
     }
@@ -10181,7 +10529,13 @@ async function startServer() {
 
     // Sanitize event payload: strip PII (cancellations, attendees IDs, admin usernames) & hide exact address unless attending/admin
     const sanitizedEvents = events.map((e: any) => {
-      const isAttending = Boolean(currentUserId && e.attendees?.includes(currentUserId));
+      const hasTicket = Boolean(
+        currentUserId &&
+          (db.eventTickets || []).some(
+            (t: any) => t.eventId === e.id && t.userId === currentUserId && t.status === "active"
+          )
+      );
+      const isAttending = Boolean((currentUserId && e.attendees?.includes(currentUserId)) || hasTicket);
       const canSeeFullAddress = Boolean(isAttending || isAdmin);
       const city = extractCity(e.address);
       const {
@@ -10196,12 +10550,15 @@ async function startServer() {
         ...safeEvent
       } = e;
 
+      const remoteCount = getFederatedRemoteTicketsForEvent(e).length;
+      const baseCount = Array.isArray(e.attendees) ? e.attendees.length : Number(e.attendeesCount) || 0;
+
       return {
         ...safeEvent,
         city,
         address: canSeeFullAddress ? e.address : city,
         fullAddress: canSeeFullAddress ? e.address : undefined,
-        attendeesCount: Array.isArray(e.attendees) ? e.attendees.length : 0,
+        attendeesCount: e.isPartnerEvent ? baseCount : baseCount + remoteCount,
         isAttending,
       };
     });
@@ -10215,7 +10572,7 @@ async function startServer() {
     try {
       const db = getDb();
       const targetId = String(req.params.id || "").toLowerCase();
-      const ev = (db.events || []).find(
+      const ev = getMergedEvents(db).find(
         (e: any) => String(e.id).toLowerCase() === targetId || (e.slug && String(e.slug).toLowerCase() === targetId)
       );
 
@@ -10243,20 +10600,23 @@ async function startServer() {
       let inputBuffer: Buffer | null = null;
 
       if (rawTarget.startsWith("http://") || rawTarget.startsWith("https://")) {
-        try {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 4000);
-          const response = await fetch(rawTarget, {
-            signal: controller.signal,
-            headers: { "User-Agent": "OnafhankelijkSteenwijkerland-OGBot/1.0" },
-          });
-          clearTimeout(timeout);
-          if (response.ok) {
-            const arr = await response.arrayBuffer();
-            inputBuffer = Buffer.from(arr);
+        const urlCheck = validatePartnerUrl(rawTarget);
+        if (urlCheck.valid) {
+          try {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 4000);
+            const response = await fetch(rawTarget, {
+              signal: controller.signal,
+              headers: { "User-Agent": "OnafhankelijkSteenwijkerland-OGBot/1.0" },
+            });
+            clearTimeout(timeout);
+            if (response.ok) {
+              const arr = await response.arrayBuffer();
+              inputBuffer = Buffer.from(arr);
+            }
+          } catch (fetchErr) {
+            console.warn("[EVENT OG IMAGE] Kon externe afbeelding niet downloaden:", rawTarget, fetchErr);
           }
-        } catch (fetchErr) {
-          console.warn("[EVENT OG IMAGE] Kon externe afbeelding niet downloaden:", rawTarget, fetchErr);
         }
       }
 
@@ -10382,7 +10742,7 @@ async function startServer() {
       }
     }
 
-    const ev = db.events.find((e: any) => e.id === req.params.id);
+    const ev = findMergedEventById(db, req.params.id);
     if (!ev) {
       return res.status(404).json({ error: "Evenement niet gevonden" });
     }
@@ -10418,7 +10778,9 @@ async function startServer() {
       updatedByUsername: _ubu,
       ...safeEvent
     } = ev;
-    const attendeesCount = Array.isArray(ev.attendees) ? ev.attendees.length : 0;
+    const remoteCount = getFederatedRemoteTicketsForEvent(ev).length;
+    const baseCount = Array.isArray(ev.attendees) ? ev.attendees.length : Number(ev.attendeesCount) || 0;
+    const attendeesCount = ev.isPartnerEvent ? baseCount : baseCount + remoteCount;
 
     if (!ev.isPublic && !isMember) {
       return res.json({
@@ -10445,9 +10807,17 @@ async function startServer() {
     });
   });
 
-  app.get("/api/admin/events", requireAuth, requireAdmin, (req: any, res: any) => {
+  app.get("/api/admin/events", requireAuth, requireAdmin, (_req: any, res: any) => {
     const db = getDb();
-    res.json(db.events);
+    const merged = getMergedEvents(db).map((ev: any) => {
+      const remoteCount = ev.isPartnerEvent ? 0 : getFederatedRemoteTicketsForEvent(ev).length;
+      const localCount = Array.isArray(ev.attendees) ? ev.attendees.length : Number(ev.attendeesCount) || 0;
+      return {
+        ...ev,
+        attendeesCount: ev.isPartnerEvent ? localCount : localCount + remoteCount,
+      };
+    });
+    res.json(merged);
   });
 
   const uploadEventMedia = upload.fields([
@@ -10466,6 +10836,7 @@ async function startServer() {
     });
   }, (req: any, res: any) => {
     const db = getDb();
+    const own = getOwnSiteIdentity();
     const {
       title,
       date,
@@ -10480,7 +10851,8 @@ async function startServer() {
       lng,
       nonMemberPrice,
       ticketNotes,
-      locationHiddenUntil12h
+      locationHiddenUntil12h,
+      shareWithPartners,
     } = req.body;
     const files = (req.files as { [fieldname: string]: Express.Multer.File[] }) || {};
     const thumbFile = files?.['thumbnail']?.[0] || req.file;
@@ -10490,11 +10862,14 @@ async function startServer() {
 
     const thumbnailUrl = thumbFile ? `/uploads/events/${thumbFile.filename}` : '';
     const backgroundUrl = bgFile ? `/uploads/events/${bgFile.filename}` : '';
-    
-    const parsedPrice = nonMemberPrice !== undefined && nonMemberPrice !== "" ? Math.max(0, parseFloat(nonMemberPrice) || 0) : 0;
 
-    const newEvent = {
-      id: Date.now().toString(),
+    const parsedPrice = nonMemberPrice !== undefined && nonMemberPrice !== "" ? Math.max(0, parseFloat(nonMemberPrice) || 0) : 0;
+    const eventId = Date.now().toString();
+    const shouldShareWithPartners = shareWithPartners === "true" || shareWithPartners === true;
+
+    const newEvent: any = {
+      id: eventId,
+      federationUid: `${own.siteId}:${eventId}`,
       title: title || "",
       date: date || "",
       address: address || "",
@@ -10505,6 +10880,7 @@ async function startServer() {
       isPublic: isPublic === 'true' || isPublic === true,
       isPublished: isPublished === 'true' || isPublished === true,
       isCancelled: false,
+      shareWithPartners: shouldShareWithPartners,
       nonMemberPrice: parsedPrice,
       ticketNotes: ticketNotes || "",
       locationHiddenUntil12h: locationHiddenUntil12h === undefined ? true : (locationHiddenUntil12h === 'true' || locationHiddenUntil12h === true),
@@ -10517,6 +10893,14 @@ async function startServer() {
     };
     db.events.push(newEvent);
     saveDb(db);
+    invalidatePublicSiteSnapshot();
+
+    if (newEvent.shareWithPartners && newEvent.isPublished) {
+      pushEventToAllPartners(newEvent, "upsert", resolveRequestOrigin(req)).catch((err) =>
+        console.warn("[FEDERATION] Push nieuw evenement mislukt:", err)
+      );
+    }
+
     res.status(201).json(newEvent);
   });
 
@@ -10620,10 +11004,18 @@ async function startServer() {
       next();
     });
   }, (req: any, res: any) => {
+    if (String(req.params.id || "").startsWith("partner_")) {
+      return res.status(403).json({
+        error: "Dit is een partner-evenement en kan alleen bij de organiserende partij worden bewerkt.",
+      });
+    }
     const db = getDb();
+    const own = getOwnSiteIdentity();
     const ev = db.events.find((e: any) => e.id === req.params.id);
     if (!ev) return res.status(404).json({ error: "Evenement niet gevonden" });
-    
+
+    const wasSharedAndPublished = Boolean(ev.shareWithPartners && ev.isPublished);
+
     const {
       title,
       date,
@@ -10640,6 +11032,7 @@ async function startServer() {
       nonMemberPrice,
       ticketNotes,
       locationHiddenUntil12h,
+      shareWithPartners,
       removeThumbnail,
       removeBackgroundImage
     } = req.body;
@@ -10654,6 +11047,8 @@ async function startServer() {
     if (isPublic !== undefined) ev.isPublic = isPublic === 'true' || isPublic === true;
     if (isPublished !== undefined) ev.isPublished = isPublished === 'true' || isPublished === true;
     if (isCancelled !== undefined) ev.isCancelled = isCancelled === 'true' || isCancelled === true;
+    if (shareWithPartners !== undefined) ev.shareWithPartners = shareWithPartners === 'true' || shareWithPartners === true;
+    if (!ev.federationUid) ev.federationUid = `${own.siteId}:${ev.id}`;
     if (nonMemberPrice !== undefined && nonMemberPrice !== "") ev.nonMemberPrice = Math.max(0, parseFloat(nonMemberPrice) || 0);
     if (ticketNotes !== undefined) ev.ticketNotes = ticketNotes;
     if (locationHiddenUntil12h !== undefined) ev.locationHiddenUntil12h = locationHiddenUntil12h === 'true' || locationHiddenUntil12h === true;
@@ -10678,16 +11073,44 @@ async function startServer() {
       ev.backgroundUrl = '';
     }
 
+    ev.updatedAt = new Date().toISOString();
     eventOgImageCache.delete(String(ev.id));
     saveDb(db);
+    invalidatePublicSiteSnapshot();
+
+    const origin = resolveRequestOrigin(req);
+    if (ev.shareWithPartners && ev.isPublished) {
+      pushEventToAllPartners(ev, "upsert", origin).catch((err) =>
+        console.warn("[FEDERATION] Push bijgewerkt evenement mislukt:", err)
+      );
+    } else if (wasSharedAndPublished) {
+      pushEventToAllPartners(ev, "delete", origin).catch((err) =>
+        console.warn("[FEDERATION] Verwijderen gedeeld evenement bij partners mislukt:", err)
+      );
+    }
+
     res.json(ev);
   });
 
   app.delete("/api/admin/events/:id", requireAuth, requireAdmin, (req: any, res: any) => {
+    if (String(req.params.id || "").startsWith("partner_")) {
+      return res.status(403).json({
+        error: "Dit is een partner-evenement en kan alleen bij de organiserende partij worden verwijderd.",
+      });
+    }
     const db = getDb();
+    const targetEv = db.events.find((e: any) => e.id === req.params.id);
     eventOgImageCache.delete(String(req.params.id));
     db.events = db.events.filter((e: any) => e.id !== req.params.id);
     saveDb(db);
+    invalidatePublicSiteSnapshot();
+
+    if (targetEv?.shareWithPartners) {
+      pushEventToAllPartners(targetEv, "delete", resolveRequestOrigin(req)).catch((err) =>
+        console.warn("[FEDERATION] Verwijderen evenement bij partners mislukt:", err)
+      );
+    }
+
     res.json({ message: "Evenement verwijderd" });
   });
 
@@ -10710,17 +11133,16 @@ async function startServer() {
     return { hoursBeforeEvent, hoursAfterRegistration };
   }
 
-  // Admin: Get all attendees (members & anonymous guests) for an event
+  // Admin: Get all attendees (members, guests & federated partner registrations) for an event
   app.get("/api/admin/events/:id/attendees", requireAuth, requireAdmin, (req: any, res: any) => {
     const db = getDb();
-    const ev = db.events.find((e: any) => e.id === req.params.id);
+    const ev = findMergedEventById(db, req.params.id);
     if (!ev) return res.status(404).json({ error: "Evenement niet gevonden" });
 
     const activeTickets = (db.eventTickets || []).filter(
       (t: any) => t.eventId === ev.id && t.status !== "cancelled"
     );
 
-    // Also include any user in ev.attendees that might not have a ticket object yet
     const ticketUserIds = new Set(activeTickets.map((t: any) => t.userId).filter(Boolean));
     const legacyMemberAttendees = (ev.attendees || [])
       .filter((uid: string) => !ticketUserIds.has(uid))
@@ -10745,7 +11167,17 @@ async function startServer() {
       })
       .filter(Boolean);
 
-    const allAttendees = [...activeTickets, ...legacyMemberAttendees];
+    const seenTicketCodes = new Set(
+      activeTickets.map((t: any) => String(t.ticketCode || "").toLowerCase()).filter(Boolean)
+    );
+    const remoteTickets = getFederatedRemoteTicketsForEvent(ev)
+      .filter((rt) => !seenTicketCodes.has(String(rt.ticketCode || "").toLowerCase()))
+      .map((rt) => ({
+        ...rt,
+        isPartnerTicket: true,
+      }));
+
+    const allAttendees = [...activeTickets, ...legacyMemberAttendees, ...remoteTickets];
     res.json(allAttendees);
   });
 
@@ -10765,25 +11197,20 @@ async function startServer() {
     const tickets = db.eventTickets || [];
 
     const totalCancellations = cancellations.length;
-    const totalTickets = tickets.length;
     const activeTickets = tickets.filter((t: any) => t.status === "active").length;
 
-    // Gemiddelde uren voor aanvang afgemeld
     const sumHoursBefore = cancellations.reduce((acc: number, c: any) => acc + (c.hoursBeforeEvent || 0), 0);
     const avgHoursBeforeEvent = totalCancellations > 0 ? Math.round((sumHoursBefore / totalCancellations) * 10) / 10 : 0;
 
-    // Gemiddelde uren tussen aanmelding en afmelding
     const sumHoursAfterReg = cancellations.reduce((acc: number, c: any) => acc + (c.hoursAfterRegistration || 0), 0);
     const avgHoursAfterRegistration = totalCancellations > 0 ? Math.round((sumHoursAfterReg / totalCancellations) * 10) / 10 : 0;
 
-    // Verdeling per reden
     const reasonsMap: Record<string, number> = {};
     for (const c of cancellations) {
       const reason = (c.reason || "Niet opgegeven").trim();
       reasonsMap[reason] = (reasonsMap[reason] || 0) + 1;
     }
 
-    // Uitvalpercentage
     const totalInteractions = activeTickets + totalCancellations;
     const cancellationRate = totalInteractions > 0 ? Math.round((totalCancellations / totalInteractions) * 1000) / 10 : 0;
 
@@ -10803,188 +11230,331 @@ async function startServer() {
     });
   });
 
-  // Volunteer & Admin: Lookup scanned ticket with detailed info for door check-in
-  app.get("/api/tickets/scan/:ticketCode", requireAuth, requireVolunteerOrAdmin, (req: any, res: any) => {
+  // Volunteer & Admin: Lookup scanned ticket (Local + Cross-Site Partner Federation)
+  app.get("/api/tickets/scan/:ticketCode", requireAuth, requireVolunteerOrAdmin, async (req: any, res: any) => {
     const db = getDb();
+    const own = getOwnSiteIdentity();
     const code = String(req.params.ticketCode || "").trim().toLowerCase();
-    const ticket = (db.eventTickets || []).find(
+    const localTicket = (db.eventTickets || []).find(
       (t: any) => String(t.ticketCode || "").toLowerCase() === code || String(t.id || "").toLowerCase() === code
     );
-    if (!ticket) return res.status(404).json({ error: "Geen ticket gevonden met deze code." });
 
-    const ev = (db.events || []).find((e: any) => e.id === ticket.eventId);
+    if (localTicket) {
+      const ev = findMergedEventById(db, localTicket.eventId);
+      const isFederated = Boolean(ev?.shareWithPartners || ev?.isPartnerEvent || localTicket.isSharedEvent);
 
-    res.json({
-      success: true,
-      ticket: {
-        id: ticket.id,
-        ticketCode: ticket.ticketCode,
-        eventId: ticket.eventId,
-        eventTitle: ev?.title || ticket.eventTitle || "Evenement",
-        eventDate: ev?.date || ticket.eventDate || "",
-        eventTime: ev?.startTime || ticket.eventTime || "19:30",
-        eventCity: ev?.city || "Steenwijkerland",
-        eventAddress: ev?.fullAddress || ev?.address || "",
-        fullName: ticket.fullName,
-        email: ticket.email,
-        phone: ticket.phone || "",
-        isMember: Boolean(ticket.isMember),
-        price: ticket.price || 0,
-        paid: ticket.paid !== false,
-        status: ticket.status || "active",
-        checkedIn: Boolean(ticket.checkedIn),
-        checkedInAt: ticket.checkedInAt || null,
-        checkInStatus: ticket.checkInStatus || (ticket.checkedIn ? "accepted" : "pending"),
-        scannedBy: ticket.scannedBy || null,
-        rejectionReason: ticket.rejectionReason || "",
-      },
-    });
+      // If shared event, query partner for potentially fresher scan status without blocking if offline
+      let partnerFreshTicket: any = null;
+      if (isFederated) {
+        const partnerLookup = await lookupTicketOnPartners(code).catch(() => null);
+        if (partnerLookup?.ticket) {
+          partnerFreshTicket = partnerLookup.ticket;
+          if (
+            partnerFreshTicket.checkedInAt &&
+            (!localTicket.checkedInAt || new Date(partnerFreshTicket.checkedInAt).getTime() > new Date(localTicket.checkedInAt).getTime())
+          ) {
+            localTicket.checkedIn = Boolean(partnerFreshTicket.checkedIn);
+            localTicket.checkInStatus = partnerFreshTicket.checkInStatus || "pending";
+            localTicket.checkedInAt = partnerFreshTicket.checkedInAt;
+            localTicket.scannedBy = partnerFreshTicket.scannedBy || null;
+            localTicket.rejectionReason = partnerFreshTicket.rejectionReason || "";
+            saveDb(db);
+          }
+        }
+      }
+
+      return res.json({
+        success: true,
+        ticket: {
+          id: localTicket.id,
+          ticketCode: localTicket.ticketCode,
+          eventId: localTicket.eventId,
+          eventTitle: ev?.title || localTicket.eventTitle || "Evenement",
+          eventDate: ev?.date || localTicket.eventDate || "",
+          eventTime: ev?.startTime || localTicket.eventTime || "19:30",
+          eventCity: ev?.city || extractCity(ev?.address) || "Steenwijkerland",
+          eventAddress: ev?.fullAddress || ev?.address || "",
+          fullName: localTicket.fullName,
+          email: localTicket.email,
+          phone: localTicket.phone || "",
+          isMember: Boolean(localTicket.isMember),
+          price: localTicket.price || 0,
+          paid: localTicket.paid !== false,
+          status: localTicket.status || "active",
+          checkedIn: Boolean(localTicket.checkedIn),
+          checkedInAt: localTicket.checkedInAt || null,
+          checkInStatus: localTicket.checkInStatus || (localTicket.checkedIn ? "accepted" : "pending"),
+          scannedBy: localTicket.scannedBy || null,
+          rejectionReason: localTicket.rejectionReason || "",
+          isPartnerTicket: Boolean(ev?.isPartnerEvent),
+          originSiteId: localTicket.originSiteId || own.siteId,
+          originSiteName: localTicket.originSiteName || own.siteName,
+        },
+      });
+    }
+
+    // Not in local DB: ask configured partners directly and check remote cache
+    const partnerLookup = await lookupTicketOnPartners(code);
+    if (partnerLookup?.ticket) {
+      const pt = partnerLookup.ticket;
+      return res.json({
+        success: true,
+        ticket: {
+          ...pt,
+          isPartnerTicket: true,
+          originSiteId: pt.originSiteId || partnerLookup.partner.siteId,
+          originSiteName: pt.originSiteName || partnerLookup.partner.siteName,
+        },
+      });
+    }
+
+    const cachedRemote = findFederatedRemoteTicketByCode(code);
+    if (cachedRemote) {
+      const ev = findMergedEventById(db, cachedRemote.eventId) || findMergedEventById(db, cachedRemote.federationUid);
+      return res.json({
+        success: true,
+        ticket: {
+          ...cachedRemote,
+          eventTitle: ev?.title || "Gezamenlijk evenement",
+          eventDate: ev?.date || "",
+          eventTime: ev?.startTime || "19:30",
+          eventCity: extractCity(ev?.address),
+          eventAddress: ev?.address || "",
+          isPartnerTicket: true,
+        },
+      });
+    }
+
+    return res.status(404).json({ error: "Geen ticket gevonden met deze code." });
   });
 
-  // Volunteer & Admin: Process door scan decision (accept or reject)
-  app.post("/api/tickets/:ticketCode/scan-decision", requireAuth, requireVolunteerOrAdmin, (req: any, res: any) => {
+  // Volunteer & Admin: Process door scan decision (accept or reject) across local & partner sites
+  app.post("/api/tickets/:ticketCode/scan-decision", requireAuth, requireVolunteerOrAdmin, async (req: any, res: any) => {
     const db = getDb();
+    const own = getOwnSiteIdentity();
     const code = String(req.params.ticketCode || "").trim().toLowerCase();
     const { decision, reason } = req.body; // 'accepted' | 'rejected' | 'reset'
 
-    const ticket = (db.eventTickets || []).find(
-      (t: any) => String(t.ticketCode || "").toLowerCase() === code || String(t.id || "").toLowerCase() === code
-    );
-    if (!ticket) return res.status(404).json({ error: "Ticket niet gevonden" });
-
-    if (decision === "accepted") {
-      ticket.checkedIn = true;
-      ticket.checkInStatus = "accepted";
-      ticket.checkedInAt = new Date().toISOString();
-      ticket.scannedBy = {
-        id: req.user.id,
-        name: req.user.fullName || req.user.username,
-        role: req.user.role || "vrijwilliger",
-      };
-      ticket.rejectionReason = "";
-    } else if (decision === "rejected") {
-      ticket.checkedIn = false;
-      ticket.checkInStatus = "rejected";
-      ticket.checkedInAt = new Date().toISOString();
-      ticket.scannedBy = {
-        id: req.user.id,
-        name: req.user.fullName || req.user.username,
-        role: req.user.role || "vrijwilliger",
-      };
-      ticket.rejectionReason = String(reason || "Toegang geweigerd").trim();
-    } else if (decision === "reset" || decision === "pending") {
-      ticket.checkedIn = false;
-      ticket.checkInStatus = "pending";
-      ticket.checkedInAt = null;
-      ticket.scannedBy = null;
-      ticket.rejectionReason = "";
-    } else {
+    if (decision !== "accepted" && decision !== "rejected" && decision !== "reset" && decision !== "pending") {
       return res.status(400).json({ error: "Ongeldige beslissing. Gebruik 'accepted', 'rejected' of 'reset'." });
     }
 
-    saveDb(db);
+    const scannedBy = {
+      id: req.user.id,
+      name: req.user.fullName || req.user.username,
+      role: req.user.role || "vrijwilliger",
+    };
 
-    const ev = (db.events || []).find((e: any) => e.id === ticket.eventId);
+    const ticket = (db.eventTickets || []).find(
+      (t: any) => String(t.ticketCode || "").toLowerCase() === code || String(t.id || "").toLowerCase() === code
+    );
 
+    if (ticket) {
+      if (decision === "accepted") {
+        ticket.checkedIn = true;
+        ticket.checkInStatus = "accepted";
+        ticket.checkedInAt = new Date().toISOString();
+        ticket.scannedBy = scannedBy;
+        ticket.rejectionReason = "";
+      } else if (decision === "rejected") {
+        ticket.checkedIn = false;
+        ticket.checkInStatus = "rejected";
+        ticket.checkedInAt = new Date().toISOString();
+        ticket.scannedBy = scannedBy;
+        ticket.rejectionReason = String(reason || "Toegang geweigerd").trim();
+      } else {
+        ticket.checkedIn = false;
+        ticket.checkInStatus = "pending";
+        ticket.checkedInAt = null;
+        ticket.scannedBy = null;
+        ticket.rejectionReason = "";
+      }
+
+      saveDb(db);
+
+      const ev = findMergedEventById(db, ticket.eventId);
+      if (ev?.shareWithPartners || ev?.isPartnerEvent || ticket.isSharedEvent) {
+        await forwardScanDecisionToPartners({
+          ticketCode: ticket.ticketCode,
+          decision,
+          reason,
+          scannedBy,
+          targetOriginSiteId: ev?.partnerSource?.siteId,
+        }).catch((err) => console.warn("[FEDERATION] Forward scan-decision mislukt:", err));
+      }
+
+      return res.json({
+        success: true,
+        message:
+          decision === "accepted"
+            ? `Toegang geaccepteerd voor ${ticket.fullName}`
+            : decision === "rejected"
+            ? `Toegang geweigerd voor ${ticket.fullName}`
+            : `Status gereset voor ${ticket.fullName}`,
+        ticket: {
+          id: ticket.id,
+          ticketCode: ticket.ticketCode,
+          eventId: ticket.eventId,
+          eventTitle: ev?.title || ticket.eventTitle,
+          eventDate: ev?.date || ticket.eventDate,
+          eventTime: ev?.startTime || ticket.eventTime,
+          eventCity: ev?.city || extractCity(ev?.address),
+          eventAddress: ev?.fullAddress || ev?.address,
+          fullName: ticket.fullName,
+          email: ticket.email,
+          phone: ticket.phone,
+          isMember: ticket.isMember,
+          price: ticket.price,
+          paid: ticket.paid,
+          status: ticket.status,
+          checkedIn: ticket.checkedIn,
+          checkedInAt: ticket.checkedInAt,
+          checkInStatus: ticket.checkInStatus,
+          scannedBy: ticket.scannedBy,
+          rejectionReason: ticket.rejectionReason,
+          isPartnerTicket: Boolean(ev?.isPartnerEvent),
+          originSiteId: ticket.originSiteId || own.siteId,
+          originSiteName: ticket.originSiteName || own.siteName,
+        },
+      });
+    }
+
+    // Remote partner ticket: update cache + forward to partners
+    const remoteUpdated = updateFederatedRemoteTicketScan(code, decision, scannedBy, reason);
+    const forwarded = await forwardScanDecisionToPartners({
+      ticketCode: code,
+      decision,
+      reason,
+      scannedBy,
+      targetOriginSiteId: remoteUpdated?.originSiteId,
+    });
+
+    const resultingTicket = forwarded.ticket || remoteUpdated;
+    if (!resultingTicket) {
+      return res.status(404).json({ error: "Ticket niet gevonden (ook niet bij verbonden partnerpartijen)." });
+    }
+
+    const ev = findMergedEventById(db, resultingTicket.eventId) || findMergedEventById(db, resultingTicket.federationUid);
     res.json({
       success: true,
       message:
         decision === "accepted"
-          ? `Toegang geaccepteerd voor ${ticket.fullName}`
+          ? `Toegang geaccepteerd voor ${resultingTicket.fullName}`
           : decision === "rejected"
-          ? `Toegang geweigerd voor ${ticket.fullName}`
-          : `Status gereset voor ${ticket.fullName}`,
+          ? `Toegang geweigerd voor ${resultingTicket.fullName}`
+          : `Status gereset voor ${resultingTicket.fullName}`,
       ticket: {
-        id: ticket.id,
-        ticketCode: ticket.ticketCode,
-        eventId: ticket.eventId,
-        eventTitle: ev?.title || ticket.eventTitle,
-        eventDate: ev?.date || ticket.eventDate,
-        eventTime: ev?.startTime || ticket.eventTime,
-        eventCity: ev?.city,
-        eventAddress: ev?.fullAddress || ev?.address,
-        fullName: ticket.fullName,
-        email: ticket.email,
-        phone: ticket.phone,
-        isMember: ticket.isMember,
-        price: ticket.price,
-        paid: ticket.paid,
-        status: ticket.status,
-        checkedIn: ticket.checkedIn,
-        checkedInAt: ticket.checkedInAt,
-        checkInStatus: ticket.checkInStatus,
-        scannedBy: ticket.scannedBy,
-        rejectionReason: ticket.rejectionReason,
+        ...resultingTicket,
+        eventTitle: resultingTicket.eventTitle || ev?.title || "Gezamenlijk evenement",
+        eventDate: resultingTicket.eventDate || ev?.date || "",
+        eventTime: resultingTicket.eventTime || ev?.startTime || "19:30",
+        eventCity: resultingTicket.eventCity || extractCity(ev?.address),
+        eventAddress: resultingTicket.eventAddress || ev?.address || "",
+        isPartnerTicket: true,
       },
     });
   });
 
   // Admin & Volunteer: Check-in / status update ticket at the door from Agendabeheer
-  app.post("/api/admin/events/tickets/:ticketCode/checkin", requireAuth, requireVolunteerOrAdmin, (req: any, res: any) => {
+  app.post("/api/admin/events/tickets/:ticketCode/checkin", requireAuth, requireVolunteerOrAdmin, async (req: any, res: any) => {
     const db = getDb();
     const code = String(req.params.ticketCode || "").trim().toLowerCase();
     const { decision = "accepted", reason = "" } = req.body || {};
 
+    const scannedBy = {
+      id: req.user.id,
+      name: req.user.fullName || req.user.username,
+      role: req.user.role,
+    };
+
     const ticket = (db.eventTickets || []).find(
       (t: any) => String(t.ticketCode || "").toLowerCase() === code || String(t.id || "").toLowerCase() === code
     );
-    if (!ticket) return res.status(404).json({ error: "Ticket niet gevonden" });
 
-    if (decision === "rejected") {
-      ticket.checkedIn = false;
-      ticket.checkInStatus = "rejected";
-      ticket.checkedInAt = new Date().toISOString();
-      ticket.scannedBy = {
-        id: req.user.id,
-        name: req.user.fullName || req.user.username,
-        role: req.user.role,
-      };
-      ticket.rejectionReason = String(reason || "Geweigerd door beheerder").trim();
-    } else if (decision === "reset" || decision === "pending") {
-      ticket.checkedIn = false;
-      ticket.checkInStatus = "pending";
-      ticket.checkedInAt = null;
-      ticket.scannedBy = null;
-      ticket.rejectionReason = "";
-    } else {
-      ticket.checkedIn = true;
-      ticket.checkInStatus = "accepted";
-      ticket.checkedInAt = new Date().toISOString();
-      ticket.scannedBy = {
-        id: req.user.id,
-        name: req.user.fullName || req.user.username,
-        role: req.user.role,
-      };
-      ticket.rejectionReason = "";
+    if (ticket) {
+      if (decision === "rejected") {
+        ticket.checkedIn = false;
+        ticket.checkInStatus = "rejected";
+        ticket.checkedInAt = new Date().toISOString();
+        ticket.scannedBy = scannedBy;
+        ticket.rejectionReason = String(reason || "Geweigerd door beheerder").trim();
+      } else if (decision === "reset" || decision === "pending") {
+        ticket.checkedIn = false;
+        ticket.checkInStatus = "pending";
+        ticket.checkedInAt = null;
+        ticket.scannedBy = null;
+        ticket.rejectionReason = "";
+      } else {
+        ticket.checkedIn = true;
+        ticket.checkInStatus = "accepted";
+        ticket.checkedInAt = new Date().toISOString();
+        ticket.scannedBy = scannedBy;
+        ticket.rejectionReason = "";
+      }
+
+      saveDb(db);
+      const ev = findMergedEventById(db, ticket.eventId);
+      if (ev?.shareWithPartners || ev?.isPartnerEvent || ticket.isSharedEvent) {
+        await forwardScanDecisionToPartners({
+          ticketCode: ticket.ticketCode,
+          decision,
+          reason,
+          scannedBy,
+          targetOriginSiteId: ev?.partnerSource?.siteId,
+        }).catch(() => {});
+      }
+
+      return res.json({
+        success: true,
+        message:
+          decision === "rejected"
+            ? `Ticket #${ticket.ticketCode} voor ${ticket.fullName} gemarkeerd als geweigerd.`
+            : decision === "reset"
+            ? `Ticket #${ticket.ticketCode} voor ${ticket.fullName} gereset.`
+            : `Ticket #${ticket.ticketCode} voor ${ticket.fullName} succesvol ingecheckt!`,
+        ticket,
+      });
     }
 
-    saveDb(db);
+    const remoteUpdated = updateFederatedRemoteTicketScan(code, decision, scannedBy, reason);
+    const forwarded = await forwardScanDecisionToPartners({
+      ticketCode: code,
+      decision,
+      reason,
+      scannedBy,
+      targetOriginSiteId: remoteUpdated?.originSiteId,
+    });
+    const finalTicket = forwarded.ticket || remoteUpdated;
+    if (!finalTicket) return res.status(404).json({ error: "Ticket niet gevonden" });
 
     res.json({
       success: true,
       message:
         decision === "rejected"
-          ? `Ticket #${ticket.ticketCode} voor ${ticket.fullName} gemarkeerd als geweigerd.`
+          ? `Ticket #${finalTicket.ticketCode} voor ${finalTicket.fullName} gemarkeerd als geweigerd.`
           : decision === "reset"
-          ? `Ticket #${ticket.ticketCode} voor ${ticket.fullName} gereset.`
-          : `Ticket #${ticket.ticketCode} voor ${ticket.fullName} succesvol ingecheckt!`,
-      ticket,
+          ? `Ticket #${finalTicket.ticketCode} voor ${finalTicket.fullName} gereset.`
+          : `Ticket #${finalTicket.ticketCode} voor ${finalTicket.fullName} succesvol ingecheckt!`,
+      ticket: finalTicket,
     });
   });
 
   // Member Registration: Ingelogd lid meldt zich aan
   app.post("/api/events/:id/attend", requireAuth, async (req: any, res: any) => {
     const db = getDb();
-    const ev = db.events.find((e: any) => e.id === req.params.id);
+    const own = getOwnSiteIdentity();
+    const ev = findMergedEventById(db, req.params.id);
     if (!ev) return res.status(404).json({ error: "Evenement niet gevonden" });
     if (ev.isCancelled) return res.status(400).json({ error: "Evenement is geannuleerd" });
 
     const user = db.users.find((u: any) => u.id === req.user.id);
     if (!user) return res.status(404).json({ error: "Gebruiker niet gevonden" });
 
-    if (!Array.isArray(ev.attendees)) ev.attendees = [];
-    if (!ev.attendees.includes(req.user.id)) {
-      ev.attendees.push(req.user.id);
+    if (!ev.isPartnerEvent) {
+      if (!Array.isArray(ev.attendees)) ev.attendees = [];
+      if (!ev.attendees.includes(req.user.id)) {
+        ev.attendees.push(req.user.id);
+      }
     }
 
     if (!db.eventTickets) db.eventTickets = [];
@@ -11000,6 +11570,11 @@ async function startServer() {
         id: "tkt_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
         ticketCode,
         eventId: ev.id,
+        federationUid: ev.federationUid || `${own.siteId}:${ev.id}`,
+        remoteEventId: ev.remoteEventId,
+        isSharedEvent: Boolean(ev.shareWithPartners || ev.isPartnerEvent),
+        originSiteId: own.siteId,
+        originSiteName: own.siteName,
         eventTitle: ev.title,
         eventDate: ev.date,
         eventTime: ev.startTime || "19:30",
@@ -11016,6 +11591,33 @@ async function startServer() {
       };
       db.eventTickets.push(ticket);
       saveDb(db);
+
+      if (ev.shareWithPartners || ev.isPartnerEvent) {
+        syncTicketUpsertToPartners(
+          {
+            id: ticket.id,
+            ticketCode: ticket.ticketCode,
+            eventId: ev.remoteEventId || ev.id,
+            remoteEventId: ev.remoteEventId || ev.id,
+            federationUid: ticket.federationUid,
+            originSiteId: own.siteId,
+            originSiteName: own.siteName,
+            fullName: ticket.fullName,
+            email: ticket.email,
+            phone: ticket.phone,
+            isMember: true,
+            price: 0,
+            paid: true,
+            status: "active",
+            registeredAt: ticket.registeredAt,
+            checkedIn: false,
+            checkedInAt: null,
+            checkInStatus: "pending",
+            syncedAt: new Date().toISOString(),
+          },
+          ev.partnerSource?.siteId
+        ).catch((err) => console.warn("[FEDERATION] Sync lid-ticket mislukt:", err));
+      }
 
       // Verzend e-mail met unieke QR-code en locatie status
       try {
@@ -11078,7 +11680,8 @@ async function startServer() {
   // Anonymous / Guest Registration (for public events with price 0)
   app.post("/api/events/:id/guest-register", async (req: any, res: any) => {
     const db = getDb();
-    const ev = db.events.find((e: any) => e.id === req.params.id);
+    const own = getOwnSiteIdentity();
+    const ev = findMergedEventById(db, req.params.id);
     if (!ev) return res.status(404).json({ error: "Evenement niet gevonden" });
     if (ev.isCancelled) return res.status(400).json({ error: "Evenement is geannuleerd" });
     if (!ev.isPublic) {
@@ -11095,7 +11698,6 @@ async function startServer() {
       return res.status(400).json({ error: "Vul een geldig e-mailadres in om uw ticket te kunnen ontvangen." });
     }
 
-    // Als het evenement een vergoeding vraagt voor niet-leden, moet checkout gebruikt worden
     if (ev.nonMemberPrice && ev.nonMemberPrice > 0) {
       return res.status(400).json({
         error: `Voor niet-leden geldt een toegangsprijs van €${ev.nonMemberPrice.toFixed(2)}. Gebruik de betaalknop om uw ticket te boeken.`,
@@ -11124,6 +11726,11 @@ async function startServer() {
       id: "tkt_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
       ticketCode,
       eventId: ev.id,
+      federationUid: ev.federationUid || `${own.siteId}:${ev.id}`,
+      remoteEventId: ev.remoteEventId,
+      isSharedEvent: Boolean(ev.shareWithPartners || ev.isPartnerEvent),
+      originSiteId: own.siteId,
+      originSiteName: own.siteName,
       eventTitle: ev.title,
       eventDate: ev.date,
       eventTime: ev.startTime || "19:30",
@@ -11140,9 +11747,38 @@ async function startServer() {
     };
 
     db.eventTickets.push(newTicket);
-    if (!Array.isArray(ev.attendees)) ev.attendees = [];
-    ev.attendees.push(newTicket.id);
+    if (!ev.isPartnerEvent) {
+      if (!Array.isArray(ev.attendees)) ev.attendees = [];
+      ev.attendees.push(newTicket.id);
+    }
     saveDb(db);
+
+    if (ev.shareWithPartners || ev.isPartnerEvent) {
+      syncTicketUpsertToPartners(
+        {
+          id: newTicket.id,
+          ticketCode: newTicket.ticketCode,
+          eventId: ev.remoteEventId || ev.id,
+          remoteEventId: ev.remoteEventId || ev.id,
+          federationUid: newTicket.federationUid,
+          originSiteId: own.siteId,
+          originSiteName: own.siteName,
+          fullName: newTicket.fullName,
+          email: newTicket.email,
+          phone: newTicket.phone,
+          isMember: false,
+          price: 0,
+          paid: true,
+          status: "active",
+          registeredAt: newTicket.registeredAt,
+          checkedIn: false,
+          checkedInAt: null,
+          checkInStatus: "pending",
+          syncedAt: new Date().toISOString(),
+        },
+        ev.partnerSource?.siteId
+      ).catch((err) => console.warn("[FEDERATION] Sync gast-ticket mislukt:", err));
+    }
 
     const origin = resolveRequestOrigin(req);
     const locationEval = evaluateLocationRelease(
@@ -11152,7 +11788,6 @@ async function startServer() {
       ev.locationHiddenUntil12h !== false
     );
 
-    // E-mail verzenden met inline QR code attachment
     try {
       const qrBuffer = await generateTicketQRCodeBuffer(`${origin}/ticket/${newTicket.ticketCode}`);
       const emailHtml = buildTicketEmailHtml({
@@ -11194,7 +11829,8 @@ async function startServer() {
   // Anonymous / Guest Checkout for paid non-member tickets (no cashback)
   app.post("/api/events/:id/guest-checkout", async (req: any, res: any) => {
     const db = getDb();
-    const ev = db.events.find((e: any) => e.id === req.params.id);
+    const own = getOwnSiteIdentity();
+    const ev = findMergedEventById(db, req.params.id);
     if (!ev) return res.status(404).json({ error: "Evenement niet gevonden" });
     if (ev.isCancelled) return res.status(400).json({ error: "Evenement is geannuleerd" });
     if (!ev.isPublic) {
@@ -11224,6 +11860,11 @@ async function startServer() {
       id: "tkt_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
       ticketCode,
       eventId: ev.id,
+      federationUid: ev.federationUid || `${own.siteId}:${ev.id}`,
+      remoteEventId: ev.remoteEventId,
+      isSharedEvent: Boolean(ev.shareWithPartners || ev.isPartnerEvent),
+      originSiteId: own.siteId,
+      originSiteName: own.siteName,
       eventTitle: ev.title,
       eventDate: ev.date,
       eventTime: ev.startTime || "19:30",
@@ -11243,14 +11884,42 @@ async function startServer() {
 
     const stripe = getStripe();
     if (!stripe) {
-      // Offline / dev modus zonder Stripe API key: markeer als direct bevestigd
       console.warn("[STRIPE] Geen Stripe secret key geconfigureerd. Ticket direct geactiveerd in testmodus.");
       pendingTicket.paid = true;
       pendingTicket.status = "active";
       pendingTicket.paymentMethod = "demo_no_stripe_key";
-      if (!Array.isArray(ev.attendees)) ev.attendees = [];
-      ev.attendees.push(pendingTicket.id);
+      if (!ev.isPartnerEvent) {
+        if (!Array.isArray(ev.attendees)) ev.attendees = [];
+        ev.attendees.push(pendingTicket.id);
+      }
       saveDb(db);
+
+      if (ev.shareWithPartners || ev.isPartnerEvent) {
+        syncTicketUpsertToPartners(
+          {
+            id: pendingTicket.id,
+            ticketCode: pendingTicket.ticketCode,
+            eventId: ev.remoteEventId || ev.id,
+            remoteEventId: ev.remoteEventId || ev.id,
+            federationUid: pendingTicket.federationUid,
+            originSiteId: own.siteId,
+            originSiteName: own.siteName,
+            fullName: pendingTicket.fullName,
+            email: pendingTicket.email,
+            phone: pendingTicket.phone,
+            isMember: false,
+            price,
+            paid: true,
+            status: "active",
+            registeredAt: pendingTicket.registeredAt,
+            checkedIn: false,
+            checkedInAt: null,
+            checkInStatus: "pending",
+            syncedAt: new Date().toISOString(),
+          },
+          ev.partnerSource?.siteId
+        ).catch(() => {});
+      }
 
       try {
         const locationEval = evaluateLocationRelease(
@@ -11331,6 +12000,7 @@ async function startServer() {
   // Public: View Ticket by Code (used by /ticket/:code)
   app.get("/api/tickets/:ticketCode", async (req: any, res: any) => {
     const db = getDb();
+    const own = getOwnSiteIdentity();
     const code = String(req.params.ticketCode || "").trim().toLowerCase();
     const ticket = (db.eventTickets || []).find(
       (t: any) => String(t.ticketCode || "").toLowerCase() === code || t.id === code
@@ -11348,14 +12018,40 @@ async function startServer() {
             ticket.status = "active";
             ticket.paymentMethod = "stripe";
 
-            const ev = db.events.find((e: any) => e.id === ticket.eventId);
-            if (ev) {
+            const ev = findMergedEventById(db, ticket.eventId);
+            if (ev && !ev.isPartnerEvent) {
               if (!Array.isArray(ev.attendees)) ev.attendees = [];
               if (!ev.attendees.includes(ticket.id)) ev.attendees.push(ticket.id);
             }
             saveDb(db);
 
-            // Verzend e-mail
+            if (ev && (ev.shareWithPartners || ev.isPartnerEvent)) {
+              syncTicketUpsertToPartners(
+                {
+                  id: ticket.id,
+                  ticketCode: ticket.ticketCode,
+                  eventId: ev.remoteEventId || ev.id,
+                  remoteEventId: ev.remoteEventId || ev.id,
+                  federationUid: ticket.federationUid || ev.federationUid || `${own.siteId}:${ev.id}`,
+                  originSiteId: own.siteId,
+                  originSiteName: own.siteName,
+                  fullName: ticket.fullName,
+                  email: ticket.email,
+                  phone: ticket.phone || "",
+                  isMember: Boolean(ticket.isMember),
+                  price: ticket.price || 0,
+                  paid: true,
+                  status: "active",
+                  registeredAt: ticket.registeredAt,
+                  checkedIn: false,
+                  checkedInAt: null,
+                  checkInStatus: "pending",
+                  syncedAt: new Date().toISOString(),
+                },
+                ev.partnerSource?.siteId
+              ).catch(() => {});
+            }
+
             try {
               const origin = resolveRequestOrigin(req);
               const locationEval = evaluateLocationRelease(
@@ -11389,7 +12085,7 @@ async function startServer() {
       }
     }
 
-    const ev = (db.events || []).find((e: any) => e.id === ticket.eventId);
+    const ev = findMergedEventById(db, ticket.eventId);
     if (!ev) return res.status(404).json({ error: "Bijbehorend evenement niet gevonden" });
 
     const locationEval = evaluateLocationRelease(
@@ -11417,6 +12113,8 @@ async function startServer() {
         ticketNotes: ev.ticketNotes,
         thumbnailUrl: ev.thumbnailUrl,
         isCancelled: ev.isCancelled,
+        isPartnerEvent: Boolean(ev.isPartnerEvent),
+        partnerSource: ev.partnerSource,
       },
       locationStatus: locationEval,
     });
@@ -11434,7 +12132,7 @@ async function startServer() {
       return res.status(400).json({ error: "Dit ticket is al geannuleerd." });
     }
 
-    const ev = (db.events || []).find((e: any) => e.id === ticket.eventId);
+    const ev = findMergedEventById(db, ticket.eventId);
     const cancelReason = req.body?.reason ? String(req.body.reason).trim() : "Niet opgegeven";
     const cancelledAt = new Date().toISOString();
 
@@ -11442,8 +12140,7 @@ async function startServer() {
     ticket.cancelledAt = cancelledAt;
     ticket.cancelReason = cancelReason;
 
-    // Verwijder uit attendees
-    if (ev && Array.isArray(ev.attendees)) {
+    if (ev && !ev.isPartnerEvent && Array.isArray(ev.attendees)) {
       ev.attendees = ev.attendees.filter(
         (idOrUid: string) => idOrUid !== ticket.id && idOrUid !== ticket.userId
       );
@@ -11478,14 +12175,22 @@ async function startServer() {
     if (!db.eventCancellations) db.eventCancellations = [];
     db.eventCancellations.unshift(cancelRecord);
 
-    if (ev) {
+    if (ev && !ev.isPartnerEvent) {
       if (!ev.cancellations) ev.cancellations = [];
       ev.cancellations.unshift(cancelRecord);
     }
 
     saveDb(db);
 
-    // Verzend bevestigingsmail van afmelding
+    if (ev?.shareWithPartners || ev?.isPartnerEvent || ticket.isSharedEvent) {
+      syncTicketCancelToPartners({
+        ticketCode: ticket.ticketCode,
+        federationUid: ticket.federationUid || ev?.federationUid,
+        reason: cancelReason,
+        targetOriginSiteId: ev?.partnerSource?.siteId,
+      }).catch(() => {});
+    }
+
     try {
       const cancelHtml = `
         <div style="font-family: verdana, sans-serif; max-width: 500px; margin: 0 auto; background: #ffffff; padding: 24px; border-radius: 8px; border: 1px solid #e2e8f0; color: #0f172a;">
@@ -11520,14 +12225,13 @@ async function startServer() {
   // Member Un-attend / Afmelden for event (with cancellation tracking)
   app.delete("/api/events/:id/attend", requireAuth, (req: any, res: any) => {
     const db = getDb();
-    const ev = db.events.find((e: any) => e.id === req.params.id);
+    const ev = findMergedEventById(db, req.params.id);
     if (!ev) return res.status(404).json({ error: "Evenement niet gevonden" });
 
     const user = db.users.find((u: any) => u.id === req.user.id);
     const cancelReason = req.body?.reason ? String(req.body.reason).trim() : "Niet opgegeven";
     const cancelledAt = new Date().toISOString();
 
-    // Find and update active ticket if exists
     const ticket = (db.eventTickets || []).find(
       (t: any) => t.eventId === ev.id && t.userId === req.user.id && t.status === "active"
     );
@@ -11537,7 +12241,7 @@ async function startServer() {
       ticket.cancelReason = cancelReason;
     }
 
-    if (Array.isArray(ev.attendees)) {
+    if (!ev.isPartnerEvent && Array.isArray(ev.attendees)) {
       ev.attendees = ev.attendees.filter((uid: string) => String(uid) !== String(req.user.id));
     }
 
@@ -11570,10 +12274,21 @@ async function startServer() {
     if (!db.eventCancellations) db.eventCancellations = [];
     db.eventCancellations.unshift(cancelRecord);
 
-    if (!ev.cancellations) ev.cancellations = [];
-    ev.cancellations.unshift(cancelRecord);
+    if (!ev.isPartnerEvent) {
+      if (!ev.cancellations) ev.cancellations = [];
+      ev.cancellations.unshift(cancelRecord);
+    }
 
     saveDb(db);
+
+    if (ticket && (ev.shareWithPartners || ev.isPartnerEvent || ticket.isSharedEvent)) {
+      syncTicketCancelToPartners({
+        ticketCode: ticket.ticketCode,
+        federationUid: ticket.federationUid || ev.federationUid,
+        reason: cancelReason,
+        targetOriginSiteId: ev.partnerSource?.siteId,
+      }).catch(() => {});
+    }
 
     res.json({
       success: true,
@@ -11584,7 +12299,7 @@ async function startServer() {
 
   app.post("/api/events/:id/unattend", requireAuth, (req: any, res: any) => {
     const db = getDb();
-    const ev = db.events.find((e: any) => e.id === req.params.id);
+    const ev = findMergedEventById(db, req.params.id);
     if (!ev) return res.status(404).json({ error: "Evenement niet gevonden" });
 
     const user = db.users.find((u: any) => u.id === req.user.id);
@@ -11600,7 +12315,7 @@ async function startServer() {
       ticket.cancelReason = cancelReason;
     }
 
-    if (Array.isArray(ev.attendees)) {
+    if (!ev.isPartnerEvent && Array.isArray(ev.attendees)) {
       ev.attendees = ev.attendees.filter((uid: string) => String(uid) !== String(req.user.id));
     }
 
@@ -11633,10 +12348,21 @@ async function startServer() {
     if (!db.eventCancellations) db.eventCancellations = [];
     db.eventCancellations.unshift(cancelRecord);
 
-    if (!ev.cancellations) ev.cancellations = [];
-    ev.cancellations.unshift(cancelRecord);
+    if (!ev.isPartnerEvent) {
+      if (!ev.cancellations) ev.cancellations = [];
+      ev.cancellations.unshift(cancelRecord);
+    }
 
     saveDb(db);
+
+    if (ticket && (ev.shareWithPartners || ev.isPartnerEvent || ticket.isSharedEvent)) {
+      syncTicketCancelToPartners({
+        ticketCode: ticket.ticketCode,
+        federationUid: ticket.federationUid || ev.federationUid,
+        reason: cancelReason,
+        targetOriginSiteId: ev.partnerSource?.siteId,
+      }).catch(() => {});
+    }
 
     res.json({
       success: true,
@@ -11648,24 +12374,33 @@ async function startServer() {
   app.get("/api/me/events", requireAuth, (req: any, res: any) => {
     const db = getDb();
     const now = new Date().toISOString().split('T')[0];
-    
-    const attending = db.events
-      .filter((e: any) => e.attendees?.includes(req.user.id) && e.date >= now && !e.isCancelled)
+    const allEvents = getMergedEvents(db);
+    const activeTicketEventIds = new Set(
+      (db.eventTickets || [])
+        .filter((t: any) => t.userId === req.user.id && t.status === "active")
+        .map((t: any) => t.eventId)
+    );
+
+    const attending = allEvents
+      .filter((e: any) => (e.attendees?.includes(req.user.id) || activeTicketEventIds.has(e.id)) && e.date >= now && !e.isCancelled)
       .map((e: any) => ({
         ...e,
         city: extractCity(e.address),
         fullAddress: e.address,
         isAttending: true,
       }));
-    const cancelled = db.events
+    const cancelled = allEvents
       .filter((e: any) => e.isCancelled && e.date >= now)
-      .map((e: any) => ({
-        ...e,
-        city: extractCity(e.address),
-        fullAddress: e.attendees?.includes(req.user.id) ? e.address : undefined,
-        isAttending: Boolean(e.attendees?.includes(req.user.id)),
-      }));
-    
+      .map((e: any) => {
+        const isAtt = Boolean(e.attendees?.includes(req.user.id) || activeTicketEventIds.has(e.id));
+        return {
+          ...e,
+          city: extractCity(e.address),
+          fullAddress: isAtt ? e.address : undefined,
+          isAttending: isAtt,
+        };
+      });
+
     res.json({ attending, cancelled });
   });
 
@@ -11846,6 +12581,175 @@ async function startServer() {
     db.faqs = (db.faqs || []).filter((f: any) => f.id !== req.params.id);
     saveDb(db);
     res.json({ message: "FAQ verwijderd" });
+  });
+
+  // ==========================================
+  // SPEERPUNTEN BEHEER & KOPPELING STANDPUNTEN
+  // ==========================================
+
+  const sanitizeSpeerpuntLink = (rawHoofdstukNr: any, rawStandpuntNrs: any) => {
+    const hNr = Number(rawHoofdstukNr);
+    const chapter = hoofdstukken.find((h) => h.nr === hNr);
+    if (!chapter) {
+      return null;
+    }
+    const validSet = new Set(chapter.standpunten.map((s) => s.nr));
+    const arr = Array.isArray(rawStandpuntNrs) ? rawStandpuntNrs : [];
+    const cleaned = Array.from(
+      new Set(
+        arr
+          .map((n: any) => Number(n))
+          .filter((n: number) => Number.isInteger(n) && validSet.has(n))
+      )
+    ).sort((a, b) => a - b);
+    return { hoofdstukNr: hNr, standpuntNrs: cleaned };
+  };
+
+  // Public: Get published speerpunten
+  app.get("/api/speerpunten", (_req: any, res: any) => {
+    const db = getDb();
+    const list = (Array.isArray(db.speerpunten) && db.speerpunten.length > 0 ? db.speerpunten : DEFAULT_SPEERPUNTEN)
+      .filter((s: any) => s && s.published !== false)
+      .sort((a: any, b: any) => Number(a.order ?? 99) - Number(b.order ?? 99));
+    res.json(list);
+  });
+
+  // Admin: Get all speerpunten
+  app.get("/api/admin/speerpunten", requireAuth, requireAdmin, (_req: any, res: any) => {
+    const db = getDb();
+    const list = (Array.isArray(db.speerpunten) && db.speerpunten.length > 0 ? db.speerpunten : DEFAULT_SPEERPUNTEN)
+      .slice()
+      .sort((a: any, b: any) => Number(a.order ?? 99) - Number(b.order ?? 99));
+    res.json(list);
+  });
+
+  // Admin: Upload image for a speerpunt
+  app.post("/api/admin/speerpunten/upload", requireAuth, requireAdmin, upload.single("file"), (req: any, res: any) => {
+    if (!req.file) {
+      return res.status(400).json({ error: "Geen bestand geüpload" });
+    }
+    syncFileAcrossUploadDirs(req.file.path);
+    try {
+      fs.chmodSync(req.file.path, 0o644);
+    } catch (_e) {
+      // ignore chmod errors
+    }
+    res.json({ url: `/uploads/speerpunten/${req.file.filename}` });
+  });
+
+  // Admin: Create speerpunt
+  app.post("/api/admin/speerpunten", requireAuth, requireAdmin, (req: any, res: any) => {
+    const { title, description, imageUrl, hoofdstukNr, standpuntNrs, order, published } = req.body || {};
+    if (!title || !String(title).trim() || !description || !String(description).trim()) {
+      return res.status(400).json({ error: "Titel en omschrijving zijn verplicht." });
+    }
+    const linkData = sanitizeSpeerpuntLink(hoofdstukNr, standpuntNrs);
+    if (!linkData) {
+      return res.status(400).json({ error: "Selecteer een geldig hoofdstuk (1–10)." });
+    }
+    if (linkData.standpuntNrs.length === 0) {
+      return res.status(400).json({ error: "Koppel minimaal één standpunt aan dit speerpunt." });
+    }
+
+    const db = getDb();
+    if (!Array.isArray(db.speerpunten)) db.speerpunten = [];
+
+    const maxOrder = db.speerpunten.reduce((max: number, s: any) => Math.max(max, Number(s.order) || 0), 0);
+    const cleanImg = String(imageUrl || "").trim() || "/assets/speerpunt-voorrang.webp";
+    const newItem = {
+      id: "sp-" + Date.now(),
+      title: String(title).trim(),
+      description: String(description).trim(),
+      imageUrl: cleanImg,
+      hoofdstukNr: linkData.hoofdstukNr,
+      standpuntNrs: linkData.standpuntNrs,
+      order: typeof order === "number" && Number.isFinite(order) ? order : maxOrder + 1,
+      published: published !== false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    db.speerpunten.push(newItem);
+    saveDb(db);
+    res.status(201).json({ message: "Speerpunt succesvol aangemaakt", data: newItem });
+  });
+
+  // Admin: Update speerpunt
+  app.put("/api/admin/speerpunten/:id", requireAuth, requireAdmin, (req: any, res: any) => {
+    const { title, description, imageUrl, hoofdstukNr, standpuntNrs, order, published } = req.body || {};
+    const db = getDb();
+    if (!Array.isArray(db.speerpunten)) db.speerpunten = [];
+
+    const idx = db.speerpunten.findIndex((s: any) => String(s.id) === String(req.params.id));
+    if (idx === -1) {
+      return res.status(404).json({ error: "Speerpunt niet gevonden" });
+    }
+
+    const current = db.speerpunten[idx];
+    if (title !== undefined) {
+      if (!String(title).trim()) return res.status(400).json({ error: "Titel mag niet leeg zijn." });
+      current.title = String(title).trim();
+    }
+    if (description !== undefined) {
+      if (!String(description).trim()) return res.status(400).json({ error: "Omschrijving mag niet leeg zijn." });
+      current.description = String(description).trim();
+    }
+    if (imageUrl !== undefined) {
+      current.imageUrl = String(imageUrl).trim() || current.imageUrl;
+    }
+    if (hoofdstukNr !== undefined || standpuntNrs !== undefined) {
+      const targetH = hoofdstukNr !== undefined ? hoofdstukNr : current.hoofdstukNr;
+      const targetS = standpuntNrs !== undefined ? standpuntNrs : current.standpuntNrs;
+      const linkData = sanitizeSpeerpuntLink(targetH, targetS);
+      if (!linkData) {
+        return res.status(400).json({ error: "Ongeldig hoofdstuk geselecteerd." });
+      }
+      if (linkData.standpuntNrs.length === 0) {
+        return res.status(400).json({ error: "Koppel minimaal één standpunt uit dit hoofdstuk." });
+      }
+      current.hoofdstukNr = linkData.hoofdstukNr;
+      current.standpuntNrs = linkData.standpuntNrs;
+    }
+    if (order !== undefined && Number.isFinite(Number(order))) {
+      current.order = Number(order);
+    }
+    if (published !== undefined) {
+      current.published = Boolean(published);
+    }
+    current.updatedAt = new Date().toISOString();
+
+    saveDb(db);
+    res.json({ message: "Speerpunt succesvol bijgewerkt", data: current });
+  });
+
+  // Admin: Reorder speerpunten
+  app.put("/api/admin/speerpunten-reorder", requireAuth, requireAdmin, (req: any, res: any) => {
+    const { ids } = req.body || {};
+    if (!Array.isArray(ids)) {
+      return res.status(400).json({ error: "Array met IDs is vereist" });
+    }
+
+    const db = getDb();
+    if (!Array.isArray(db.speerpunten)) db.speerpunten = [];
+
+    ids.forEach((id: string, index: number) => {
+      const item = db.speerpunten.find((s: any) => String(s.id) === String(id));
+      if (item) {
+        item.order = index + 1;
+        item.updatedAt = new Date().toISOString();
+      }
+    });
+
+    saveDb(db);
+    res.json({ message: "Volgorde bijgewerkt", data: db.speerpunten });
+  });
+
+  // Admin: Delete speerpunt
+  app.delete("/api/admin/speerpunten/:id", requireAuth, requireAdmin, (req: any, res: any) => {
+    const db = getDb();
+    db.speerpunten = (db.speerpunten || []).filter((s: any) => String(s.id) !== String(req.params.id));
+    saveDb(db);
+    res.json({ message: "Speerpunt verwijderd" });
   });
 
   // ==========================================
@@ -13289,6 +14193,9 @@ async function startServer() {
       events: snap.events,
       categories: snap.categories,
       faqs: snap.faqs,
+      speerpunten: snap.speerpunten,
+      podcasts: snap.podcasts,
+      features: snap.features,
     });
   });
 
@@ -15528,238 +16435,253 @@ Sitemap: ${baseUrl}/sitemap.xml
     const queryTitle = req.query.title ? String(req.query.title).trim() : null;
     const queryFilename = req.query.filename ? String(req.query.filename).trim() : null;
 
-    // Resilient fallback: if url is missing, attempt lookup by documentId, title, or filename
-    if (!rawDocUrl) {
-      if (queryDocId || queryTitle || queryFilename) {
-        const db = getDb();
-        const allTopics = Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : [];
-        for (const t of allTopics) {
-          const matched = (t.documents || []).find((d: any) =>
-            (queryDocId && String(d.id) === queryDocId) ||
-            (queryTitle && d.title?.toLowerCase().trim() === queryTitle.toLowerCase().trim()) ||
-            (queryFilename && d.title?.toLowerCase().includes(queryFilename.toLowerCase().replace(/\.pdf$/i, "")))
-          );
-          if (matched && (matched.url || (matched as any).bestand_url || (matched as any).fileUrl)) {
-            rawDocUrl = matched.url || (matched as any).bestand_url || (matched as any).fileUrl;
-            break;
+      // Resilient fallback: if url is missing, attempt lookup by documentId, title, or filename
+      if (!rawDocUrl) {
+        if (queryDocId || queryTitle || queryFilename) {
+          const db = getDb();
+          const allTopics = Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : [];
+          for (const t of allTopics) {
+            const matched = (t.documents || []).find((d: any) =>
+              (queryDocId && String(d.id) === queryDocId) ||
+              (queryTitle && d.title?.toLowerCase().trim() === queryTitle.toLowerCase().trim()) ||
+              (queryFilename && d.title?.toLowerCase().includes(queryFilename.toLowerCase().replace(/\.pdf$/i, "")))
+            );
+            if (matched && (matched.url || (matched as any).bestand_url || (matched as any).fileUrl)) {
+              rawDocUrl = matched.url || (matched as any).bestand_url || (matched as any).fileUrl;
+              break;
+            }
+          }
+          // Check metadata catalog (master + tussentijds)
+          if (!rawDocUrl && (queryFilename || queryTitle)) {
+            const metaMatch = resolveCouncilDocumentUrlByName(queryFilename || queryTitle || "");
+            if (metaMatch?.url) {
+              rawDocUrl = metaMatch.url;
+            }
+          }
+          // Also check db.documents
+          if (!rawDocUrl) {
+            const allDocs = Array.isArray(db.documents) ? db.documents : [];
+            const matchedDoc = allDocs.find((d: any) =>
+              (queryDocId && String(d.id) === queryDocId) ||
+              (queryTitle && d.title?.toLowerCase().trim() === queryTitle.toLowerCase().trim()) ||
+              (queryFilename && (d.fileName || d.title)?.toLowerCase().includes(queryFilename.toLowerCase().replace(/\.pdf$/i, "")))
+            );
+            if (matchedDoc && (matchedDoc.fileUrl || matchedDoc.url)) {
+              rawDocUrl = matchedDoc.fileUrl || matchedDoc.url;
+            }
           }
         }
-        // Also check db.documents
-        if (!rawDocUrl) {
-          const allDocs = Array.isArray(db.documents) ? db.documents : [];
-          const matchedDoc = allDocs.find((d: any) =>
-            (queryDocId && String(d.id) === queryDocId) ||
-            (queryTitle && d.title?.toLowerCase().trim() === queryTitle.toLowerCase().trim()) ||
-            (queryFilename && (d.fileName || d.title)?.toLowerCase().includes(queryFilename.toLowerCase().replace(/\.pdf$/i, "")))
-          );
-          if (matchedDoc && (matchedDoc.fileUrl || matchedDoc.url)) {
-            rawDocUrl = matchedDoc.fileUrl || matchedDoc.url;
-          }
-        }
-      }
 
-      // If still no url found, but queryDocId exists: construct direct download endpoint
-      if (!rawDocUrl && queryDocId && queryDocId !== "undefined" && queryDocId !== "null") {
-        if (/^\d+$/.test(queryDocId)) {
-          rawDocUrl = `https://api.notubiz.nl/document/${queryDocId}/1`;
-        } else {
-          rawDocUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Document/LoadAgendaItemDocument/${queryDocId}`;
-        }
-      }
-    }
-
-    if (!rawDocUrl || typeof rawDocUrl !== "string" || rawDocUrl === "undefined" || rawDocUrl === "null" || rawDocUrl.trim() === "") {
-      return res.status(400).json({ error: "Geen geldige document URL opgegeven of gevonden voor dit raadstuk." });
-    }
-
-    try {
-      let targetUrl = rawDocUrl.trim();
-      const BASE_STEENWIJK = "https://steenwijkerland.bestuurlijkeinformatie.nl";
-
-      // Prepend base URL for relative agenda/document links
-      if (targetUrl.startsWith("/")) {
-        if (!targetUrl.startsWith("/uploads/") && !targetUrl.startsWith("/public/")) {
-          targetUrl = `${BASE_STEENWIJK}${targetUrl}`;
-        }
-      }
-
-      // Record document view audit log
-      const docTitle = req.query.title ? String(req.query.title) : undefined;
-      const docFilename = req.query.filename ? String(req.query.filename) : (targetUrl.split("/").pop() || "Document");
-      try {
-        recordCouncilDocumentView({
-          filename: docFilename,
-          title: docTitle || docFilename,
-          dossierName: req.query.dossier ? String(req.query.dossier) : "Raadsinformatie",
-          documentId: req.query.documentId ? String(req.query.documentId) : null,
-          userId: req.user?.id ? String(req.user.id) : null,
-          userName: req.user?.fullName || req.user?.name || req.user?.username || "Anoniem",
-          userEmail: req.user?.email || null,
-          userRole: req.user?.role || "Gast / Bezoeker",
-          isAnonymous: !req.user,
-          source: "proxy_viewer",
-          ip: String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || req.ip || "Onbekend").split(",")[0].trim(),
-          userAgent: req.headers["user-agent"] || "",
-        });
-      } catch (_e) {
-        // Ignore audit logging error on proxy viewer
-      }
-
-      // Handle local uploaded files (e.g. /uploads/research/..., /uploads/documents/...) with strict containment
-      if (
-        targetUrl.startsWith("/uploads/") ||
-        targetUrl.includes("/uploads/") ||
-        targetUrl.startsWith("/public/uploads/")
-      ) {
-        const cleanPath = targetUrl.split("?")[0].split("#")[0];
-        const normalized = cleanPath.replace(/^\/(public\/)?/, "");
-        const localPath = path.join(process.cwd(), "public", normalized);
-        const resolvedPath = path.resolve(localPath);
-        const allowedPublicRoot = path.resolve(path.join(process.cwd(), "public"));
-
-        // Strict containment check
-        if (!resolvedPath.startsWith(allowedPublicRoot)) {
-          return res.status(403).json({ error: "Toegang geweigerd: Bestandspad valt buiten veilige public directory." });
-        }
-
-        // Prohibit sensitive system file patterns
-        if (/\.(sqlite|db|json|env|key|ts|js|sh|config)$/i.test(resolvedPath)) {
-          return res.status(403).json({ error: "Toegang geweigerd: Systeembestanden kunnen niet worden geopend via document-proxy." });
-        }
-
-        if (fs.existsSync(resolvedPath)) {
-          const stats = fs.statSync(resolvedPath);
-          const safeFilename = (docFilename || "document.pdf").replace(/["\r\n]/g, "");
-          res.setHeader("Content-Type", "application/pdf");
-          res.setHeader("Content-Length", stats.size);
-          res.setHeader("Content-Disposition", `inline; filename="${safeFilename}"`);
-          res.setHeader("X-Content-Type-Options", "nosniff");
-          return fs.createReadStream(resolvedPath).pipe(res);
-        }
-      }
-
-      if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
-        return res.status(400).json({ error: "Ongeldige document URL opgegeven." });
-      }
-
-      // Automatically transform iBabs Agenda/Document URLs with documentId & agendaItemId to direct LoadAgendaItemDocument PDF endpoint
-      try {
-        const parsed = new URL(targetUrl);
-
-        // Anti-SSRF Protection: Block private IPs, localhost, AWS/GCP cloud metadata services
-        const hostname = parsed.hostname.toLowerCase();
-        const isPrivateOrLoopback =
-          hostname === "localhost" ||
-          hostname === "127.0.0.1" ||
-          hostname === "0.0.0.0" ||
-          hostname === "::1" ||
-          hostname === "169.254.169.254" ||
-          hostname.startsWith("10.") ||
-          hostname.startsWith("192.168.") ||
-          /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(hostname) ||
-          hostname.endsWith(".internal") ||
-          hostname.endsWith(".local");
-
-        if (isPrivateOrLoopback) {
-          console.warn(`[SSRF BLOCK] Poging tot toegang van privaat netwerkadres geblokkeerd: ${hostname}`);
-          return res.status(403).json({ error: "Toegang geweigerd: Verzoeken naar interne netwerken zijn geblokkeerd ter bescherming tegen SSRF." });
-        }
-
-        // Whitelist allowed council and official municipal domains
-        const allowedDomains = [
-          "bestuurlijkeinformatie.nl",
-          "raadsinformatie.nl",
-          "notubiz.nl",
-          "overijssel.nl",
-          "overijsselsevechten.nl",
-          "drents-overijsselse-delta.nl",
-          "wdodelta.nl",
-          "steenwijkerland.nl",
-          "alphenaandenrijn.nl",
-          "w3.org",
-        ];
-
-        const isAllowedDomain = allowedDomains.some(
-          domain => hostname === domain || hostname.endsWith(`.${domain}`)
-        );
-
-        if (!isAllowedDomain) {
-          console.warn(`[SSRF BLOCK] Niet-geautoriseerd extern domein aangevraagd: ${hostname}`);
-          return res.status(403).json({
-            error: `Toegang geweigerd: Domein '${hostname}' behoort niet tot de goedgekeurde raadsinformatie- en overheidsportalen.`
-          });
-        }
-
-        const docId = parsed.searchParams.get("documentId");
-        const agendaItemId = parsed.searchParams.get("agendaItemId");
-        if (docId && agendaItemId && (parsed.pathname.includes("/Agenda/Document") || parsed.pathname.includes("/Document"))) {
-          targetUrl = `${BASE_STEENWIJK}/Document/LoadAgendaItemDocument/${docId}?agendaItemId=${agendaItemId}`;
-        }
-      } catch (_e) {
-        // Fallback to targetUrl as-is
-      }
-
-      if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
-        return res.status(400).json({ error: "Geen geldige doel-URL gevonden om op te halen." });
-      }
-
-      const response = await fetch(targetUrl, {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OnafhankelijkSteenwijkerland/1.0",
-          "Accept": "application/pdf,text/html,application/xhtml+xml,*/*",
-        },
-      });
-
-      if (!response.ok) {
-        return res.status(response.status).send(`Fout bij ophalen document: ${response.statusText}`);
-      }
-
-      let contentType = response.headers.get("content-type") || "";
-      let bufferToSend: Buffer;
-
-      // If initial response returned HTML wrapper instead of direct PDF, extract the embedded document endpoint
-      if (contentType.includes("text/html")) {
-        const htmlText = await response.text();
-        const cheerio = await import("cheerio");
-        const $ = cheerio.load(htmlText);
-
-        const directDocUrl =
-          $("[data-document-url]").first().attr("data-document-url") ||
-          $("a[href*='/Document/LoadAgendaItemDocument/']").first().attr("href");
-
-        if (directDocUrl) {
-          const resolvedPdfUrl = directDocUrl.startsWith("http")
-            ? directDocUrl
-            : `${BASE_STEENWIJK}${directDocUrl.startsWith("/") ? "" : "/"}${directDocUrl}`;
-
-          const pdfResponse = await fetch(resolvedPdfUrl, {
-            headers: {
-              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OnafhankelijkSteenwijkerland/1.0",
-              "Accept": "application/pdf,*/*",
-            },
-          });
-          if (pdfResponse.ok) {
-            contentType = pdfResponse.headers.get("content-type") || "application/pdf";
-            const ab = await pdfResponse.arrayBuffer();
-            bufferToSend = Buffer.from(ab);
+        // If still no url found, but queryDocId exists: construct direct download endpoint
+        if (!rawDocUrl && queryDocId && queryDocId !== "undefined" && queryDocId !== "null") {
+          if (/^\d+$/.test(queryDocId)) {
+            rawDocUrl = `https://api.notubiz.nl/document/${queryDocId}/1`;
           } else {
-            return res.status(pdfResponse.status).send(`Fout bij ophalen document: ${pdfResponse.statusText}`);
+            rawDocUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Document/LoadAgendaItemDocument/${queryDocId}`;
           }
-        } else {
-          return res.status(404).send("Geen ingebed PDF-document gevonden op deze pagina");
         }
-      } else {
-        const ab = await response.arrayBuffer();
-        bufferToSend = Buffer.from(ab);
       }
 
-      const finalContentType = contentType.includes("pdf") ? "application/pdf" : (contentType || "application/pdf");
-      const safeFilename = (docFilename || "raadstuk.pdf").replace(/["\r\n]/g, "");
-      res.setHeader("Content-Type", finalContentType);
-      res.setHeader("Content-Disposition", `inline; filename="${safeFilename}"`);
-      res.setHeader("X-Content-Type-Options", "nosniff");
+      if (!rawDocUrl || typeof rawDocUrl !== "string" || rawDocUrl === "undefined" || rawDocUrl === "null" || rawDocUrl.trim() === "") {
+        return res.status(400).json({ error: "Geen geldige document URL opgegeven of gevonden voor dit raadstuk." });
+      }
 
-      return res.send(bufferToSend);
+      try {
+        let targetUrl = rawDocUrl.trim();
+        const BASE_STEENWIJK = "https://steenwijkerland.bestuurlijkeinformatie.nl";
+
+        // Prepend base URL for relative agenda/document links
+        if (targetUrl.startsWith("/")) {
+          if (!targetUrl.startsWith("/uploads/") && !targetUrl.startsWith("/public/")) {
+            targetUrl = `${BASE_STEENWIJK}${targetUrl}`;
+          }
+        }
+
+        // Record document view audit log
+        const docTitle = req.query.title ? String(req.query.title) : undefined;
+        const docFilename = req.query.filename ? String(req.query.filename) : (targetUrl.split("/").pop() || "Document");
+        try {
+          recordCouncilDocumentView({
+            filename: docFilename,
+            title: docTitle || docFilename,
+            dossierName: req.query.dossier ? String(req.query.dossier) : "Raadsinformatie",
+            documentId: req.query.documentId ? String(req.query.documentId) : null,
+            userId: req.user?.id ? String(req.user.id) : null,
+            userName: req.user?.fullName || req.user?.name || req.user?.username || "Anoniem",
+            userEmail: req.user?.email || null,
+            userRole: req.user?.role || "Gast / Bezoeker",
+            isAnonymous: !req.user,
+            source: "proxy_viewer",
+            ip: String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || req.ip || "Onbekend").split(",")[0].trim(),
+            userAgent: req.headers["user-agent"] || "",
+          });
+        } catch (_e) {
+          // Ignore audit logging error on proxy viewer
+        }
+
+        // Handle local uploaded files (e.g. /uploads/research/..., /uploads/documents/...) with strict containment
+        if (
+          targetUrl.startsWith("/uploads/") ||
+          targetUrl.includes("/uploads/") ||
+          targetUrl.startsWith("/public/uploads/")
+        ) {
+          const cleanPath = targetUrl.split("?")[0].split("#")[0];
+          const normalized = cleanPath.replace(/^\/(public\/)?/, "");
+          const localPath = path.join(process.cwd(), "public", normalized);
+          const resolvedPath = path.resolve(localPath);
+          const allowedPublicRoot = path.resolve(path.join(process.cwd(), "public"));
+
+          // Strict containment check
+          if (!resolvedPath.startsWith(allowedPublicRoot + path.sep)) {
+            return res.status(403).json({ error: "Toegang geweigerd: Bestandspad valt buiten veilige public directory." });
+          }
+
+          // Prohibit sensitive system file patterns
+          if (/\.(sqlite|db|json|env|key|ts|js|sh|config)$/i.test(resolvedPath)) {
+            return res.status(403).json({ error: "Toegang geweigerd: Systeembestanden kunnen niet worden geopend via document-proxy." });
+          }
+
+          // Serve real non-fractiestukken local PDFs if present on disk
+          if (!normalized.startsWith("uploads/fractiestukken/") && fs.existsSync(resolvedPath) && fs.statSync(resolvedPath).isFile() && fs.statSync(resolvedPath).size > 0) {
+            const stats = fs.statSync(resolvedPath);
+            const safeFilename = (docFilename || "document.pdf").replace(/["\r\n]/g, "");
+            res.setHeader("Content-Type", "application/pdf");
+            res.setHeader("Content-Length", stats.size);
+            res.setHeader("Content-Disposition", `inline; filename="${safeFilename}"`);
+            res.setHeader("X-Content-Type-Options", "nosniff");
+            return fs.createReadStream(resolvedPath).pipe(res);
+          }
+
+          // If local file doesn't exist (or was a legacy fractiestukken link), resolve real remote council URL from metadata
+          const metaFallback = resolveCouncilDocumentUrlByName(path.basename(cleanPath) || queryTitle || "");
+          if (metaFallback?.url) {
+            targetUrl = metaFallback.url;
+          }
+        }
+
+        if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
+          return res.status(404).json({ error: "Origineel PDF-document niet gevonden op schijf of in het raadsarchief." });
+        }
+
+        const isAllowedOfficialUrl = (candidateUrl: string): boolean => {
+          try {
+            const parsedCheck = new URL(candidateUrl);
+            const host = parsedCheck.hostname.toLowerCase();
+            const isPrivate =
+              host === "localhost" ||
+              host === "127.0.0.1" ||
+              host === "0.0.0.0" ||
+              host === "::1" ||
+              host === "169.254.169.254" ||
+              host.startsWith("10.") ||
+              host.startsWith("192.168.") ||
+              /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host) ||
+              host.endsWith(".internal") ||
+              host.endsWith(".local");
+            if (isPrivate) return false;
+            const allowedDomains = [
+              "bestuurlijkeinformatie.nl",
+              "raadsinformatie.nl",
+              "notubiz.nl",
+              "overijssel.nl",
+              "overijsselsevechten.nl",
+              "drents-overijsselse-delta.nl",
+              "wdodelta.nl",
+              "steenwijkerland.nl",
+              "alphenaandenrijn.nl",
+              "w3.org",
+            ];
+            return allowedDomains.some((d) => host === d || host.endsWith(`.${d}`));
+          } catch {
+            return false;
+          }
+        };
+
+        if (!isAllowedOfficialUrl(targetUrl)) {
+          console.warn(`[SSRF BLOCK] Niet-geautoriseerd extern domein aangevraagd: ${targetUrl}`);
+          return res.status(403).json({
+            error: "Toegang geweigerd: Domein behoort niet tot de goedgekeurde raadsinformatie- en overheidsportalen.",
+          });
+        }
+
+        // Automatically transform iBabs Agenda/Document URLs with documentId & agendaItemId to direct LoadAgendaItemDocument PDF endpoint
+        try {
+          const parsed = new URL(targetUrl);
+          const docId = parsed.searchParams.get("documentId");
+          const agendaItemId = parsed.searchParams.get("agendaItemId");
+          if (docId && agendaItemId && (parsed.pathname.includes("/Agenda/Document") || parsed.pathname.includes("/Document"))) {
+            targetUrl = `${BASE_STEENWIJK}/Document/LoadAgendaItemDocument/${docId}?agendaItemId=${agendaItemId}`;
+          }
+        } catch (_e) {
+          // Fallback to targetUrl as-is
+        }
+
+        const response = await fetch(targetUrl, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OnafhankelijkSteenwijkerland/1.0",
+            "Accept": "application/pdf,text/html,application/xhtml+xml,*/*",
+          },
+        });
+
+        if (!response.ok) {
+          return res.status(response.status).send(`Fout bij ophalen document: ${response.statusText}`);
+        }
+
+        let contentType = response.headers.get("content-type") || "";
+        let bufferToSend: Buffer;
+
+        // If initial response returned HTML wrapper instead of direct PDF, extract the embedded document endpoint
+        if (contentType.includes("text/html")) {
+          const htmlText = await response.text();
+          const cheerio = await import("cheerio");
+          const $ = cheerio.load(htmlText);
+
+          const directDocUrl =
+            $("[data-document-url]").first().attr("data-document-url") ||
+            $("a[href*='/Document/LoadAgendaItemDocument/']").first().attr("href");
+
+          if (directDocUrl) {
+            const resolvedPdfUrl = directDocUrl.startsWith("http")
+              ? directDocUrl
+              : `${BASE_STEENWIJK}${directDocUrl.startsWith("/") ? "" : "/"}${directDocUrl}`;
+
+            if (!isAllowedOfficialUrl(resolvedPdfUrl)) {
+              return res.status(403).json({ error: "Toegang geweigerd: Afgeleide document-URL valt buiten de goedgekeurde domeinen." });
+            }
+
+            const pdfResponse = await fetch(resolvedPdfUrl, {
+              headers: {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OnafhankelijkSteenwijkerland/1.0",
+                "Accept": "application/pdf,*/*",
+              },
+            });
+            if (pdfResponse.ok) {
+              contentType = pdfResponse.headers.get("content-type") || "application/pdf";
+              const ab = await pdfResponse.arrayBuffer();
+              bufferToSend = Buffer.from(ab);
+            } else {
+              return res.status(pdfResponse.status).send(`Fout bij ophalen document: ${pdfResponse.statusText}`);
+            }
+          } else {
+            return res.status(404).send("Geen ingebed PDF-document gevonden op deze pagina");
+          }
+        } else {
+          const ab = await response.arrayBuffer();
+          bufferToSend = Buffer.from(ab);
+        }
+
+        const isPdfMagic = bufferToSend.length >= 5 && bufferToSend.subarray(0, 5).toString("ascii") === "%PDF-";
+        if (!isPdfMagic && contentType.includes("text/html")) {
+          return res.status(502).send("De bronserver retourneerde geen geldig PDF-bestand.");
+        }
+
+        const finalContentType = isPdfMagic || contentType.includes("pdf") ? "application/pdf" : (contentType || "application/pdf");
+        const safeFilename = (docFilename || "raadstuk.pdf").replace(/["\r\n]/g, "");
+        res.setHeader("Content-Type", finalContentType);
+        res.setHeader("Content-Disposition", `inline; filename="${safeFilename}"`);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+
+        return res.send(bufferToSend);
     } catch (err: any) {
       console.error("[DOCUMENT PROXY FOUT]:", err.message);
       return res.status(500).json({ error: "Kon document niet downloaden: " + err.message });
@@ -17406,6 +18328,9 @@ Sitemap: ${baseUrl}/sitemap.xml
   // 10b. Explicitly record council search query (audit log)
   app.post("/api/council/audit/search", optionalAuth, (req: any, res: any) => {
     try {
+      if (!getFeatureFlags().councilAuditLogs) {
+        return res.json({ success: true, skipped: true });
+      }
       const { query, resultsCount, totalHits, tookMs, filters } = req.body || {};
       const trimmedQ = String(query || "").trim();
       if (!trimmedQ) {
@@ -17437,6 +18362,9 @@ Sitemap: ${baseUrl}/sitemap.xml
   // 10c. Record global navbar search query (news, standpunten, agenda audit log)
   app.post("/api/navbar/audit/search", optionalAuth, (req: any, res: any) => {
     try {
+      if (!getFeatureFlags().councilAuditLogs) {
+        return res.json({ success: true, skipped: true });
+      }
       const { query, resultsCount, countsBreakdown, activeTab, source } = req.body || {};
       const trimmedQ = String(query || "").trim();
       if (!trimmedQ) {
@@ -17467,6 +18395,9 @@ Sitemap: ${baseUrl}/sitemap.xml
   // 11. Record council document view (audit log)
   app.post("/api/council/audit/document-view", optionalAuth, (req: any, res: any) => {
     try {
+      if (!getFeatureFlags().councilAuditLogs) {
+        return res.json({ success: true, skipped: true });
+      }
       const { filename, title, documentTitle, dossierName, documentId, source } = req.body || {};
       const finalFilename = String(filename || "").trim();
       if (!finalFilename) {
@@ -17748,8 +18679,8 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   };
 
-  app.get("/api/admin/council-audit/search-logs", requireAuth, requireCouncilOrAdmin, handleGetCouncilSearchLogs);
-  app.get("/api/admin/council-audit/searches", requireAuth, requireCouncilOrAdmin, handleGetCouncilSearchLogs);
+  app.get("/api/admin/council-audit/search-logs", requireCouncilAuditEnabled, requireAuth, requireCouncilOrAdmin, handleGetCouncilSearchLogs);
+  app.get("/api/admin/council-audit/searches", requireCouncilAuditEnabled, requireAuth, requireCouncilOrAdmin, handleGetCouncilSearchLogs);
 
   const handleDeleteCouncilSearchLogs = (req: any, res: any) => {
     try {
@@ -17760,10 +18691,10 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   };
 
-  app.delete("/api/admin/council-audit/search-logs", requireAuth, requireAdmin, handleDeleteCouncilSearchLogs);
-  app.delete("/api/admin/council-audit/search-logs/clear", requireAuth, requireAdmin, handleDeleteCouncilSearchLogs);
-  app.delete("/api/admin/council-audit/searches", requireAuth, requireAdmin, handleDeleteCouncilSearchLogs);
-  app.delete("/api/admin/council-audit/searches/clear", requireAuth, requireAdmin, handleDeleteCouncilSearchLogs);
+  app.delete("/api/admin/council-audit/search-logs", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteCouncilSearchLogs);
+  app.delete("/api/admin/council-audit/search-logs/clear", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteCouncilSearchLogs);
+  app.delete("/api/admin/council-audit/searches", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteCouncilSearchLogs);
+  app.delete("/api/admin/council-audit/searches/clear", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteCouncilSearchLogs);
 
   // 13b. Admin Audit: Navbar search logs (news, standpunten, agenda)
   const handleGetNavbarSearchLogs = (req: any, res: any) => {
@@ -17786,8 +18717,8 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   };
 
-  app.get("/api/admin/council-audit/navbar-search-logs", requireAuth, requireCouncilOrAdmin, handleGetNavbarSearchLogs);
-  app.get("/api/admin/council-audit/navbar-searches", requireAuth, requireCouncilOrAdmin, handleGetNavbarSearchLogs);
+  app.get("/api/admin/council-audit/navbar-search-logs", requireCouncilAuditEnabled, requireAuth, requireCouncilOrAdmin, handleGetNavbarSearchLogs);
+  app.get("/api/admin/council-audit/navbar-searches", requireCouncilAuditEnabled, requireAuth, requireCouncilOrAdmin, handleGetNavbarSearchLogs);
 
   const handleDeleteNavbarSearchLogs = (req: any, res: any) => {
     try {
@@ -17798,10 +18729,10 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   };
 
-  app.delete("/api/admin/council-audit/navbar-search-logs", requireAuth, requireAdmin, handleDeleteNavbarSearchLogs);
-  app.delete("/api/admin/council-audit/navbar-search-logs/clear", requireAuth, requireAdmin, handleDeleteNavbarSearchLogs);
-  app.delete("/api/admin/council-audit/navbar-searches", requireAuth, requireAdmin, handleDeleteNavbarSearchLogs);
-  app.delete("/api/admin/council-audit/navbar-searches/clear", requireAuth, requireAdmin, handleDeleteNavbarSearchLogs);
+  app.delete("/api/admin/council-audit/navbar-search-logs", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteNavbarSearchLogs);
+  app.delete("/api/admin/council-audit/navbar-search-logs/clear", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteNavbarSearchLogs);
+  app.delete("/api/admin/council-audit/navbar-searches", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteNavbarSearchLogs);
+  app.delete("/api/admin/council-audit/navbar-searches/clear", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteNavbarSearchLogs);
 
   // 14. Admin Audit: Document view logs (supports /document-views and /views)
   const handleGetCouncilDocumentViews = (req: any, res: any) => {
@@ -17825,8 +18756,8 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   };
 
-  app.get("/api/admin/council-audit/document-views", requireAuth, requireCouncilOrAdmin, handleGetCouncilDocumentViews);
-  app.get("/api/admin/council-audit/views", requireAuth, requireCouncilOrAdmin, handleGetCouncilDocumentViews);
+  app.get("/api/admin/council-audit/document-views", requireCouncilAuditEnabled, requireAuth, requireCouncilOrAdmin, handleGetCouncilDocumentViews);
+  app.get("/api/admin/council-audit/views", requireCouncilAuditEnabled, requireAuth, requireCouncilOrAdmin, handleGetCouncilDocumentViews);
 
   const handleDeleteCouncilDocumentViews = (req: any, res: any) => {
     try {
@@ -17837,13 +18768,13 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   };
 
-  app.delete("/api/admin/council-audit/document-views", requireAuth, requireAdmin, handleDeleteCouncilDocumentViews);
-  app.delete("/api/admin/council-audit/document-views/clear", requireAuth, requireAdmin, handleDeleteCouncilDocumentViews);
-  app.delete("/api/admin/council-audit/views", requireAuth, requireAdmin, handleDeleteCouncilDocumentViews);
-  app.delete("/api/admin/council-audit/views/clear", requireAuth, requireAdmin, handleDeleteCouncilDocumentViews);
+  app.delete("/api/admin/council-audit/document-views", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteCouncilDocumentViews);
+  app.delete("/api/admin/council-audit/document-views/clear", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteCouncilDocumentViews);
+  app.delete("/api/admin/council-audit/views", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteCouncilDocumentViews);
+  app.delete("/api/admin/council-audit/views/clear", requireCouncilAuditEnabled, requireAuth, requireAdmin, handleDeleteCouncilDocumentViews);
 
   // 15. Admin Audit: Aggregated statistics
-  app.get("/api/admin/council-audit/stats", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
+  app.get("/api/admin/council-audit/stats", requireCouncilAuditEnabled, requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
     try {
       const searchLogs = getCouncilSearchLogs(1000);
       const docViews = getCouncilDocumentViews(1000);
@@ -18472,6 +19403,26 @@ Sitemap: ${baseUrl}/sitemap.xml
 
     // Start automated 24-hour council agenda scraper for Steenwijkerland
     startDailyCouncilScraper();
+
+    // Partner Federation initial sync + periodic 5-minute background sync
+    if (getConfiguredPartners().length > 0) {
+      setTimeout(() => {
+        pullAllPartnerEvents()
+          .then((resSync) => {
+            if (resSync.totalSynced > 0) invalidatePublicSiteSnapshot();
+            console.log(`[FEDERATION] Initiële sync voltooid: ${resSync.totalSynced} partner-evenementen gesynchroniseerd.`);
+          })
+          .catch((err) => console.warn("[FEDERATION] Initiële sync waarschuwing:", err));
+      }, 4000);
+
+      setInterval(() => {
+        pullAllPartnerEvents()
+          .then((resSync) => {
+            if (resSync.totalSynced > 0) invalidatePublicSiteSnapshot();
+          })
+          .catch(() => {});
+      }, 5 * 60 * 1000);
+    }
 
     // Auto-verify and sync server documents if disk contains unindexed files asynchronously
     (async () => {

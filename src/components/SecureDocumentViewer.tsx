@@ -15,6 +15,7 @@ import {
   FileText,
   AlertTriangle,
   RotateCcw,
+  ExternalLink,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
@@ -186,34 +187,84 @@ export const SecureDocumentViewer: React.FC<SecureDocumentViewerProps> = ({
     };
   }, [isOpen, isFullscreen, onClose, triggerMask]);
 
+  // Resolve external/proxy PDF URL cleanly
+  const resolveViewerPdfUrl = useCallback((targetDoc: MemberDocument | null): string => {
+    if (!targetDoc?.fileUrl) return "";
+    const raw = targetDoc.fileUrl.trim();
+    if (!raw) return "";
+    if (raw.startsWith("/uploads/fractiestukken/")) {
+      const fn = raw.split("/").pop() || targetDoc.title || "";
+      return `/api/council/document-proxy?filename=${encodeURIComponent(fn)}&title=${encodeURIComponent(targetDoc.title || "")}`;
+    }
+    if (raw.startsWith("http://") || raw.startsWith("https://")) {
+      return `/api/council/document-proxy?url=${encodeURIComponent(raw)}&title=${encodeURIComponent(targetDoc.title || "")}`;
+    }
+    if (raw.startsWith("/Agenda/") || raw.startsWith("/Document/")) {
+      return `/api/council/document-proxy?url=${encodeURIComponent(`https://steenwijkerland.bestuurlijkeinformatie.nl${raw}`)}&title=${encodeURIComponent(targetDoc.title || "")}`;
+    }
+    return raw;
+  }, []);
+
+  const resolvedPdfUrl = resolveViewerPdfUrl(doc);
+
   // Load PDF when doc changes
   useEffect(() => {
     if (!isOpen || !doc) return;
 
+    pdfDocRef.current = null;
     setCurrentPage(initialPage && initialPage >= 1 ? initialPage : 1);
     setIsMasked(false);
     setPdfError(null);
 
-
     let isMounted = true;
 
     async function loadPdf() {
-      if (!doc?.fileUrl || !doc.fileUrl.toLowerCase().endsWith(".pdf")) {
-        // Not a direct PDF file or text-only document
+      const targetUrl = resolveViewerPdfUrl(doc);
+      const lowerUrl = targetUrl.toLowerCase();
+      const shouldLoadBinaryPdf =
+        Boolean(targetUrl) &&
+        (doc?.fileType === "pdf" ||
+          lowerUrl.includes(".pdf") ||
+          lowerUrl.includes("/api/council/document-proxy") ||
+          lowerUrl.includes("/uploads/"));
+
+      if (!shouldLoadBinaryPdf) {
         setTotalPages(doc?.pageCount || 1);
+        setPdfLoading(false);
         return;
       }
 
       setPdfLoading(true);
       try {
+        const response = await fetch(targetUrl);
+        if (!response.ok) {
+          let errMsg = `Document kon niet worden opgehaald (HTTP ${response.status})`;
+          try {
+            const errBody = await response.text();
+            const parsed = JSON.parse(errBody);
+            if (parsed?.error) errMsg = parsed.error;
+          } catch {
+            // keep HTTP status message
+          }
+          throw new Error(errMsg);
+        }
+
+        const buf = await response.arrayBuffer();
+        if (!buf || buf.byteLength === 0) {
+          throw new Error("Het opgehaalde PDF-bestand is leeg.");
+        }
+
         const pdfjsLib = await loadPdfJsFromCdn();
+        if (pdfjsLib?.GlobalWorkerOptions) {
+          pdfjsLib.GlobalWorkerOptions.workerSrc =
+            "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+        }
         const getDocFn = pdfjsLib?.getDocument;
         if (!getDocFn) {
           throw new Error("PDF.js getDocument functie niet beschikbaar");
         }
         const loadingTask = getDocFn({
-          url: doc.fileUrl,
-          withCredentials: false,
+          data: new Uint8Array(buf),
           standardFontDataUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/standard_fonts/",
           cMapUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/",
           cMapPacked: true,
@@ -224,13 +275,15 @@ export const SecureDocumentViewer: React.FC<SecureDocumentViewerProps> = ({
 
         pdfDocRef.current = pdf;
         setTotalPages(pdf.numPages);
+        setCurrentPage((prev) => Math.min(Math.max(1, prev), pdf.numPages));
         setPdfLoading(false);
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : "Fout bij inladen";
-        console.warn("Could not load binary PDF directly with PDF.js:", message);
+        console.warn("Could not load binary PDF with PDF.js:", message);
         if (!isMounted) return;
-        setPdfError(message || "PDF kon niet rechtstreeks via canvas worden ingeladen");
-        setTotalPages(doc.pageCount || 1);
+        setPdfError(message || "Het originele PDF-bestand kon niet in de viewer worden geladen.");
+        setTotalPages(1);
+        setCurrentPage(1);
         setPdfLoading(false);
       }
     }
@@ -243,7 +296,7 @@ export const SecureDocumentViewer: React.FC<SecureDocumentViewerProps> = ({
         renderTaskRef.current.cancel();
       }
     };
-  }, [isOpen, doc]);
+  }, [isOpen, doc, initialPage, resolveViewerPdfUrl]);
 
   // Render current PDF page on canvas
   const renderPdfPage = useCallback(
@@ -624,11 +677,31 @@ export const SecureDocumentViewer: React.FC<SecureDocumentViewerProps> = ({
                           </p>
                         );
                       })
+                    ) : pdfError ? (
+                      <div className="py-12 px-6 text-center space-y-4">
+                        <AlertTriangle className="w-12 h-12 text-amber-500 mx-auto" />
+                        <div className="space-y-1.5">
+                          <p className="text-sm font-semibold text-foreground">
+                            Origineel PDF-bestand kon niet direct op canvas worden weergegeven
+                          </p>
+                          <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                            {pdfError}
+                          </p>
+                        </div>
+                        {resolvedPdfUrl && (
+                          <Button asChild size="sm" variant="outline" className="text-xs gap-1.5">
+                            <a href={resolvedPdfUrl} target="_blank" rel="noreferrer">
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Open origineel PDF-bestand in nieuw tabblad</span>
+                            </a>
+                          </Button>
+                        )}
+                      </div>
                     ) : (
                       <div className="py-12 text-center text-muted-foreground">
                         <FileText className="w-12 h-12 text-accent/40 mx-auto mb-3" />
-                        <p className="text-sm font-semibold">Inhoud ter inzage voor de fractie en leden van Onafhankelijk Steenwijkerland.</p>
-                        <p className="text-xs mt-1">Dit document is officieel geregistreerd in het beveiligde ledendossier.</p>
+                        <p className="text-sm font-semibold">Geen directe PDF-inhoud of tekstbijlage beschikbaar.</p>
+                        <p className="text-xs mt-1">Controleer de oorspronkelijke bijlage in het vergaderoverzicht.</p>
                       </div>
                     )}
                   </div>
