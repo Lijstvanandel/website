@@ -20,6 +20,8 @@ export interface NewsItem {
   excerpt?: string;
   description?: string;
   content: string;
+  readingTimeMinutes?: number;
+  wordCount?: number;
   date?: string;
   createdAt?: string;
   author?: string;

@@ -39,7 +39,14 @@ export interface ExternalNewsItem {
 }
 
 function getReadingTime(item: NewsItem): number {
-  const text = `${item.title || ""} ${item.description || item.excerpt || ""} ${item.content || ""}`;
+  if (typeof item.readingTimeMinutes === "number" && item.readingTimeMinutes >= 1) {
+    return item.readingTimeMinutes;
+  }
+  const rawContentWithoutPlaceholder = (item.content || "").replace(
+    /<div[^>]*data-dataproduct=["']true["'][^>]*>[\s\S]*?<\/div>/gi,
+    " "
+  );
+  const text = `${item.title || ""} ${item.description || item.excerpt || ""} ${rawContentWithoutPlaceholder}`;
   const clean = text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
   const words = clean ? clean.split(/\s+/).length : 0;
   return Math.max(1, Math.ceil(words / 200));

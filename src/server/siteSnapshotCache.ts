@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import fs from "fs";
 import path from "path";
 import { DEFAULT_FRACTIELEDEN } from "../data/fractieleden.js";
 import { BUURTKAART_43_WIJKEN } from "../data/defaultWijken.js";
@@ -59,6 +60,108 @@ function stripHtmlTags(raw?: string): string {
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function extractDossierTextFromHtml(html: string): string {
+  if (!html || typeof html !== "string") return "";
+  const scriptDataMatches: string[] = [];
+  const fieldRegex = /(?:title|subtitle|desc|body|steelman|evidence):\s*"([^"]+)"/g;
+  let fm: RegExpExecArray | null;
+  while ((fm = fieldRegex.exec(html)) !== null) {
+    scriptDataMatches.push(fm[1].replace(/<[^>]*>/g, " "));
+  }
+
+  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  const bodyRaw = bodyMatch ? bodyMatch[1] : html;
+  const withoutNonProse = bodyRaw
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<nav[\s\S]*?<\/nav>/gi, " ")
+    .replace(/<h1[^>]*>[\s\S]*?<\/h1>/gi, " ")
+    .replace(/<[h2-6][^>]*>(.*?)<\/[h2-6]>/gi, "$1. ")
+    .replace(/<p[^>]*>(.*?)<\/p>/gi, "$1. ")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&bull;/gi, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "en")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return `${withoutNonProse} ${scriptDataMatches.join(". ")}`.replace(/\s+/g, " ").trim();
+}
+
+function readLocalDataproductText(rawSrc: string, cache: Map<string, string>): string {
+  const cleanSrc = rawSrc.trim();
+  if (cache.has(cleanSrc)) {
+    return cache.get(cleanSrc) || "";
+  }
+  const cleanPath = cleanSrc.replace(/^\/+/, "").replace(/\.\./g, "");
+  const baseName = path.basename(cleanPath);
+  if (!baseName.toLowerCase().endsWith(".html")) {
+    cache.set(cleanSrc, "");
+    return "";
+  }
+
+  const allowedPublicRoot = path.resolve(path.join(process.cwd(), "public"));
+  const allowedDistRoot = path.resolve(path.join(process.cwd(), "dist"));
+  const candidatePaths = [
+    path.join(process.cwd(), "public", "uploads", "dataproducts", baseName),
+    path.join(process.cwd(), "dist", "uploads", "dataproducts", baseName),
+    path.join(process.cwd(), "public", "uploads", baseName),
+    path.join(process.cwd(), "dist", "uploads", baseName),
+  ];
+
+  let extracted = "";
+  for (const p of candidatePaths) {
+    const resolved = path.resolve(p);
+    if (!resolved.startsWith(allowedPublicRoot) && !resolved.startsWith(allowedDistRoot)) {
+      continue;
+    }
+    try {
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        const html = fs.readFileSync(resolved, "utf-8");
+        extracted = extractDossierTextFromHtml(html);
+        break;
+      }
+    } catch {
+      // Ignore unreadable dataproduct file
+    }
+  }
+  cache.set(cleanSrc, extracted);
+  return extracted;
+}
+
+function computeArticleReadingTimeStats(
+  article: any,
+  dossierTextCache: Map<string, string>
+): { readingTimeMinutes: number; wordCount: number } {
+  const contentStr = typeof article?.content === "string" ? article.content : "";
+  let embeddedDossierText = "";
+
+  if (contentStr) {
+    if (/<!doctype/i.test(contentStr) || /<html/i.test(contentStr)) {
+      embeddedDossierText = extractDossierTextFromHtml(contentStr);
+    } else {
+      const srcMatch = contentStr.match(/data-src=["']([^"']+\.html?)["']/i);
+      if (srcMatch && srcMatch[1]) {
+        const cleanSrc = srcMatch[1].trim();
+        if (cleanSrc.startsWith("/uploads/") || cleanSrc.startsWith("uploads/")) {
+          embeddedDossierText = readLocalDataproductText(cleanSrc, dossierTextCache);
+        }
+      }
+    }
+  }
+
+  const rawContentWithoutPlaceholder = contentStr.replace(
+    /<div[^>]*data-dataproduct=["']true["'][^>]*>[\s\S]*?<\/div>/gi,
+    " "
+  );
+  const cleanText = `${article?.title || ""} ${article?.description || article?.excerpt || ""} ${rawContentWithoutPlaceholder} ${embeddedDossierText}`;
+  const plainText = cleanText.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  const wordCount = plainText ? plainText.split(/\s+/).length : 0;
+  const readingTimeMinutes = Math.max(1, Math.ceil(wordCount / 200));
+  return { readingTimeMinutes, wordCount };
 }
 
 const INTERNAL_ADMIN_USERNAMES = new Set([
@@ -309,13 +412,17 @@ export function buildPublicSiteSnapshot(db: any, forceNewVersion = false): Publi
   });
 
   const newsSummaries: any[] = [];
+  const dossierTextCache = new Map<string, string>();
   for (const rawItem of sortedNews) {
     if (!rawItem || !rawItem.id) continue;
     const n = stripInternalAuditFields(rawItem);
     const safeAuthor = cleanPublicAuthor(n.author);
     const safeAuthorName = cleanPublicAuthor(n.authorName);
+    const { readingTimeMinutes, wordCount } = computeArticleReadingTimeStats(n, dossierTextCache);
     const sanitizedArticle = {
       ...n,
+      readingTimeMinutes,
+      wordCount,
       ...(n.author !== undefined ? { author: safeAuthor } : {}),
       ...(n.authorName !== undefined ? { authorName: safeAuthorName } : {}),
     };
@@ -333,6 +440,8 @@ export function buildPublicSiteSnapshot(db: any, forceNewVersion = false): Publi
     const { content: _fullContent, ...restWithoutContent } = sanitizedArticle;
     newsSummaries.push({
       ...restWithoutContent,
+      readingTimeMinutes,
+      wordCount,
       excerpt: plainExcerpt,
       description: n.description || plainExcerpt,
       hasInteractiveDossier: Boolean(
