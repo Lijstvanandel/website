@@ -51,7 +51,8 @@ export interface NewsItem {
   podcastAppleUrl?: string;
   // Media retention & ThruPlay stats (25%, 50%, 75%, 100%)
   mediaStats?: NewsMediaStats;
-  // Verdiepend onderliggend brondocument (.PDF)
+  // Verdiepende onderliggende brondocumenten (.PDF)
+  sourceDocuments?: NewsSourceDocument[];
   sourceDocumentUrl?: string;
   sourceDocumentName?: string;
   sourceDocumentTitle?: string;
@@ -60,11 +61,43 @@ export interface NewsItem {
   linkedStandpunten?: LinkedStandpuntItem[];
 }
 
+export interface NewsSourceDocument {
+  id: string;
+  url: string;
+  name: string;
+  title?: string;
+  size?: string;
+  uploadedAt?: string;
+}
+
 export interface LinkedStandpuntItem {
   hoofdstukNr: number;
   standpuntNr: number;
   standpuntTitel?: string;
   type?: "verdieping" | "bron";
+}
+
+export function getArticleSourceDocuments(
+  item?: Partial<NewsItem> | null
+): NewsSourceDocument[] {
+  if (!item) return [];
+  if (Array.isArray(item.sourceDocuments) && item.sourceDocuments.length > 0) {
+    return item.sourceDocuments.filter((d) => Boolean(d && d.url));
+  }
+  if (item.sourceDocumentUrl && typeof item.sourceDocumentUrl === "string" && item.sourceDocumentUrl.trim()) {
+    const cleanUrl = item.sourceDocumentUrl.trim();
+    const fallbackName = item.sourceDocumentName || cleanUrl.split("/").pop() || "Brondocument.pdf";
+    return [
+      {
+        id: "primary-source-doc",
+        url: cleanUrl,
+        name: fallbackName,
+        title: item.sourceDocumentTitle || fallbackName.replace(/\.pdf$/i, ""),
+        size: item.sourceDocumentSize || "",
+      },
+    ];
+  }
+  return [];
 }
 
 export const news: NewsItem[] = [

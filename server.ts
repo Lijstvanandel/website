@@ -2221,7 +2221,7 @@ const storage = multer.diskStorage({
       subfolder = url.includes('/podcasts') ? 'public/uploads/podcasts' : 'public/uploads/videos';
     } else if (url.includes('/dataproduct') || file.fieldname === 'dataproduct' || file.originalname.toLowerCase().endsWith('.html') || file.originalname.toLowerCase().endsWith('.htm')) {
       subfolder = 'public/uploads/dataproducts';
-    } else if (file.fieldname === 'sourceDocument') {
+    } else if (file.fieldname === 'sourceDocument' || file.fieldname === 'sourceDocuments') {
       subfolder = 'public/uploads/documents';
     } else if (url.includes('/news') || url.includes('/upload-image') || file.fieldname === 'image') {
       subfolder = 'public/uploads/news';
@@ -9472,13 +9472,157 @@ async function startServer() {
     return { valid: true, sizeLabel, safeOriginalName };
   }
 
-  app.post("/api/admin/news", requireAuth, requireAdmin, upload.fields([
+  const newsUploadMiddleware = upload.fields([
     { name: 'thumbnail', maxCount: 1 },
     { name: 'header', maxCount: 1 },
     { name: 'video', maxCount: 1 },
     { name: 'podcastAudio', maxCount: 1 },
-    { name: 'sourceDocument', maxCount: 1 },
-  ]), (req: any, res: any) => {
+    { name: 'sourceDocuments', maxCount: 25 },
+    { name: 'sourceDocument', maxCount: 25 },
+  ]);
+
+  const handleNewsUpload = (req: any, res: any, next: any) => {
+    newsUploadMiddleware(req, res, (err: any) => {
+      if (!err) return next();
+      console.error("[NEWS UPLOAD ERROR]", err?.code || err?.name, err?.field || "", err?.message);
+      if (err.code === "LIMIT_UNEXPECTED_FILE") {
+        return res.status(400).json({
+          error: `Onverwacht bestandsveld bij uploaden (${err.field || "onbekend"}). Maximaal 25 PDF-brondocumenten toegestaan.`,
+        });
+      }
+      if (err.code === "LIMIT_FILE_SIZE") {
+        return res.status(400).json({
+          error: "Een van de geüploade bestanden overschrijdt de maximale bestandsgrootte.",
+        });
+      }
+      return res.status(400).json({
+        error: err?.message || "Fout bij verwerken van geüploade bestanden.",
+      });
+    });
+  };
+
+  function normalizeExistingArticleDocs(article: any): Array<{
+    id: string;
+    url: string;
+    name: string;
+    title: string;
+    size: string;
+    uploadedAt?: string;
+  }> {
+    if (!article) return [];
+    if (Array.isArray(article.sourceDocuments) && article.sourceDocuments.length > 0) {
+      return article.sourceDocuments
+        .filter((d: any) => d && typeof d.url === "string" && d.url.trim())
+        .map((d: any, idx: number) => ({
+          id: String(d.id || `doc-${idx}-${Date.now()}`),
+          url: String(d.url).trim(),
+          name: String(d.name || path.basename(String(d.url)) || "Brondocument.pdf"),
+          title: String(d.title || d.name || "Verdiepend brondocument"),
+          size: String(d.size || ""),
+          ...(d.uploadedAt ? { uploadedAt: String(d.uploadedAt) } : {}),
+        }));
+    }
+    if (typeof article.sourceDocumentUrl === "string" && article.sourceDocumentUrl.trim()) {
+      const url = article.sourceDocumentUrl.trim();
+      const name = String(article.sourceDocumentName || path.basename(url) || "Brondocument.pdf");
+      return [
+        {
+          id: "primary-source-doc",
+          url,
+          name,
+          title: String(article.sourceDocumentTitle || name.replace(/\.pdf$/i, "")),
+          size: String(article.sourceDocumentSize || ""),
+        },
+      ];
+    }
+    return [];
+  }
+
+  function processUploadedSourceDocuments(
+    files: { [fieldname: string]: Express.Multer.File[] } | undefined,
+    body: any
+  ): {
+    error?: string;
+    docs: Array<{
+      id: string;
+      url: string;
+      name: string;
+      title: string;
+      size: string;
+      uploadedAt: string;
+    }>;
+  } {
+    const uploadedFiles: Express.Multer.File[] = [
+      ...(files?.['sourceDocuments'] || []),
+      ...(files?.['sourceDocument'] || []),
+    ];
+    if (uploadedFiles.length === 0) {
+      return { docs: [] };
+    }
+
+    let parsedTitles: string[] = [];
+    if (body?.newSourceDocumentTitles) {
+      if (typeof body.newSourceDocumentTitles === "string") {
+        try {
+          const parsed = JSON.parse(body.newSourceDocumentTitles);
+          if (Array.isArray(parsed)) parsedTitles = parsed.map((t) => String(t || ""));
+        } catch {
+          parsedTitles = [];
+        }
+      } else if (Array.isArray(body.newSourceDocumentTitles)) {
+        parsedTitles = body.newSourceDocumentTitles.map((t: any) => String(t || ""));
+      }
+    }
+
+    const docs: Array<{
+      id: string;
+      url: string;
+      name: string;
+      title: string;
+      size: string;
+      uploadedAt: string;
+    }> = [];
+    const allowedDocsRoot = path.resolve(path.join(process.cwd(), "public", "uploads", "documents"));
+
+    for (let i = 0; i < uploadedFiles.length; i++) {
+      const f = uploadedFiles[i];
+      const check = validateAndFormatUploadedSourcePdf(f);
+      if (!check.valid) {
+        // Clean up any other files uploaded in this failed batch
+        for (let j = i + 1; j < uploadedFiles.length; j++) {
+          try {
+            const p = path.resolve(uploadedFiles[j].path || "");
+            if (p.startsWith(allowedDocsRoot + path.sep) && fs.existsSync(p)) {
+              fs.unlinkSync(p);
+            }
+          } catch {
+            // ignore
+          }
+        }
+        return { error: check.error, docs: [] };
+      }
+      mirrorUploadToDist(path.join("uploads", "documents", f.filename));
+      const customTitle =
+        (parsedTitles[i] && parsedTitles[i].trim()) ||
+        (uploadedFiles.length === 1 && typeof body?.sourceDocumentTitle === "string"
+          ? body.sourceDocumentTitle.trim()
+          : "");
+      docs.push({
+        id: `doc_${Date.now()}_${i}_${Math.round(Math.random() * 1e6)}`,
+        url: `/uploads/documents/${f.filename}`,
+        name: check.safeOriginalName,
+        title: customTitle
+          ? customTitle.slice(0, 180)
+          : check.safeOriginalName.replace(/\.pdf$/i, ""),
+        size: check.sizeLabel,
+        uploadedAt: new Date().toISOString(),
+      });
+    }
+
+    return { docs };
+  }
+
+  app.post("/api/admin/news", requireAuth, requireAdmin, handleNewsUpload, (req: any, res: any) => {
     const db = getDb();
     const {
       title,
@@ -9503,7 +9647,6 @@ async function startServer() {
       podcastViews,
       membersOnly,
       isMembersOnly,
-      sourceDocumentTitle,
     } = req.body;
     const files = req.files as { [fieldname: string]: Express.Multer.File[] };
     const thumbnailUrl = files?.['thumbnail']?.[0] ? `/uploads/news/${files['thumbnail'][0].filename}` : '';
@@ -9511,28 +9654,15 @@ async function startServer() {
 
     const videoFile = files?.['video']?.[0];
     const podcastAudioFile = files?.['podcastAudio']?.[0];
-    const sourceDocumentFile = files?.['sourceDocument']?.[0];
     if (videoFile) mirrorUploadToDist(path.join("uploads", "videos", videoFile.filename));
     if (podcastAudioFile) mirrorUploadToDist(path.join("uploads", "podcasts", podcastAudioFile.filename));
 
-    let sourceDocumentUrl = "";
-    let sourceDocumentName = "";
-    let resolvedSourceDocTitle = "";
-    let sourceDocumentSize = "";
-    if (sourceDocumentFile) {
-      const check = validateAndFormatUploadedSourcePdf(sourceDocumentFile);
-      if (!check.valid) {
-        return res.status(400).json({ error: check.error });
-      }
-      mirrorUploadToDist(path.join("uploads", "documents", sourceDocumentFile.filename));
-      sourceDocumentUrl = `/uploads/documents/${sourceDocumentFile.filename}`;
-      sourceDocumentName = check.safeOriginalName;
-      sourceDocumentSize = check.sizeLabel;
-      resolvedSourceDocTitle =
-        typeof sourceDocumentTitle === "string" && sourceDocumentTitle.trim()
-          ? sourceDocumentTitle.trim().slice(0, 180)
-          : check.safeOriginalName.replace(/\.pdf$/i, "");
+    const uploadedDocsResult = processUploadedSourceDocuments(files, req.body);
+    if (uploadedDocsResult.error) {
+      return res.status(400).json({ error: uploadedDocsResult.error });
     }
+    const sourceDocuments = uploadedDocsResult.docs;
+    const primaryDoc = sourceDocuments[0];
 
     const finalVideoUrl = videoFile ? `/uploads/videos/${videoFile.filename}` : (bodyVideoUrl || '');
     const finalPodcastAudioUrl = podcastAudioFile ? `/uploads/podcasts/${podcastAudioFile.filename}` : (bodyPodcastAudioUrl || '');
@@ -9596,11 +9726,12 @@ async function startServer() {
       podcastSpotifyUrl: podcastSpotifyUrl || "",
       podcastAppleUrl: podcastAppleUrl || "",
       podcastViews: Number(podcastViews) || 0,
-      // Verdiepend brondocument (.PDF)
-      sourceDocumentUrl,
-      sourceDocumentName,
-      sourceDocumentTitle: resolvedSourceDocTitle,
-      sourceDocumentSize,
+      // Verdiepende brondocumenten (.PDF)
+      sourceDocuments,
+      sourceDocumentUrl: primaryDoc?.url || "",
+      sourceDocumentName: primaryDoc?.name || "",
+      sourceDocumentTitle: primaryDoc?.title || "",
+      sourceDocumentSize: primaryDoc?.size || "",
       isHidden: isHidden === "true" || isHidden === true,
       membersOnly: finalMembersOnly,
       isMembersOnly: finalMembersOnly,
@@ -9613,13 +9744,7 @@ async function startServer() {
     res.status(201).json(newArticle);
   });
 
-  app.put("/api/admin/news/:id", requireAuth, requireAdmin, upload.fields([
-    { name: 'thumbnail', maxCount: 1 },
-    { name: 'header', maxCount: 1 },
-    { name: 'video', maxCount: 1 },
-    { name: 'podcastAudio', maxCount: 1 },
-    { name: 'sourceDocument', maxCount: 1 },
-  ]), (req: any, res: any) => {
+  app.put("/api/admin/news/:id", requireAuth, requireAdmin, handleNewsUpload, (req: any, res: any) => {
     const db = getDb();
     const index = db.news.findIndex((n: any) => String(n.id) === String(req.params.id));
     if (index === -1) return res.status(404).json({ error: "Nieuwsbericht niet gevonden" });
@@ -9649,6 +9774,7 @@ async function startServer() {
       isMembersOnly,
       sourceDocumentTitle,
       removeSourceDocument,
+      existingSourceDocuments,
     } = req.body;
     const files = req.files as { [fieldname: string]: Express.Multer.File[] };
     const current = db.news[index];
@@ -9658,39 +9784,65 @@ async function startServer() {
 
     const videoFile = files?.['video']?.[0];
     const podcastAudioFile = files?.['podcastAudio']?.[0];
-    const sourceDocumentFile = files?.['sourceDocument']?.[0];
     if (videoFile) mirrorUploadToDist(path.join("uploads", "videos", videoFile.filename));
     if (podcastAudioFile) mirrorUploadToDist(path.join("uploads", "podcasts", podcastAudioFile.filename));
 
-    let sourceDocumentUrl = current.sourceDocumentUrl || "";
-    let sourceDocumentName = current.sourceDocumentName || "";
-    let resolvedSourceDocTitle = current.sourceDocumentTitle || "";
-    let sourceDocumentSize = current.sourceDocumentSize || "";
-
-    if (sourceDocumentFile) {
-      const check = validateAndFormatUploadedSourcePdf(sourceDocumentFile);
-      if (!check.valid) {
-        return res.status(400).json({ error: check.error });
-      }
-      mirrorUploadToDist(path.join("uploads", "documents", sourceDocumentFile.filename));
-      sourceDocumentUrl = `/uploads/documents/${sourceDocumentFile.filename}`;
-      sourceDocumentName = check.safeOriginalName;
-      sourceDocumentSize = check.sizeLabel;
-      resolvedSourceDocTitle =
-        typeof sourceDocumentTitle === "string" && sourceDocumentTitle.trim()
-          ? sourceDocumentTitle.trim().slice(0, 180)
-          : check.safeOriginalName.replace(/\.pdf$/i, "");
-    } else if (removeSourceDocument === "true" || removeSourceDocument === true) {
-      sourceDocumentUrl = "";
-      sourceDocumentName = "";
-      resolvedSourceDocTitle = "";
-      sourceDocumentSize = "";
-    } else if (sourceDocumentTitle !== undefined && sourceDocumentUrl) {
-      resolvedSourceDocTitle =
-        typeof sourceDocumentTitle === "string" && sourceDocumentTitle.trim()
-          ? sourceDocumentTitle.trim().slice(0, 180)
-          : (sourceDocumentName || "").replace(/\.pdf$/i, "");
+    const uploadedDocsResult = processUploadedSourceDocuments(files, req.body);
+    if (uploadedDocsResult.error) {
+      return res.status(400).json({ error: uploadedDocsResult.error });
     }
+
+    const currentExistingDocs = normalizeExistingArticleDocs(current);
+    let keptExistingDocs = currentExistingDocs;
+
+    if (existingSourceDocuments !== undefined) {
+      let requestedKept: any[] = [];
+      if (typeof existingSourceDocuments === "string") {
+        try {
+          const parsed = JSON.parse(existingSourceDocuments);
+          if (Array.isArray(parsed)) requestedKept = parsed;
+        } catch {
+          requestedKept = [];
+        }
+      } else if (Array.isArray(existingSourceDocuments)) {
+        requestedKept = existingSourceDocuments;
+      }
+      // Allowlist: only retain documents that actually belong to the existing article
+      const currentByUrl = new Map(currentExistingDocs.map((d) => [d.url, d]));
+      const currentById = new Map(currentExistingDocs.map((d) => [d.id, d]));
+      keptExistingDocs = [];
+      const seenUrls = new Set<string>();
+      for (const reqDoc of requestedKept) {
+        if (!reqDoc || typeof reqDoc !== "object") continue;
+        const matched =
+          (typeof reqDoc.url === "string" && currentByUrl.get(reqDoc.url.trim())) ||
+          (typeof reqDoc.id === "string" && currentById.get(reqDoc.id.trim()));
+        if (!matched || seenUrls.has(matched.url)) continue;
+        seenUrls.add(matched.url);
+        keptExistingDocs.push({
+          ...matched,
+          title:
+            typeof reqDoc.title === "string" && reqDoc.title.trim()
+              ? reqDoc.title.trim().slice(0, 180)
+              : matched.title,
+        });
+      }
+    } else if (removeSourceDocument === "true" || removeSourceDocument === true) {
+      keptExistingDocs = [];
+    } else if (sourceDocumentTitle !== undefined && keptExistingDocs.length === 1) {
+      keptExistingDocs = [
+        {
+          ...keptExistingDocs[0],
+          title:
+            typeof sourceDocumentTitle === "string" && sourceDocumentTitle.trim()
+              ? sourceDocumentTitle.trim().slice(0, 180)
+              : keptExistingDocs[0].name.replace(/\.pdf$/i, ""),
+        },
+      ];
+    }
+
+    const sourceDocuments = [...keptExistingDocs, ...uploadedDocsResult.docs];
+    const primaryDoc = sourceDocuments[0];
 
     const finalVideoUrl = videoFile
       ? `/uploads/videos/${videoFile.filename}`
@@ -9776,11 +9928,12 @@ async function startServer() {
       podcastSpotifyUrl: podcastSpotifyUrl !== undefined ? podcastSpotifyUrl : (current.podcastSpotifyUrl || ''),
       podcastAppleUrl: podcastAppleUrl !== undefined ? podcastAppleUrl : (current.podcastAppleUrl || ''),
       podcastViews: podcastViews !== undefined ? Number(podcastViews) : (current.podcastViews || 0),
-      // Verdiepend brondocument (.PDF)
-      sourceDocumentUrl,
-      sourceDocumentName,
-      sourceDocumentTitle: resolvedSourceDocTitle,
-      sourceDocumentSize,
+      // Verdiepende brondocumenten (.PDF)
+      sourceDocuments,
+      sourceDocumentUrl: primaryDoc?.url || "",
+      sourceDocumentName: primaryDoc?.name || "",
+      sourceDocumentTitle: primaryDoc?.title || "",
+      sourceDocumentSize: primaryDoc?.size || "",
       isHidden: parsedIsHidden,
       membersOnly: parsedMembersOnly,
       isMembersOnly: parsedMembersOnly,
@@ -9791,6 +9944,34 @@ async function startServer() {
     };
     saveDb(db);
     res.json(db.news[index]);
+  });
+
+  app.delete("/api/admin/news/:id/source-documents/:docId", requireAuth, requireAdmin, (req: any, res: any) => {
+    const db = getDb();
+    const index = db.news.findIndex((n: any) => String(n.id) === String(req.params.id));
+    if (index === -1) return res.status(404).json({ error: "Nieuwsbericht niet gevonden" });
+
+    const current = db.news[index];
+    const targetDocId = decodeURIComponent(String(req.params.docId || "")).trim();
+    const existingDocs = normalizeExistingArticleDocs(current);
+    const remainingDocs = existingDocs.filter((d) => d.id !== targetDocId && d.url !== targetDocId);
+
+    if (remainingDocs.length === existingDocs.length) {
+      return res.status(404).json({ error: "Brondocument niet gevonden bij dit artikel" });
+    }
+
+    const primaryDoc = remainingDocs[0];
+    db.news[index] = {
+      ...current,
+      sourceDocuments: remainingDocs,
+      sourceDocumentUrl: primaryDoc?.url || "",
+      sourceDocumentName: primaryDoc?.name || "",
+      sourceDocumentTitle: primaryDoc?.title || "",
+      sourceDocumentSize: primaryDoc?.size || "",
+      updatedAt: new Date().toISOString(),
+    };
+    saveDb(db);
+    res.json({ success: true, sourceDocuments: remainingDocs, article: db.news[index] });
   });
 
   // Track / increment podcast view/play count

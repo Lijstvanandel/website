@@ -33,7 +33,7 @@ import {
   Download,
 } from "lucide-react";
 import { toast } from "sonner";
-import { NewsItem, NewsMediaStats } from "@/data/news";
+import { NewsItem, NewsMediaStats, NewsSourceDocument, getArticleSourceDocuments } from "@/data/news";
 import { DEFAULT_FRACTIELEDEN } from "@/data/fractieleden";
 import { useAuth } from "@/context/AuthContext";
 import { ShareDialog } from "@/components/ShareDialog";
@@ -67,7 +67,7 @@ export default function NieuwsDetail() {
   const [loading, setLoading] = useState<boolean>(true);
   const [notFound, setNotFound] = useState<boolean>(false);
   const [shareDialogOpen, setShareDialogOpen] = useState<boolean>(false);
-  const [sourcePdfViewerOpen, setSourcePdfViewerOpen] = useState<boolean>(false);
+  const [activeSourceDoc, setActiveSourceDoc] = useState<NewsSourceDocument | null>(null);
   const [isGooglePrefVisible, setIsGooglePrefVisible] = useState<boolean>(() => {
     try {
       return (
@@ -272,10 +272,12 @@ export default function NieuwsDetail() {
       }[];
   }, [article?.linkedStandpunten]);
 
+  const sourceDocuments = useMemo(() => getArticleSourceDocuments(article), [article]);
+
   useEffect(() => {
     setLoading(true);
     setNotFound(false);
-    setSourcePdfViewerOpen(false);
+    setActiveSourceDoc(null);
     fetch(`/api/news/${id}`)
       .then(async (res) => {
         if (!res.ok) {
@@ -1324,54 +1326,73 @@ export default function NieuwsDetail() {
                 <InteractiveArticleRenderer content={article.content || ""} />
               </div>
 
-              {/* Onderliggend verdiepend brondocument (.PDF) — uitsluitend zichtbaar indien gekoppeld */}
-              {article.sourceDocumentUrl && (
-                <div className="mb-10 rounded-2xl border border-accent/35 bg-gradient-to-br from-accent/10 via-card to-card p-5 sm:p-6 shadow-sm">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="flex items-start gap-3.5 min-w-0">
-                      <div className="w-11 h-11 rounded-xl bg-accent/15 border border-accent/30 flex items-center justify-center text-accent shrink-0 mt-0.5">
-                        <FileText className="w-5 h-5" />
-                      </div>
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-accent/15 text-accent border border-accent/30">
-                            Verdiepend Brondocument (.PDF)
-                          </span>
-                          {article.sourceDocumentSize && (
-                            <span className="text-[11px] font-mono text-muted-foreground">
-                              {article.sourceDocumentSize}
-                            </span>
-                          )}
-                        </div>
-                        <h2 className="font-display text-lg sm:text-xl font-bold text-foreground leading-snug">
-                          {article.sourceDocumentTitle || article.sourceDocumentName || "Onderliggend brondocument"}
-                        </h2>
-                        <p className="text-xs text-muted-foreground leading-relaxed">
-                          Bekijk het volledige onderliggende document direct in de geïntegreerde PDF-viewer
-                          {article.sourceDocumentName ? ` (${article.sourceDocumentName})` : ""}.
-                        </p>
-                      </div>
+              {/* Onderliggende verdiepende brondocumenten (.PDF) — uitsluitend zichtbaar indien gekoppeld */}
+              {sourceDocuments.length > 0 && (
+                <div className="mb-10 rounded-2xl border border-accent/35 bg-gradient-to-br from-accent/10 via-card to-card p-5 sm:p-6 shadow-sm space-y-4">
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div className="w-11 h-11 rounded-xl bg-accent/15 border border-accent/30 flex items-center justify-center text-accent shrink-0 mt-0.5">
+                      <FileText className="w-5 h-5" />
                     </div>
+                    <div className="min-w-0 space-y-1">
+                      <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-accent/15 text-accent border border-accent/30">
+                        {sourceDocuments.length === 1
+                          ? "Verdiepend Brondocument (.PDF)"
+                          : `${sourceDocuments.length} Verdiepende Brondocumenten (.PDF)`}
+                      </span>
+                      <h2 className="font-display text-lg sm:text-xl font-bold text-foreground leading-snug">
+                        {sourceDocuments.length === 1
+                          ? sourceDocuments[0].title || sourceDocuments[0].name || "Onderliggend brondocument"
+                          : "Onderliggende verdiepende brondocumenten"}
+                      </h2>
+                      <p className="text-xs text-muted-foreground leading-relaxed">
+                        Bekijk {sourceDocuments.length === 1 ? "het volledige onderliggende document" : "alle gekoppelde onderliggende documenten"} direct in de geïntegreerde PDF-viewer.
+                      </p>
+                    </div>
+                  </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Button
-                        type="button"
-                        onClick={() => setSourcePdfViewerOpen(true)}
-                        className="bg-accent text-accent-foreground hover:bg-accent/90 font-semibold text-xs uppercase tracking-wider shadow-xs cursor-pointer"
+                  <div className="space-y-2.5 pt-1">
+                    {sourceDocuments.map((doc) => (
+                      <div
+                        key={doc.id || doc.url}
+                        className="rounded-xl border border-border/80 bg-background/85 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
-                        <Eye className="w-4 h-4 mr-1.5" />
-                        Bekijk in PDF-viewer
-                      </Button>
-                      <a
-                        href={getSafeDocumentUrl(article.sourceDocumentUrl, article.sourceDocumentName)}
-                        download={article.sourceDocumentName || "brondocument.pdf"}
-                        className="inline-flex items-center justify-center h-9 w-9 rounded-md border border-border bg-background text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-                        title="Download PDF-brondocument"
-                        aria-label="Download PDF-brondocument"
-                      >
-                        <Download className="w-4 h-4" />
-                      </a>
-                    </div>
+                        <div className="flex items-center gap-3 min-w-0">
+                          <FileText className="w-4 h-4 text-accent shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-foreground truncate">
+                              {doc.title || doc.name}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground truncate flex items-center gap-2">
+                              <span className="font-mono truncate">{doc.name}</span>
+                              {doc.size && (
+                                <span className="shrink-0">• {doc.size}</span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => setActiveSourceDoc(doc)}
+                            className="bg-accent text-accent-foreground hover:bg-accent/90 font-semibold text-xs uppercase tracking-wider shadow-xs cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5 mr-1.5" />
+                            Bekijk in PDF-viewer
+                          </Button>
+                          <a
+                            href={getSafeDocumentUrl(doc.url, doc.name)}
+                            download={doc.name || "brondocument.pdf"}
+                            className="inline-flex items-center justify-center h-9 w-9 rounded-md border border-border bg-background text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                            title={`Download ${doc.name || "PDF-brondocument"}`}
+                            aria-label={`Download ${doc.name || "PDF-brondocument"}`}
+                          >
+                            <Download className="w-4 h-4" />
+                          </a>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}
@@ -1621,20 +1642,20 @@ export default function NieuwsDetail() {
         imageUrl={article.headerUrl || article.thumbnailUrl || article.image}
       />
 
-      {article.sourceDocumentUrl && (!isMembersOnly || hasMemberAccess) && (
+      {activeSourceDoc && (!isMembersOnly || hasMemberAccess) && (
         <BestuurDocumentViewer
-          isOpen={sourcePdfViewerOpen}
-          onClose={() => setSourcePdfViewerOpen(false)}
+          isOpen={Boolean(activeSourceDoc)}
+          onClose={() => setActiveSourceDoc(null)}
           detailsLabel="Brondocument Details"
           footerNote="Onderliggend verdiepend brondocument bij dit nieuwsartikel van Onafhankelijk Steenwijkerland."
           document={{
-            id: article.id,
-            titel: article.sourceDocumentTitle || article.sourceDocumentName || article.title,
+            id: activeSourceDoc.id || article.id,
+            titel: activeSourceDoc.title || activeSourceDoc.name || article.title,
             beschrijving: `Onderliggend verdiepend brondocument bij het artikel "${article.title}".`,
             category: article.category || "Nieuws",
-            fileUrl: article.sourceDocumentUrl,
-            fileName: article.sourceDocumentName,
-            fileSize: article.sourceDocumentSize,
+            fileUrl: activeSourceDoc.url,
+            fileName: activeSourceDoc.name,
+            fileSize: activeSourceDoc.size,
             datum:
               article.createdAt || article.date
                 ? new Date((article.createdAt || article.date) as string).toLocaleDateString("nl-NL", {

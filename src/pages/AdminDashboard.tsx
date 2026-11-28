@@ -116,7 +116,7 @@ import { SpeerpuntenManager } from "@/components/admin/SpeerpuntenManager";
 import { safeJson } from "@/lib/api";
 import { useFeatureFlags } from "@/lib/featureFlags";
 import { WIJKEN_EN_KERNEN } from "@/data/wijken";
-import { NewsItem, LinkedStandpuntItem } from "@/data/news";
+import { NewsItem, LinkedStandpuntItem, NewsSourceDocument, getArticleSourceDocuments } from "@/data/news";
 import { PodcastItem } from "@/types/podcast";
 import { hoofdstukken } from "@/data/partijprogramma";
 import { DEFAULT_FRACTIELEDEN } from "@/data/fractieleden";
@@ -586,13 +586,12 @@ export default function AdminDashboard() {
   const [nVideoTitle, setNVideoTitle] = useState("");
   const [isUploadingVideoToContent, setIsUploadingVideoToContent] = useState(false);
 
-  // Verdiepend brondocument (.PDF) fields
-  const [nSourceDocument, setNSourceDocument] = useState<File | null>(null);
-  const [nSourceDocTitle, setNSourceDocTitle] = useState("");
-  const [nExistingSourceDocUrl, setNExistingSourceDocUrl] = useState("");
-  const [nExistingSourceDocName, setNExistingSourceDocName] = useState("");
-  const [nExistingSourceDocSize, setNExistingSourceDocSize] = useState("");
-  const [nRemoveSourceDoc, setNRemoveSourceDoc] = useState(false);
+  // Verdiepende brondocumenten (.PDF) fields (meerdere bestanden ondersteund)
+  const [nPendingSourceDocs, setNPendingSourceDocs] = useState<
+    Array<{ id: string; file: File; title: string; sizeLabel: string }>
+  >([]);
+  const [nExistingSourceDocs, setNExistingSourceDocs] = useState<NewsSourceDocument[]>([]);
+  const [nUnlinkingDocId, setNUnlinkingDocId] = useState<string | null>(null);
   const [nSourceDocInputKey, setNSourceDocInputKey] = useState(0);
 
   const [newsMediaTypeFilter, setNewsMediaTypeFilter] = useState<"all" | "videos">("all");
@@ -1921,13 +1920,10 @@ export default function AdminDashboard() {
     setNVideoUrl(item.videoUrl || "");
     setNVideoTitle(item.videoTitle || "");
 
-    // Verdiepend brondocument (.PDF) fields
-    setNSourceDocument(null);
-    setNSourceDocTitle(item.sourceDocumentTitle || "");
-    setNExistingSourceDocUrl(item.sourceDocumentUrl || "");
-    setNExistingSourceDocName(item.sourceDocumentName || "");
-    setNExistingSourceDocSize(item.sourceDocumentSize || "");
-    setNRemoveSourceDoc(false);
+    // Verdiepende brondocumenten (.PDF) fields
+    setNPendingSourceDocs([]);
+    setNExistingSourceDocs(getArticleSourceDocuments(item));
+    setNUnlinkingDocId(null);
     setNSourceDocInputKey((k) => k + 1);
 
     // Linked standpunten fields
@@ -1959,17 +1955,51 @@ export default function AdminDashboard() {
     setNVideoUrl("");
     setNVideoTitle("");
 
-    // Verdiepend brondocument (.PDF) fields
-    setNSourceDocument(null);
-    setNSourceDocTitle("");
-    setNExistingSourceDocUrl("");
-    setNExistingSourceDocName("");
-    setNExistingSourceDocSize("");
-    setNRemoveSourceDoc(false);
+    // Verdiepende brondocumenten (.PDF) fields
+    setNPendingSourceDocs([]);
+    setNExistingSourceDocs([]);
+    setNUnlinkingDocId(null);
     setNSourceDocInputKey((k) => k + 1);
 
     // Linked standpunten fields
     setNLinkedStandpunten([]);
+  };
+
+  const handleUnlinkExistingSourceDoc = async (doc: NewsSourceDocument) => {
+    if (!editingNewsId) {
+      setNExistingSourceDocs((prev) => prev.filter((d) => d.id !== doc.id && d.url !== doc.url));
+      return;
+    }
+    setNUnlinkingDocId(doc.id);
+    try {
+      const res = await fetch(
+        `/api/admin/news/${encodeURIComponent(editingNewsId)}/source-documents/${encodeURIComponent(doc.id)}`,
+        {
+          method: "DELETE",
+          headers,
+        }
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (Array.isArray(data.sourceDocuments)) {
+          setNExistingSourceDocs(data.sourceDocuments);
+        } else {
+          setNExistingSourceDocs((prev) => prev.filter((d) => d.id !== doc.id && d.url !== doc.url));
+        }
+        fetchNews();
+        toast.success(`Brondocument '${doc.title || doc.name}' ontkoppeld.`);
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        // Always update local list as fallback so clicking Opslaan persists removal cleanly
+        setNExistingSourceDocs((prev) => prev.filter((d) => d.id !== doc.id && d.url !== doc.url));
+        toast.warning(errData.error || "Document uit lijst gehaald — klik op Wijzigingen Opslaan om te bevestigen.");
+      }
+    } catch {
+      setNExistingSourceDocs((prev) => prev.filter((d) => d.id !== doc.id && d.url !== doc.url));
+      toast.warning("Document uit lijst gehaald — klik op Wijzigingen Opslaan om te bevestigen.");
+    } finally {
+      setNUnlinkingDocId(null);
+    }
   };
 
   const submitNews = async (e: React.FormEvent) => {
@@ -2020,10 +2050,17 @@ export default function AdminDashboard() {
     formData.append("videoUrl", nVideoUrl);
     formData.append("videoTitle", nVideoTitle);
 
-    // Verdiepend brondocument (.PDF) fields
-    if (nSourceDocument) formData.append("sourceDocument", nSourceDocument);
-    formData.append("sourceDocumentTitle", nSourceDocTitle);
-    if (nRemoveSourceDoc) formData.append("removeSourceDocument", "true");
+    // Verdiepende brondocumenten (.PDF) fields
+    nPendingSourceDocs.forEach((entry) => {
+      formData.append("sourceDocuments", entry.file);
+    });
+    formData.append(
+      "newSourceDocumentTitles",
+      JSON.stringify(nPendingSourceDocs.map((entry) => entry.title))
+    );
+    if (editingNewsId) {
+      formData.append("existingSourceDocuments", JSON.stringify(nExistingSourceDocs));
+    }
 
     try {
       let res;
@@ -5064,122 +5101,187 @@ export default function AdminDashboard() {
                   </div>
                 </div>
 
-                {/* Verdiepend onderliggend brondocument (.PDF) (optioneel) */}
+                {/* Verdiepende onderliggende brondocumenten (.PDF) (optioneel, meerdere mogelijk) */}
                 <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/5 dark:bg-amber-950/15 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <label className="text-sm font-semibold flex items-center gap-2 text-foreground">
                       <FileText className="w-4 h-4 text-accent" />
-                      Onderliggend Verdiepend Brondocument (.PDF)
+                      Onderliggende Verdiepende Brondocumenten (.PDF)
                     </label>
                     <span className="text-[11px] text-muted-foreground">
-                      Optioneel • PDF-viewer bij artikel
+                      Optioneel • Meerdere PDF&apos;s mogelijk
                     </span>
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    Upload een onderliggend .pdf-document (zoals een onderzoeksrapport, raadsvoorstel of beleidsnotitie). De PDF-viewer bij het artikel wordt uitsluitend getoond als er een document aan het bericht is gekoppeld.
+                    Upload één of meerdere onderliggende .pdf-documenten (zoals onderzoeksrapporten, raadsvoorstellen of beleidsnotities). De PDF-viewer bij het artikel wordt uitsluitend getoond als er ten minste één document gekoppeld is.
                   </p>
 
-                  <div className="grid sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="text-xs font-semibold block mb-1 text-foreground">
-                        Upload .pdf brondocument
-                      </label>
-                      <Input
-                        key={nSourceDocInputKey}
-                        type="file"
-                        accept="application/pdf,.pdf"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0] || null;
-                          if (file && !file.name.toLowerCase().endsWith(".pdf")) {
-                            toast.error("Selecteer een geldig .pdf-bestand.");
-                            e.target.value = "";
-                            return;
-                          }
-                          setNSourceDocument(file);
-                          if (file) {
-                            setNRemoveSourceDoc(false);
-                            if (!nSourceDocTitle.trim()) {
-                              setNSourceDocTitle(file.name.replace(/\.pdf$/i, ""));
-                            }
-                          }
-                        }}
-                        className="text-xs"
-                      />
-                      {nSourceDocument && (
-                        <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium block mt-1">
-                          ✓ Nieuw PDF-bestand geselecteerd: {nSourceDocument.name}
-                        </span>
-                      )}
-                    </div>
+                  <div>
+                    <label className="text-xs font-semibold block mb-1.5 text-foreground">
+                      Selecteer één of meerdere .pdf-bestanden om toe te voegen
+                    </label>
+                    <Input
+                      key={nSourceDocInputKey}
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      multiple
+                      onChange={(e) => {
+                        const fileList = Array.from(e.target.files || []);
+                        if (fileList.length === 0) return;
 
-                    <div>
-                      <label className="text-xs font-semibold block mb-1 text-foreground">
-                        Documenttitel voor lezers (optioneel)
-                      </label>
-                      <Input
-                        type="text"
-                        value={nSourceDocTitle}
-                        onChange={(e) => setNSourceDocTitle(e.target.value)}
-                        placeholder="bijv. Onderzoeksrapport Woningbouw 2026"
-                        maxLength={180}
-                        className="text-xs"
-                      />
-                    </div>
+                        const validNew: Array<{ id: string; file: File; title: string; sizeLabel: string }> = [];
+                        for (const file of fileList) {
+                          if (!file.name.toLowerCase().endsWith(".pdf")) {
+                            toast.error(`'${file.name}' is overgeslagen: alleen .pdf-bestanden zijn toegestaan.`);
+                            continue;
+                          }
+                          const sizeLabel =
+                            file.size >= 1024 * 1024
+                              ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+                              : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+                          validNew.push({
+                            id: `pending_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                            file,
+                            title: file.name.replace(/\.pdf$/i, ""),
+                            sizeLabel,
+                          });
+                        }
+
+                        if (validNew.length > 0) {
+                          setNPendingSourceDocs((prev) => [...prev, ...validNew]);
+                          toast.success(
+                            validNew.length === 1
+                              ? `PDF '${validNew[0].file.name}' toegevoegd aan de wachtrij.`
+                              : `${validNew.length} PDF-documenten toegevoegd.`
+                          );
+                        }
+                        setNSourceDocInputKey((k) => k + 1);
+                      }}
+                      className="text-xs"
+                    />
                   </div>
 
-                  {nExistingSourceDocUrl && !nRemoveSourceDoc && !nSourceDocument && (
-                    <div className="p-2.5 rounded-lg border border-accent/30 bg-background/80 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0 text-xs">
-                        <FileText className="w-4 h-4 text-accent shrink-0" />
-                        <div className="min-w-0">
-                          <div className="font-semibold text-foreground truncate">
-                            {nExistingSourceDocName || "Gekoppeld PDF-document"}
-                          </div>
-                          {nExistingSourceDocSize && (
-                            <div className="text-[11px] text-muted-foreground">
-                              Huidige bijlage ({nExistingSourceDocSize})
+                  {/* Bestaande gekoppelde documenten (bij bewerken) */}
+                  {nExistingSourceDocs.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-accent">
+                        Reeds gekoppelde brondocumenten ({nExistingSourceDocs.length})
+                      </div>
+                      {nExistingSourceDocs.map((doc) => (
+                        <div
+                          key={doc.id || doc.url}
+                          className="p-2.5 rounded-lg border border-accent/30 bg-background/90 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0 text-xs">
+                              <FileText className="w-4 h-4 text-accent shrink-0" />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-foreground truncate">
+                                  {doc.name}
+                                </div>
+                                {doc.size && (
+                                  <div className="text-[11px] text-muted-foreground">
+                                    Gekoppeld ({doc.size})
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                          )}
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <a
+                                href={`/api/document/view?file=${encodeURIComponent(
+                                  doc.url.split("/").pop() || doc.url
+                                )}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-border text-[11px] font-medium text-foreground hover:bg-muted transition-colors"
+                              >
+                                <ExternalLink className="w-3 h-3 text-accent" /> Bekijken
+                              </a>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={nUnlinkingDocId === doc.id}
+                                onClick={() => handleUnlinkExistingSourceDoc(doc)}
+                                className="h-7 px-2 text-[11px] text-destructive hover:text-destructive hover:bg-destructive/10 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3 mr-1" />
+                                {nUnlinkingDocId === doc.id ? "Ontkoppelen..." : "Ontkoppelen"}
+                              </Button>
+                            </div>
+                          </div>
+                          <div>
+                            <Input
+                              type="text"
+                              value={doc.title || ""}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setNExistingSourceDocs((prev) =>
+                                  prev.map((d) => (d.id === doc.id ? { ...d, title: val } : d))
+                                );
+                              }}
+                              placeholder="Titel voor lezers (optioneel)"
+                              maxLength={180}
+                              className="h-8 text-xs"
+                            />
+                          </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <a
-                          href={`/api/document/view?file=${encodeURIComponent(
-                            nExistingSourceDocUrl.split("/").pop() || nExistingSourceDocUrl
-                          )}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-border text-[11px] font-medium text-foreground hover:bg-muted transition-colors"
-                        >
-                          <ExternalLink className="w-3 h-3 text-accent" /> Bekijken
-                        </a>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            setNRemoveSourceDoc(true);
-                            setNSourceDocument(null);
-                            setNSourceDocTitle("");
-                          }}
-                          className="h-7 px-2 text-[11px] text-destructive hover:text-destructive hover:bg-destructive/10"
-                        >
-                          <Trash2 className="w-3 h-3 mr-1" /> Ontkoppelen
-                        </Button>
-                      </div>
+                      ))}
                     </div>
                   )}
 
-                  {nRemoveSourceDoc && nExistingSourceDocUrl && !nSourceDocument && (
-                    <div className="p-2 rounded-lg border border-amber-500/40 bg-amber-500/10 flex items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-300">
-                      <span>Het gekoppelde brondocument wordt verwijderd zodra u opslaat.</span>
-                      <button
-                        type="button"
-                        onClick={() => setNRemoveSourceDoc(false)}
-                        className="underline font-semibold hover:opacity-80 cursor-pointer"
-                      >
-                        Ongedaan maken
-                      </button>
+                  {/* Nieuw geselecteerde PDF's klaar om te uploaden bij opslaan */}
+                  {nPendingSourceDocs.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                        Klaar om te koppelen bij opslaan ({nPendingSourceDocs.length})
+                      </div>
+                      {nPendingSourceDocs.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="p-2.5 rounded-lg border border-emerald-500/35 bg-emerald-500/5 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0 text-xs">
+                              <FileText className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-foreground truncate">
+                                  {entry.file.name}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  Nieuw PDF-bestand ({entry.sizeLabel})
+                                </div>
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() =>
+                                setNPendingSourceDocs((prev) => prev.filter((p) => p.id !== entry.id))
+                              }
+                              className="h-7 px-2 text-[11px] text-destructive hover:text-destructive hover:bg-destructive/10 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3 mr-1" /> Ontkoppelen
+                            </Button>
+                          </div>
+                          <div>
+                            <Input
+                              type="text"
+                              value={entry.title}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setNPendingSourceDocs((prev) =>
+                                  prev.map((p) => (p.id === entry.id ? { ...p, title: val } : p))
+                                );
+                              }}
+                              placeholder="Titel voor lezers (optioneel)"
+                              maxLength={180}
+                              className="h-8 text-xs bg-background"
+                            />
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -5414,11 +5516,18 @@ export default function AdminDashboard() {
                           </span>
                         )}
                         {/* Verdiepend Brondocument (.PDF) Badge */}
-                        {n.sourceDocumentUrl && (
-                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center gap-1 border border-amber-500/30">
-                            <FileText className="w-2.5 h-2.5" /> Brondocument (.PDF)
-                          </span>
-                        )}
+                        {(() => {
+                          const docCount = getArticleSourceDocuments(n).length;
+                          if (docCount === 0) return null;
+                          return (
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center gap-1 border border-amber-500/30">
+                              <FileText className="w-2.5 h-2.5" />{" "}
+                              {docCount === 1
+                                ? "Brondocument (.PDF)"
+                                : `${docCount} Brondocumenten (.PDF)`}
+                            </span>
+                          );
+                        })()}
                         {n.wijkNaam && (
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-secondary text-foreground font-medium flex items-center gap-1">
                             <MapPin className="w-2.5 h-2.5 text-accent" /> {n.wijkNaam}
