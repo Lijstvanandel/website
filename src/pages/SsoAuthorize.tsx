@@ -17,6 +17,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/context/AuthContext";
 import { safeJson } from "@/lib/api";
 import { useFeatureFlags } from "@/lib/featureFlags";
+import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 
 interface ClientInfo {
   clientId: string;
@@ -59,6 +60,10 @@ export default function SsoAuthorize() {
   const [authorizingSession, setAuthorizingSession] = useState(false);
   const [completedPopup, setCompletedPopup] = useState(false);
   const [forceLoginPrompt, setForceLoginPrompt] = useState(prompt === "login");
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const [honeypot, setHoneypot] = useState("");
+  const formStartedAtRef = useRef(Date.now());
 
   const autoAttemptedRef = useRef(false);
   const promptLoggedRef = useRef(false);
@@ -275,6 +280,10 @@ export default function SsoAuthorize() {
       setFormError("Vul uw gebruikersnaam/e-mailadres en wachtwoord in.");
       return;
     }
+    if (!captchaToken) {
+      setFormError("Bevestig eerst de beveiligingscontrole ('Ik ben geen robot').");
+      return;
+    }
 
     setSubmitting(true);
     setFormError(null);
@@ -288,12 +297,16 @@ export default function SsoAuthorize() {
           username: username.trim(),
           password,
           rememberMe,
+          captchaToken,
+          website: honeypot,
+          formStartedAt: formStartedAtRef.current,
         }),
       });
 
       const result = await safeJson(response, {});
 
       if (!response.ok) {
+        setCaptchaResetKey((k) => k + 1);
         if (response.status === 403 && result.pendingApproval) {
           setPendingApprovalMsg(result.error || "Uw account wacht nog op goedkeuring van een beheerder.");
           return;
@@ -310,6 +323,7 @@ export default function SsoAuthorize() {
       login(result.user, result.token, rememberMe);
       await issueAuthorizationCode(result.token);
     } catch (err: any) {
+      setCaptchaResetKey((k) => k + 1);
       setFormError(err?.message || "Inloggen mislukt.");
     } finally {
       setSubmitting(false);
@@ -552,6 +566,9 @@ export default function SsoAuthorize() {
                     Ingelogd blijven voor alle OSL-dataproducten
                   </label>
                 </div>
+
+                <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+                <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
 
                 <div className="flex gap-2.5 pt-1">
                   <Button

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
@@ -42,6 +42,7 @@ import {
   DEFAULT_LOGIN_SETTINGS,
 } from "@/data/loginBenefits";
 import { renderLoginBenefitIcon } from "@/components/admin/LoginBenefitsManager";
+import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 
 const loginSchema = z.object({
   username: z.string().min(1, "Gebruikersnaam of e-mailadres is verplicht"),
@@ -113,6 +114,17 @@ export default function Login() {
   const [forgotSent, setForgotSent] = useState(false);
   const [previewResetUrl, setPreviewResetUrl] = useState<string | null>(null);
 
+  // Anti-spam states (login & forgot password)
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const [honeypot, setHoneypot] = useState("");
+  const formStartedAtRef = useRef(Date.now());
+
+  const [forgotCaptchaToken, setForgotCaptchaToken] = useState<string | null>(null);
+  const [forgotCaptchaResetKey, setForgotCaptchaResetKey] = useState(0);
+  const [forgotHoneypot, setForgotHoneypot] = useState("");
+  const forgotStartedAtRef = useRef(Date.now());
+
   const savedUsername =
     typeof window !== "undefined" ? localStorage.getItem("saved_username") || "" : "";
   const savedRemember =
@@ -130,6 +142,11 @@ export default function Login() {
   });
 
   async function onSubmit(data: LoginFormValues) {
+    if (!captchaToken) {
+      toast.error("Bevestig eerst de beveiligingscontrole ('Ik ben geen robot').");
+      return;
+    }
+
     setIsLoading(true);
     setPendingApprovalNotice(null);
     try {
@@ -138,12 +155,18 @@ export default function Login() {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(data),
+        body: JSON.stringify({
+          ...data,
+          captchaToken,
+          website: honeypot,
+          formStartedAt: formStartedAtRef.current,
+        }),
       });
 
       const result = await response.json();
 
       if (!response.ok) {
+        setCaptchaResetKey((k) => k + 1);
         if (response.status === 403 && (result.pendingApproval || result.error?.toLowerCase().includes("in afwachting van goedkeuring"))) {
           const msg = result.error || "in afwachting van goedkeuring. De beheerder is op de hoogte.";
           setPendingApprovalNotice(msg);
@@ -167,6 +190,7 @@ export default function Login() {
       navigate(redirectUrl || "/dashboard");
     } catch (err) {
       const error = err as Error;
+      setCaptchaResetKey((k) => k + 1);
       toast.error("Fout bij inloggen", {
         description: error.message || "Er is een onbekende fout opgetreden",
       });
@@ -181,17 +205,27 @@ export default function Login() {
       toast.error("Vul uw e-mailadres in");
       return;
     }
+    if (!forgotCaptchaToken) {
+      toast.error("Bevestig eerst de beveiligingscontrole ('Ik ben geen robot').");
+      return;
+    }
 
     setIsSendingForgot(true);
     try {
       const res = await fetch("/api/auth/forgot-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: forgotEmail.trim() }),
+        body: JSON.stringify({
+          email: forgotEmail.trim(),
+          captchaToken: forgotCaptchaToken,
+          website: forgotHoneypot,
+          formStartedAt: forgotStartedAtRef.current,
+        }),
       });
       const data = await safeJson(res, {});
 
       if (!res.ok) {
+        setForgotCaptchaResetKey((k) => k + 1);
         throw new Error(data.error || "Kon herstellink niet verzenden");
       }
 
@@ -204,6 +238,7 @@ export default function Login() {
       });
     } catch (err: unknown) {
       const error = err as Error;
+      setForgotCaptchaResetKey((k) => k + 1);
       toast.error(error.message || "Er is een fout opgetreden");
     } finally {
       setIsSendingForgot(false);
@@ -316,6 +351,9 @@ export default function Login() {
                   </FormItem>
                 )}
               />
+
+              <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+              <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
 
               <Button
                 type="submit"
@@ -474,10 +512,14 @@ export default function Login() {
         open={forgotOpen}
         onOpenChange={(open) => {
           setForgotOpen(open);
-          if (!open) {
+          if (open) {
+            forgotStartedAtRef.current = Date.now();
+          } else {
             setTimeout(() => {
               setForgotSent(false);
               setForgotEmail("");
+              setForgotHoneypot("");
+              setForgotCaptchaResetKey((k) => k + 1);
               setPreviewResetUrl(null);
             }, 300);
           }
@@ -545,6 +587,9 @@ export default function Login() {
                   <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 </div>
               </div>
+
+              <AntiSpamHoneypot value={forgotHoneypot} onChange={setForgotHoneypot} />
+              <AntiSpamCaptcha onTokenChange={setForgotCaptchaToken} resetKey={forgotCaptchaResetKey} />
 
               <Button type="submit" disabled={isSendingForgot} className="w-full h-11 text-sm font-semibold">
                 {isSendingForgot ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Versturen...</> : "Verstuur herstellink"}

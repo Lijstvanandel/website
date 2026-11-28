@@ -27,6 +27,8 @@ import {
   Lock,
   UserPlus,
   LogIn,
+  Flag,
+  Send,
 } from "lucide-react";
 import { toast } from "sonner";
 import { NewsItem, NewsMediaStats } from "@/data/news";
@@ -36,9 +38,19 @@ import { ShareDialog } from "@/components/ShareDialog";
 import { InteractiveArticleRenderer } from "@/components/InteractiveArticleRenderer";
 import { ChromecastButton } from "@/components/ChromecastButton";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { hoofdstukken, Hoofdstuk, Standpunt } from "@/data/partijprogramma";
 import { mathToSpeechText, FormattedMathText } from "@/utils/mathRenderer";
 import { GooglePreferredSourceCard } from "@/components/GooglePreferredSourceCard";
+import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
+import { safeJson } from "@/lib/api";
 import { buildCanonicalUrl, stripHtmlForMeta, updateClientSeoHead } from "@/lib/seoHead";
 import { useFeatureFlags } from "@/lib/featureFlags";
 
@@ -61,6 +73,74 @@ export default function NieuwsDetail() {
       return true;
     }
   });
+  const showGooglePref = features.googlePreferredSource && isGooglePrefVisible;
+
+  // Fout melden in artikel state (max 300 tekens + anti-spam)
+  const [errorDialogOpen, setErrorDialogOpen] = useState(false);
+  const [errorReportText, setErrorReportText] = useState("");
+  const [errorReportSending, setErrorReportSending] = useState(false);
+  const [errorReportSent, setErrorReportSent] = useState(false);
+  const [errorCaptchaToken, setErrorCaptchaToken] = useState<string | null>(null);
+  const [errorCaptchaResetKey, setErrorCaptchaResetKey] = useState(0);
+  const [errorHoneypot, setErrorHoneypot] = useState("");
+  const errorStartedAtRef = useRef(Date.now());
+
+  const handleOpenErrorDialog = () => {
+    setErrorReportSent(false);
+    setErrorReportText("");
+    setErrorHoneypot("");
+    errorStartedAtRef.current = Date.now();
+    setErrorCaptchaResetKey((k) => k + 1);
+    setErrorDialogOpen(true);
+  };
+
+  const handleSubmitErrorReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = errorReportText.trim();
+    if (trimmed.length < 5) {
+      toast.error("Omschrijf de fout alstublieft kort (minimaal 5 tekens).");
+      return;
+    }
+    if (trimmed.length > 300) {
+      toast.error("Het bericht mag maximaal 300 tekens bevatten.");
+      return;
+    }
+    if (!errorCaptchaToken) {
+      toast.error("Bevestig eerst de beveiligingscontrole ('Ik ben geen robot').");
+      return;
+    }
+
+    setErrorReportSending(true);
+    try {
+      const res = await fetch("/api/nieuws/report-error", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          articleId: article?.id || id || "",
+          articleTitle: article?.title || "",
+          message: trimmed,
+          captchaToken: errorCaptchaToken,
+          website: errorHoneypot,
+          formStartedAt: errorStartedAtRef.current,
+        }),
+      });
+      const data = await safeJson(res, {});
+      if (!res.ok) {
+        setErrorCaptchaResetKey((k) => k + 1);
+        throw new Error(data.error || "Kon foutmelding niet verzenden.");
+      }
+
+      setErrorReportSent(true);
+      setErrorReportText("");
+      setErrorHoneypot("");
+      toast.success(data.message || "Bedankt! Uw melding is verzonden.");
+    } catch (err: any) {
+      setErrorCaptchaResetKey((k) => k + 1);
+      toast.error(err?.message || "Fout bij verzenden van uw melding.");
+    } finally {
+      setErrorReportSending(false);
+    }
+  };
 
   const isMembersOnly = Boolean(article?.membersOnly || article?.isMembersOnly);
 
@@ -1320,10 +1400,10 @@ export default function NieuwsDetail() {
           )}
 
           {/* Social Share & Voorkeursbron Sectie */}
-          <div className="pt-8 border-t border-border">
-            <div className={`grid grid-cols-1 ${isGooglePrefVisible ? "lg:grid-cols-2" : "grid-cols-1"} gap-5 items-stretch`}>
+          <div className="pt-8 border-t border-border space-y-5">
+            <div className={`grid grid-cols-1 ${showGooglePref ? "lg:grid-cols-2" : "grid-cols-1"} gap-5 items-stretch`}>
               {/* Deel dit bericht kaart */}
-              <div className={`rounded-2xl border border-border bg-card/70 p-5 sm:p-6 shadow-sm flex ${!isGooglePrefVisible ? "flex-col sm:flex-row items-center justify-between" : "flex-col justify-between"} gap-4`}>
+              <div className={`rounded-2xl border border-border bg-card/70 p-5 sm:p-6 shadow-sm flex ${!showGooglePref ? "flex-col sm:flex-row items-center justify-between" : "flex-col justify-between"} gap-4`}>
                 <div>
                   <div className="font-display font-bold text-base sm:text-lg flex items-center text-foreground">
                     <Share2 className="w-5 h-5 mr-2.5 text-accent flex-shrink-0" /> Deel dit bericht
@@ -1332,7 +1412,7 @@ export default function NieuwsDetail() {
                     Deel dit artikel met dorps- en stadsgenoten via sociale media of directe link.
                   </p>
                 </div>
-                <div className={!isGooglePrefVisible ? "flex-shrink-0" : "pt-4 mt-2 flex items-center justify-end border-t border-border/50"}>
+                <div className={!showGooglePref ? "flex-shrink-0" : "pt-4 mt-2 flex items-center justify-end border-t border-border/50"}>
                   <button
                     type="button"
                     onClick={() => setShareDialogOpen(true)}
@@ -1343,14 +1423,136 @@ export default function NieuwsDetail() {
                 </div>
               </div>
 
-              {/* Google Voorkeursbron Component (naast 'Deel dit bericht', verdwijnt na aanklikken via LocalStorage) */}
-              {isGooglePrefVisible && (
+              {/* Google Voorkeursbron Component (naast 'Deel dit bericht', beheerbaar via ENABLE_GOOGLE_PREFERRED_SOURCE in .env) */}
+              {features.googlePreferredSource && isGooglePrefVisible && (
                 <GooglePreferredSourceCard onStateChange={setIsGooglePrefVisible} />
               )}
+            </div>
+
+            {/* Fout melden in artikel blok */}
+            <div className="rounded-xl border border-border/80 bg-muted/25 px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <Flag className="w-4 h-4 text-accent shrink-0 mt-0.5 sm:mt-0" />
+                <div className="min-w-0">
+                  <span className="text-xs sm:text-sm font-semibold text-foreground block">
+                    Ziet u een taal- of feitelijke fout in dit artikel?
+                  </span>
+                  <span className="text-[11px] sm:text-xs text-muted-foreground block">
+                    Laat het ons direct weten met een kort bericht van maximaal 300 tekens.
+                  </span>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleOpenErrorDialog}
+                className="shrink-0 text-xs font-semibold border-accent/40 text-foreground hover:border-accent hover:text-accent"
+              >
+                <Flag className="w-3.5 h-3.5 mr-1.5 text-accent" />
+                Fout melden
+              </Button>
             </div>
           </div>
         </div>
       </div>
+
+      {/* Dialog: Fout melden in artikel (max 300 tekens, komt direct in contactformulier) */}
+      <Dialog open={errorDialogOpen} onOpenChange={setErrorDialogOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="font-display text-xl flex items-center gap-2">
+              <Flag className="w-5 h-5 text-accent shrink-0" />
+              <span>Fout melden in artikel</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed">
+              Heeft u een onjuistheid of spelfout gezien in{" "}
+              <strong className="text-foreground">{article.title}</strong>? Uw melding komt direct bij ons binnen via het contactformulier.
+            </DialogDescription>
+          </DialogHeader>
+
+          {errorReportSent ? (
+            <div className="py-4 text-center space-y-3">
+              <div className="w-12 h-12 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="font-display text-lg font-semibold text-foreground">
+                  Melding ontvangen
+                </h3>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  Hartelijk dank voor het doorgeven. We bekijken uw melding zo spoedig mogelijk.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setErrorDialogOpen(false)}
+                className="w-full text-xs"
+              >
+                Sluiten
+              </Button>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmitErrorReport} className="space-y-4">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="article-error-msg" className="font-medium text-foreground">
+                    Korte omschrijving van de fout *
+                  </label>
+                  <span
+                    className={`text-[11px] font-medium ${
+                      errorReportText.length >= 280 ? "text-amber-500" : "text-muted-foreground"
+                    }`}
+                  >
+                    {errorReportText.length} / 300 tekens
+                  </span>
+                </div>
+                <Textarea
+                  id="article-error-msg"
+                  value={errorReportText}
+                  onChange={(e) => setErrorReportText(e.target.value.slice(0, 300))}
+                  maxLength={300}
+                  rows={4}
+                  required
+                  placeholder="Bijv. In de tweede alinea staat een verkeerde datum of spelfout..."
+                  className="resize-none text-sm"
+                />
+              </div>
+
+              <AntiSpamHoneypot value={errorHoneypot} onChange={setErrorHoneypot} />
+              <AntiSpamCaptcha onTokenChange={setErrorCaptchaToken} resetKey={errorCaptchaResetKey} />
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setErrorDialogOpen(false)}
+                  disabled={errorReportSending}
+                >
+                  Annuleren
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={errorReportSending}
+                  className="bg-primary hover:bg-primary/90 text-primary-foreground font-semibold"
+                >
+                  {errorReportSending ? (
+                    <>Verzenden...</>
+                  ) : (
+                    <>
+                      <Send className="w-3.5 h-3.5 mr-1.5" />
+                      Foutmelding versturen
+                    </>
+                  )}
+                </Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <ShareDialog
         open={shareDialogOpen}

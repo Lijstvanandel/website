@@ -6,6 +6,7 @@ export interface ModuleFeatureFlags {
   newsletter: boolean;
   ssoDataproducts: boolean;
   councilAuditLogs: boolean;
+  googlePreferredSource: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: ModuleFeatureFlags = {
@@ -13,6 +14,7 @@ export const DEFAULT_FEATURE_FLAGS: ModuleFeatureFlags = {
   newsletter: true,
   ssoDataproducts: true,
   councilAuditLogs: true,
+  googlePreferredSource: true,
 };
 
 let latestFeatureFlags: ModuleFeatureFlags | null = null;
@@ -28,6 +30,7 @@ export function getInitialFeatureFlags(): ModuleFeatureFlags {
       newsletter: snap.features.newsletter !== false,
       ssoDataproducts: snap.features.ssoDataproducts !== false,
       councilAuditLogs: snap.features.councilAuditLogs !== false,
+      googlePreferredSource: snap.features.googlePreferredSource !== false,
     };
   }
   return DEFAULT_FEATURE_FLAGS;
@@ -47,6 +50,7 @@ export function useFeatureFlags(): ModuleFeatureFlags {
           newsletter: data.newsletter !== false,
           ssoDataproducts: data.ssoDataproducts !== false,
           councilAuditLogs: data.councilAuditLogs !== false,
+          googlePreferredSource: data.googlePreferredSource !== false,
         };
         latestFeatureFlags = next;
         setFlags(next);

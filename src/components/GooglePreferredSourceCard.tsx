@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { ExternalLink, Star } from "lucide-react";
+import { useFeatureFlags } from "@/lib/featureFlags";
 
 interface GooglePreferredSourceCardProps {
   className?: string;
@@ -13,9 +14,15 @@ export function GooglePreferredSourceCard({
   className = "",
   onStateChange,
 }: GooglePreferredSourceCardProps) {
+  const features = useFeatureFlags();
   const [isDismissed, setIsDismissed] = useState<boolean>(true); // default true until verified client-side
 
   useEffect(() => {
+    if (!features.googlePreferredSource) {
+      setIsDismissed(true);
+      onStateChange?.(false);
+      return;
+    }
     try {
       const stored = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
       const isSelected = stored === "true";
@@ -25,7 +32,7 @@ export function GooglePreferredSourceCard({
       setIsDismissed(false);
       onStateChange?.(true);
     }
-  }, [onStateChange]);
+  }, [onStateChange, features.googlePreferredSource]);
 
   const handleClick = () => {
     try {
@@ -37,7 +44,7 @@ export function GooglePreferredSourceCard({
     onStateChange?.(false);
   };
 
-  if (isDismissed) {
+  if (!features.googlePreferredSource || isDismissed) {
     return null;
   }
 

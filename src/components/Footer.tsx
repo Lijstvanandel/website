@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import { Link } from "react-router-dom";
 import { Facebook, Instagram, Linkedin, Twitter, Mail, CheckCircle2, ArrowRight, Heart } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { useFeatureFlags } from "@/lib/featureFlags";
+import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 
 const socials = [
   { icon: Facebook, label: "Facebook", href: "#" },
@@ -18,11 +19,19 @@ export const Footer = () => {
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [subscribed, setSubscribed] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const [honeypot, setHoneypot] = useState("");
+  const formStartedAtRef = useRef(Date.now());
 
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email || !email.includes("@")) {
       toast.error("Vul een geldig e-mailadres in.");
+      return;
+    }
+    if (!captchaToken) {
+      toast.error("Bevestig eerst de beveiligingscontrole ('Ik ben geen robot').");
       return;
     }
 
@@ -31,14 +40,25 @@ export const Footer = () => {
       const res = await fetch("/api/newsletter/subscribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({
+          email,
+          captchaToken,
+          website: honeypot,
+          formStartedAt: formStartedAtRef.current,
+        }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Kon niet aanmelden");
+      if (!res.ok) {
+        setCaptchaResetKey((k) => k + 1);
+        throw new Error(data.error || "Kon niet aanmelden");
+      }
       setSubscribed(true);
       toast.success(data.message || "U bent aangemeld voor onze nieuwsbrief!");
       setEmail("");
+      setHoneypot("");
+      setCaptchaResetKey((k) => k + 1);
     } catch (err: any) {
+      setCaptchaResetKey((k) => k + 1);
       toast.error(err.message || "Fout bij aanmelden.");
     } finally {
       setLoading(false);
@@ -173,6 +193,8 @@ export const Footer = () => {
                 />
                 <Mail className="w-4 h-4 text-muted-foreground absolute right-2.5 top-2.5 pointer-events-none" />
               </div>
+              <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+              <AntiSpamCaptcha variant="compact" onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
               <Button
                 type="submit"
                 disabled={loading}

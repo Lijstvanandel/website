@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import { CheckCircle2, Phone, Clock, Calendar as CalendarIcon, UserCheck, AlertCircle } from "lucide-react";
+import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 
 interface BelafspraakDialogProps {
   open: boolean;
@@ -68,6 +69,10 @@ export const BelafspraakDialog = ({ open, onOpenChange, defaultRaadslid }: Belaf
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [availableDates] = useState(getUpcomingAvailableDates());
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const [honeypot, setHoneypot] = useState("");
+  const formStartedAtRef = useRef(Date.now());
 
   const [form, setForm] = useState({
     name: "",
@@ -82,6 +87,7 @@ export const BelafspraakDialog = ({ open, onOpenChange, defaultRaadslid }: Belaf
   // Fetch available fractieleden on demand when modal opens
   useEffect(() => {
     if (!open) return;
+    formStartedAtRef.current = Date.now();
     let isMounted = true;
     setLoadingPersonen(true);
     fetch("/api/belafspraken/personen")
@@ -149,6 +155,10 @@ export const BelafspraakDialog = ({ open, onOpenChange, defaultRaadslid }: Belaf
       toast.error("Vul alle verplichte velden in (naam, telefoon, datum en tijdslot)");
       return;
     }
+    if (!captchaToken) {
+      toast.error("Bevestig eerst de beveiligingscontrole ('Ik ben geen robot').");
+      return;
+    }
 
     const slotObj = TIJDSLOTS.find(s => s.label === form.tijdslot) || TIJDSLOTS[0];
 
@@ -166,12 +176,16 @@ export const BelafspraakDialog = ({ open, onOpenChange, defaultRaadslid }: Belaf
           datum: form.datum,
           startTijd: slotObj.start,
           eindTijd: slotObj.end,
-          onderwerp: form.onderwerp.trim()
+          onderwerp: form.onderwerp.trim(),
+          captchaToken,
+          website: honeypot,
+          formStartedAt: formStartedAtRef.current,
         })
       });
 
       const json = await res.json();
       if (!res.ok) {
+        setCaptchaResetKey((k) => k + 1);
         throw new Error(json.error || "Er is een fout opgetreden bij het inplannen.");
       }
 
@@ -179,6 +193,7 @@ export const BelafspraakDialog = ({ open, onOpenChange, defaultRaadslid }: Belaf
       toast.success("Belafspraak succesvol ingepland!");
     } catch (err: unknown) {
       const error = err as Error;
+      setCaptchaResetKey((k) => k + 1);
       toast.error(error.message || "Kon de afspraak niet inplannen. Probeer het opnieuw.");
     } finally {
       setLoading(false);
@@ -187,6 +202,9 @@ export const BelafspraakDialog = ({ open, onOpenChange, defaultRaadslid }: Belaf
 
   const reset = () => {
     setSubmitted(false);
+    setHoneypot("");
+    formStartedAtRef.current = Date.now();
+    setCaptchaResetKey((k) => k + 1);
     setForm({
       name: "",
       email: "",
@@ -386,6 +404,9 @@ export const BelafspraakDialog = ({ open, onOpenChange, defaultRaadslid }: Belaf
                   className="w-full min-w-0 bg-background border-border text-sm resize-none"
                 />
               </div>
+
+              <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+              <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
 
               <div className="pt-2">
                 <Button

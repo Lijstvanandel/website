@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
@@ -24,6 +24,7 @@ import { useAuth } from "@/context/AuthContext";
 import { safeJson } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { MembershipHelpModal } from "@/components/MembershipHelpModal";
+import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 import {
   Form,
   FormControl,
@@ -171,6 +172,10 @@ export default function Register() {
   const [registeredPaymentInfo, setRegisteredPaymentInfo] = useState<{ checkoutUrl: string; sessionId?: string } | null>(null);
   const [showHelpModal, setShowHelpModal] = useState(false);
   const [isPendingApproval, setIsPendingApproval] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const [honeypot, setHoneypot] = useState("");
+  const formStartedAtRef = useRef(Date.now());
 
   // Verification states when returning from Stripe Checkout
   const isPaymentSuccess = searchParams.get("payment_success") === "true";
@@ -283,6 +288,11 @@ export default function Register() {
   const passwordStrength = calculatePasswordStrength(watchedPassword);
 
   async function onSubmit(data: RegisterFormValues) {
+    if (!captchaToken) {
+      toast.error("Bevestig eerst de beveiligingscontrole ('Ik ben geen robot').");
+      return;
+    }
+
     setIsLoading(true);
     try {
       const response = await fetch("/api/register", {
@@ -293,12 +303,16 @@ export default function Register() {
         body: JSON.stringify({
           ...data,
           municipality: "steenwijkerland",
+          captchaToken,
+          website: honeypot,
+          formStartedAt: formStartedAtRef.current,
         }),
       });
 
       const result = await safeJson(response, {});
 
       if (!response.ok) {
+        setCaptchaResetKey((k) => k + 1);
         throw new Error(result.error || "Registratie mislukt");
       }
 
@@ -335,6 +349,7 @@ export default function Register() {
       navigate(redirectUrl ? `/login?redirect=${encodeURIComponent(redirectUrl)}` : "/login");
     } catch (error: unknown) {
       const err = error as Error;
+      setCaptchaResetKey((k) => k + 1);
       toast.error("Fout bij registratie", {
         description: err.message,
       });
@@ -914,6 +929,9 @@ export default function Register() {
                 </FormItem>
               )}
             />
+
+            <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+            <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
 
             <Button
               type="submit"

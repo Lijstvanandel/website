@@ -6643,16 +6643,20 @@ export default function AdminDashboard() {
                       <div className="text-[11px] uppercase tracking-wider text-muted-foreground font-medium mb-0.5">
                         E-mailadres
                       </div>
-                      <a
-                        href={`mailto:${selectedMsg.email}?subject=${encodeURIComponent(
-                          `Re: ${selectedMsg.subject || "Uw bericht aan Onafhankelijk Steenwijkerland"}`
-                        )}`}
-                        className="text-sm text-accent hover:underline flex items-center gap-1 font-medium truncate"
-                        title="Klik om e-mail te sturen"
-                      >
-                        <Mail className="w-3.5 h-3.5 shrink-0 text-accent" />
-                        <span className="truncate">{selectedMsg.email}</span>
-                      </a>
+                      {selectedMsg.email ? (
+                        <a
+                          href={`mailto:${selectedMsg.email}?subject=${encodeURIComponent(
+                            `Re: ${selectedMsg.subject || "Uw bericht aan Onafhankelijk Steenwijkerland"}`
+                          )}`}
+                          className="text-sm text-accent hover:underline flex items-center gap-1 font-medium truncate"
+                          title="Klik om e-mail te sturen"
+                        >
+                          <Mail className="w-3.5 h-3.5 shrink-0 text-accent" />
+                          <span className="truncate">{selectedMsg.email}</span>
+                        </a>
+                      ) : (
+                        <span className="text-sm text-muted-foreground">Niet opgegeven</span>
+                      )}
                     </div>
 
                     <div>
@@ -6687,21 +6691,23 @@ export default function AdminDashboard() {
                   {/* Actieknoppen */}
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-border/70">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        variant="default"
-                        size="sm"
-                        asChild
-                        className="bg-primary hover:bg-primary/90 text-xs h-9 px-4 rounded-lg"
-                      >
-                        <a
-                          href={`mailto:${selectedMsg.email}?subject=${encodeURIComponent(
-                            `Re: ${selectedMsg.subject || "Uw bericht aan Onafhankelijk Steenwijkerland"}`
-                          )}`}
+                      {selectedMsg.email && (
+                        <Button
+                          variant="default"
+                          size="sm"
+                          asChild
+                          className="bg-primary hover:bg-primary/90 text-xs h-9 px-4 rounded-lg"
                         >
-                          <Send className="w-3.5 h-3.5 mr-1.5" />
-                          Beantwoord via e-mail
-                        </a>
-                      </Button>
+                          <a
+                            href={`mailto:${selectedMsg.email}?subject=${encodeURIComponent(
+                              `Re: ${selectedMsg.subject || "Uw bericht aan Onafhankelijk Steenwijkerland"}`
+                            )}`}
+                          >
+                            <Send className="w-3.5 h-3.5 mr-1.5" />
+                            Beantwoord via e-mail
+                          </a>
+                        </Button>
+                      )}
 
                       {selectedMsg.phone && (
                         <Button

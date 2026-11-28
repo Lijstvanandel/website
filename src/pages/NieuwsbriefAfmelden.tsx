@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import { Mail, CheckCircle2, AlertCircle, RefreshCw, ArrowLeft, HeartHandshake } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { toast } from "sonner";
 import { safeJson } from "@/lib/api";
 import { useFeatureFlags } from "@/lib/featureFlags";
+import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 
 export default function NieuwsbriefAfmelden() {
   const [searchParams] = useSearchParams();
@@ -20,6 +21,10 @@ export default function NieuwsbriefAfmelden() {
   const [isUnsubscribed, setIsUnsubscribed] = useState(false);
   const [resubscribed, setResubscribed] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const [honeypot, setHoneypot] = useState("");
+  const formStartedAtRef = useRef(Date.now());
 
   // Automatically process unsubscribe if email is passed from link
   useEffect(() => {
@@ -57,20 +62,34 @@ export default function NieuwsbriefAfmelden() {
 
   const handleResubscribe = async () => {
     if (!email || !email.includes("@")) return;
+    if (!captchaToken) {
+      toast.error("Bevestig eerst de beveiligingscontrole ('Ik ben geen robot').");
+      return;
+    }
     setResubscribing(true);
     try {
       const res = await fetch("/api/newsletter/subscribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email })
+        body: JSON.stringify({
+          email,
+          captchaToken,
+          website: honeypot,
+          formStartedAt: formStartedAtRef.current,
+        })
       });
       const data = await safeJson(res, {});
-      if (!res.ok) throw new Error(data.error || "Kon niet opnieuw aanmelden.");
+      if (!res.ok) {
+        setCaptchaResetKey((k) => k + 1);
+        throw new Error(data.error || "Kon niet opnieuw aanmelden.");
+      }
 
       setResubscribed(true);
       setIsUnsubscribed(false);
+      setCaptchaResetKey((k) => k + 1);
       toast.success("U bent weer opnieuw aangemeld voor de nieuwsbrief!");
     } catch (err: any) {
+      setCaptchaResetKey((k) => k + 1);
       toast.error(err.message || "Fout bij opnieuw aanmelden.");
     } finally {
       setResubscribing(false);
@@ -147,6 +166,8 @@ export default function NieuwsbriefAfmelden() {
               </div>
 
               <div className="pt-2 flex flex-col gap-2">
+                <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+                <AntiSpamCaptcha variant="compact" onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
                 <Button
                   variant="outline"
                   onClick={handleResubscribe}

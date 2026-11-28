@@ -20,8 +20,19 @@ import nodemailer from "nodemailer";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import multer from "multer";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import AdmZip from "adm-zip";
+import {
+  initAntiSpamSecret,
+  getClientIp,
+  getPublicCaptchaConfig,
+  issueBuiltinChallenge,
+  verifyAntiSpamSubmission,
+  countUrlsInText,
+  isValidEmailStrict,
+  isValidPhoneStrict,
+  checkDuplicateSubmissionFlood,
+} from "./src/server/antiSpamService.js";
 
 // Safe dynamic sharp helper (avoids crashing server on systems without native libvips)
 let sharpInstance: any = undefined;
@@ -2439,6 +2450,22 @@ async function startServer() {
   app.disable('x-powered-by');
   // Trust first proxy hop (e.g. Cloud Run, reverse proxy) securely without allowing permissive spoofing
   app.set('trust proxy', 1);
+  initAntiSpamSecret(JWT_SECRET);
+
+  // Globale API Overbelasting- & DDoS-bescherming (voorkomt dat burst-verzoeken de server platleggen)
+  const apiFloodLimiter = rateLimit({
+    windowMs: 60 * 1000, // 1 minuut
+    max: 300, // Max 300 API-verzoeken per minuut per IP
+    keyGenerator: (req) => ipKeyGenerator(getClientIp(req)),
+    standardHeaders: true,
+    legacyHeaders: false,
+    skip: (req) => req.originalUrl === "/api/stripe/webhook" || req.originalUrl.startsWith("/api/partner/"),
+    message: {
+      error: "Te veel verzoeken in een kort tijdsbestek. Wacht een moment en probeer het opnieuw.",
+      code: "GLOBAL_RATE_LIMIT_EXCEEDED"
+    }
+  });
+  app.use("/api", apiFloodLimiter);
 
   // Essential Defense-in-Depth HTTP Security Headers
   app.use((req: any, res: any, next: any) => {
@@ -3668,10 +3695,42 @@ async function startServer() {
     next();
   };
 
+  const realIpKeyGenerator = (req: any) => ipKeyGenerator(getClientIp(req));
+
+  // Rate Limiting voor anti-spam challenge ophalen
+  const captchaChallengeLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000, // 10 minuten
+    max: 60,
+    keyGenerator: realIpKeyGenerator,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: "Te veel beveiligingscontroles opgevraagd vanaf dit IP-adres. Wacht enkele minuten.",
+      code: "RATE_LIMIT_EXCEEDED"
+    }
+  });
+
+  // Publiek endpoint om actieve CAPTCHA provider (Cloudflare Turnstile / Google reCAPTCHA / Built-in PoW) op te halen
+  app.get("/api/security/captcha-config", captchaChallengeLimiter, (req: any, res: any) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    return res.json(getPublicCaptchaConfig(req));
+  });
+
+  app.post("/api/security/challenge", captchaChallengeLimiter, (req: any, res: any) => {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    const cfg = getPublicCaptchaConfig(req);
+    return res.json({
+      provider: cfg.provider,
+      powDifficulty: cfg.powDifficulty,
+      challengeToken: cfg.provider === "builtin" ? issueBuiltinChallenge(getClientIp(req)) : null,
+    });
+  });
+
   // Rate Limiting: Max 3 belafspraken per IP per uur ter voorkoming van spam / abuse
   const belafspraakLimiter = rateLimit({
     windowMs: 60 * 60 * 1000, // 1 uur
     max: 3, // Max 3 verzoeken per uur per IP
+    keyGenerator: realIpKeyGenerator,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -3684,10 +3743,24 @@ async function startServer() {
   const contactLimiter = rateLimit({
     windowMs: 30 * 60 * 1000, // 30 minuten
     max: 5,
+    keyGenerator: realIpKeyGenerator,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
       error: "U heeft te veel berichten verstuurd. Probeer het later opnieuw.",
+      code: "RATE_LIMIT_EXCEEDED"
+    }
+  });
+
+  // Rate Limiting: Max 3 artikel-foutmeldingen per IP per 30 minuten
+  const articleErrorLimiter = rateLimit({
+    windowMs: 30 * 60 * 1000, // 30 minuten
+    max: 3,
+    keyGenerator: realIpKeyGenerator,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: "U heeft te veel foutmeldingen ingediend vanaf dit IP-adres. Probeer het over 30 minuten opnieuw.",
       code: "RATE_LIMIT_EXCEEDED"
     }
   });
@@ -3697,6 +3770,7 @@ async function startServer() {
     windowMs: 15 * 60 * 1000, // 15 minuten
     max: 10, // Max 10 mislukte pogingen per IP
     skipSuccessfulRequests: true, // Succesvolle inlogs tellen niet mee tegen de limiet
+    keyGenerator: realIpKeyGenerator,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -3709,6 +3783,7 @@ async function startServer() {
   const forgotPasswordLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minuten
     max: 5,
+    keyGenerator: realIpKeyGenerator,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -3721,6 +3796,7 @@ async function startServer() {
   const registerLimiter = rateLimit({
     windowMs: 60 * 60 * 1000, // 1 uur
     max: 5,
+    keyGenerator: realIpKeyGenerator,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -3733,6 +3809,7 @@ async function startServer() {
   const newsletterLimiter = rateLimit({
     windowMs: 60 * 60 * 1000, // 1 uur
     max: 10,
+    keyGenerator: realIpKeyGenerator,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -3836,6 +3913,11 @@ async function startServer() {
 
   // Auth Routes
   app.post("/api/register", registerLimiter, async (req, res) => {
+    const spamCheck = await verifyAntiSpamSubmission(req);
+    if (!spamCheck.ok) {
+      return res.status(spamCheck.status).json({ error: spamCheck.error, code: spamCheck.code });
+    }
+
     const {
       salutation,
       fullName,
@@ -3848,19 +3930,47 @@ async function startServer() {
       directDebit,
       newsletterSubscribed,
       portalMode,
-      municipality: reqMuni
-    } = req.body;
+    } = req.body || {};
+
+    if (typeof username !== "string" || username.trim().length < 2 || username.trim().length > 100) {
+      return res.status(400).json({ error: "Gebruikersnaam moet tussen de 2 en 100 tekens zijn." });
+    }
+    if (typeof password !== "string" || password.length < 6 || password.length > 200) {
+      return res.status(400).json({ error: "Wachtwoord moet tussen de 6 en 200 tekens zijn." });
+    }
+    if (typeof fullName !== "string" || fullName.trim().length < 2 || fullName.trim().length > 150) {
+      return res.status(400).json({ error: "Vul een geldige volledige naam in (2 tot 150 tekens)." });
+    }
+
+    const cleanUsername = username.trim();
+    const cleanFullName = fullName.trim();
+    const resolvedEmail = (email && typeof email === "string")
+      ? email.trim()
+      : (cleanUsername.includes("@") ? cleanUsername : "");
+
+    if (resolvedEmail && !isValidEmailStrict(resolvedEmail)) {
+      return res.status(400).json({ error: "Vul een geldig e-mailadres in." });
+    }
+
+    const cleanRemarks = typeof remarks === "string" ? remarks.trim().slice(0, 2000) : "";
+    if (countUrlsInText(cleanRemarks) > 2) {
+      return res.status(400).json({ error: "Opmerkingen mogen maximaal 2 weblinks bevatten." });
+    }
+
+    const dupGuard = checkDuplicateSubmissionFlood("register", `${getClientIp(req)}:${cleanUsername}`, 10 * 60 * 1000, 3);
+    if (!dupGuard.ok) {
+      return res.status(429).json({ error: dupGuard.error, code: "DUPLICATE_FLOOD" });
+    }
+
     const isPortalReg = Boolean(portalMode);
     const db = getDb();
-    if (db.users.find((u: any) => u.username === username)) {
+    if (db.users.find((u: any) => (u.username || "").toLowerCase() === cleanUsername.toLowerCase())) {
       return res.status(400).json({ error: "Gebruikersnaam is al in gebruik." });
     }
     const hashedPassword = await bcrypt.hash(password, 10);
     const isFirstUser = db.users.length === 0;
-    const isAdminUser = username === 'admin' || isFirstUser;
-    const resolvedEmail = (email && typeof email === 'string') ? email.trim() : (username.includes('@') ? username : '');
+    const isAdminUser = cleanUsername === 'admin' || isFirstUser;
 
-    const host = String(req.headers.host || "").toLowerCase();
     const assignedMunicipality = "steenwijkerland";
 
     const settings = db.membershipSettings || {
@@ -3879,14 +3989,14 @@ async function startServer() {
 
     const newUser: any = {
       id: Date.now().toString(),
-      salutation, 
-      fullName, 
-      address: address || "", 
-      city: city || "", 
-      username, 
+      salutation: typeof salutation === "string" ? salutation.trim().slice(0, 30) : "",
+      fullName: cleanFullName,
+      address: typeof address === "string" ? address.trim().slice(0, 200) : "",
+      city: typeof city === "string" ? city.trim().slice(0, 100) : "",
+      username: cleanUsername,
       email: resolvedEmail,
-      password: hashedPassword, 
-      remarks, 
+      password: hashedPassword,
+      remarks: cleanRemarks,
       directDebit: Boolean(directDebit),
       newsletterSubscribed: newsletterSubscribed !== undefined ? Boolean(newsletterSubscribed) : true,
       role: isAdminUser ? 'admin' : 'member',
@@ -3978,12 +4088,21 @@ async function startServer() {
   });
 
   const handleLoginLogic = async (req: any, res: any) => {
-    const { username, password, rememberMe } = req.body;
-    if (!username || !password) {
-      return res.status(400).json({ error: "Gebruikersnaam of e-mailadres en wachtwoord zijn verplicht." });
+    // Anti-spam / CAPTCHA / PoW verificatie VOOR bcrypt.compare zodat aanvallers geen CPU kunnen uitputten
+    const spamCheck = await verifyAntiSpamSubmission(req);
+    if (!spamCheck.ok) {
+      return res.status(spamCheck.status).json({ error: spamCheck.error, code: spamCheck.code });
     }
 
-    const identifier = String(username).trim().toLowerCase();
+    const { username, password, rememberMe } = req.body || {};
+    if (typeof username !== "string" || typeof password !== "string" || !username.trim() || !password) {
+      return res.status(400).json({ error: "Gebruikersnaam of e-mailadres en wachtwoord zijn verplicht." });
+    }
+    if (username.length > 150 || password.length > 200) {
+      return res.status(400).json({ error: "Ongeldige lengte van inloggegevens." });
+    }
+
+    const identifier = username.trim().toLowerCase();
     const db = getDb();
     const user = db.users.find((u: any) => {
       const uName = (u.username || "").toLowerCase();
@@ -4617,8 +4736,13 @@ async function startServer() {
 
   // Forgot Password Request Endpoint
   app.post("/api/auth/forgot-password", forgotPasswordLimiter, async (req: any, res: any) => {
-    const { email } = req.body;
-    if (!email || typeof email !== "string" || !email.trim()) {
+    const spamCheck = await verifyAntiSpamSubmission(req);
+    if (!spamCheck.ok) {
+      return res.status(spamCheck.status).json({ error: spamCheck.error, code: spamCheck.code });
+    }
+
+    const { email } = req.body || {};
+    if (!email || typeof email !== "string" || !isValidEmailStrict(email)) {
       return res.status(400).json({ error: "Vul een geldig e-mailadres in." });
     }
 
@@ -7208,13 +7332,25 @@ async function startServer() {
   }
 
   // Public: Subscribe to newsletter
-  app.post("/api/newsletter/subscribe", requireNewsletterEnabled, newsletterLimiter, (req: any, res: any) => {
-    const { email, name } = req.body;
-    if (!email || typeof email !== "string" || !email.includes("@")) {
+  app.post("/api/newsletter/subscribe", requireNewsletterEnabled, newsletterLimiter, async (req: any, res: any) => {
+    const spamCheck = await verifyAntiSpamSubmission(req);
+    if (!spamCheck.ok) {
+      return res.status(spamCheck.status).json({ error: spamCheck.error, code: spamCheck.code });
+    }
+
+    const { email, name } = req.body || {};
+    if (!email || typeof email !== "string" || !isValidEmailStrict(email)) {
       return res.status(400).json({ error: "Vul alstublieft een geldig e-mailadres in." });
     }
 
     const normalized = email.trim().toLowerCase();
+    const cleanName = typeof name === "string" ? name.trim().slice(0, 120) : "";
+
+    const dupGuard = checkDuplicateSubmissionFlood("newsletter", `${getClientIp(req)}:${normalized}`, 10 * 60 * 1000, 3);
+    if (!dupGuard.ok) {
+      return res.status(429).json({ error: dupGuard.error, code: "DUPLICATE_FLOOD" });
+    }
+
     const db = getDb();
     let isNew = false;
 
@@ -7234,13 +7370,13 @@ async function startServer() {
 
     if (existing) {
       existing.unsubscribedAt = null;
-      if (name && typeof name === "string") existing.name = name.trim();
+      if (cleanName) existing.name = cleanName;
     } else {
       isNew = true;
       db.newsletterSubscribers.push({
         id: String(Date.now()),
         email: normalized,
-        name: (name && typeof name === "string") ? name.trim() : "",
+        name: cleanName,
         createdAt: new Date().toISOString(),
         unsubscribedAt: null,
         unsubscribeToken: getUnsubscribeToken(normalized),
@@ -12405,16 +12541,51 @@ async function startServer() {
   });
 
   // Contact Messages Routes
-  // Public endpoint for submitting contact form (met rate limiter)
-  app.post("/api/contact", contactLimiter, (req, res) => {
-    const { name, email, phone, subject, message } = req.body;
-    if (!name || !email || !message) {
-      return res.status(400).json({ error: "Vul alstublieft alle verplichte velden in (naam, e-mail en bericht)." });
+  // Public endpoint for submitting contact form (met rate limiter & anti-spam)
+  app.post("/api/contact", contactLimiter, async (req, res) => {
+    const spamCheck = await verifyAntiSpamSubmission(req);
+    if (!spamCheck.ok) {
+      return res.status(spamCheck.status).json({ error: spamCheck.error, code: spamCheck.code });
     }
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    const { name, email, phone, subject, message } = req.body || {};
+    if (typeof name !== "string" || typeof email !== "string" || typeof message !== "string") {
+      return res.status(400).json({ error: "Ongeldig formulierformaat." });
+    }
+
+    const cleanName = name.trim();
+    const cleanEmail = email.trim();
+    const cleanPhone = typeof phone === "string" ? phone.trim() : "";
+    const cleanSubject = typeof subject === "string" && subject.trim() ? subject.trim() : "Bericht via contactformulier";
+    const cleanMessage = message.trim();
+
+    if (cleanName.length < 2 || cleanName.length > 120) {
+      return res.status(400).json({ error: "Vul een geldige naam in (2 tot 120 tekens)." });
+    }
+    if (!isValidEmailStrict(cleanEmail)) {
       return res.status(400).json({ error: "Vul een geldig e-mailadres in." });
+    }
+    if (cleanPhone && !isValidPhoneStrict(cleanPhone)) {
+      return res.status(400).json({ error: "Vul een geldig telefoonnummer in." });
+    }
+    if (cleanSubject.length > 150) {
+      return res.status(400).json({ error: "Onderwerp mag maximaal 150 tekens bevatten." });
+    }
+    if (cleanMessage.length < 5 || cleanMessage.length > 4000) {
+      return res.status(400).json({ error: "Bericht moet tussen de 5 en 4000 tekens bevatten." });
+    }
+    if (countUrlsInText(cleanMessage) > 2 || countUrlsInText(cleanSubject) > 1) {
+      return res.status(400).json({ error: "Berichten mogen maximaal 2 weblinks bevatten ter voorkoming van spam." });
+    }
+
+    const dupGuard = checkDuplicateSubmissionFlood(
+      "contact",
+      `${cleanEmail.toLowerCase()}:${cleanMessage.slice(0, 120)}`,
+      10 * 60 * 1000,
+      2
+    );
+    if (!dupGuard.ok) {
+      return res.status(429).json({ error: dupGuard.error, code: "DUPLICATE_FLOOD" });
     }
 
     const db = getDb();
@@ -12422,11 +12593,11 @@ async function startServer() {
 
     const newMessage = {
       id: Date.now().toString(),
-      name: String(name).trim(),
-      email: String(email).trim(),
-      phone: phone ? String(phone).trim() : "",
-      subject: subject && String(subject).trim() ? String(subject).trim() : "Bericht via contactformulier",
-      message: String(message).trim(),
+      name: cleanName,
+      email: cleanEmail,
+      phone: cleanPhone,
+      subject: cleanSubject,
+      message: cleanMessage,
       status: "moet nog beantwoord worden",
       createdAt: new Date().toISOString(),
       handledAt: null,
@@ -12441,6 +12612,81 @@ async function startServer() {
       success: true,
       message: "Uw bericht is succesvol verzonden. We nemen zo snel mogelijk contact met u op.",
       data: newMessage
+    });
+  });
+
+  // Public endpoint for reporting an error in a news article (anti-spam + 300 char limit -> lands in contactMessages)
+  app.post("/api/nieuws/report-error", articleErrorLimiter, optionalAuth, async (req: any, res: any) => {
+    const spamCheck = await verifyAntiSpamSubmission(req);
+    if (!spamCheck.ok) {
+      return res.status(spamCheck.status).json({ error: spamCheck.error, code: spamCheck.code });
+    }
+
+    const { articleId, articleTitle, message } = req.body || {};
+    if (typeof message !== "string") {
+      return res.status(400).json({ error: "Ongeldig formulierformaat." });
+    }
+
+    const cleanMessage = message.trim();
+    if (cleanMessage.length < 5 || cleanMessage.length > 300) {
+      return res.status(400).json({ error: "Uw foutmelding moet tussen de 5 en 300 tekens bevatten." });
+    }
+
+    if (countUrlsInText(cleanMessage) > 1) {
+      return res.status(400).json({ error: "Een foutmelding mag maximaal 1 weblink bevatten ter voorkoming van spam." });
+    }
+
+    const safeArticleId = typeof articleId === "string" ? articleId.trim().slice(0, 120) : "";
+    const db = getDb();
+    if (!db.contactMessages) db.contactMessages = [];
+
+    const matchedArticle = safeArticleId && Array.isArray(db.news)
+      ? db.news.find((n: any) => String(n.id) === safeArticleId || String(n.slug || "") === safeArticleId)
+      : null;
+
+    const fallbackTitle = typeof articleTitle === "string" && articleTitle.trim()
+      ? articleTitle.trim().slice(0, 180)
+      : "Nieuwsartikel";
+    const resolvedTitle = matchedArticle?.title ? String(matchedArticle.title).trim().slice(0, 180) : fallbackTitle;
+
+    const clientIp = getClientIp(req);
+    const dupGuard = checkDuplicateSubmissionFlood(
+      "article_error",
+      `${clientIp}:${safeArticleId || resolvedTitle}:${cleanMessage.slice(0, 80)}`,
+      15 * 60 * 1000,
+      2
+    );
+    if (!dupGuard.ok) {
+      return res.status(429).json({ error: dupGuard.error, code: "DUPLICATE_FLOOD" });
+    }
+
+    const reporterName = req.user?.fullName || req.user?.username || "Bezoeker (artikel-foutmelding)";
+    const reporterEmail = (req.user?.email && isValidEmailStrict(String(req.user.email)))
+      ? String(req.user.email).trim()
+      : (req.user?.username && isValidEmailStrict(String(req.user.username)) ? String(req.user.username).trim() : "");
+
+    const newMessage = {
+      id: Date.now().toString(),
+      name: String(reporterName).slice(0, 120),
+      email: reporterEmail,
+      phone: "",
+      subject: `Foutmelding artikel: ${resolvedTitle}`.slice(0, 150),
+      message: `[Foutmelding bij nieuwsartikel]\nArtikel: ${resolvedTitle}${safeArticleId ? `\nLink: /nieuws/${safeArticleId}` : ""}\n\nMelding:\n${cleanMessage}`,
+      source: "article_error_report",
+      articleId: safeArticleId || null,
+      status: "moet nog beantwoord worden",
+      createdAt: new Date().toISOString(),
+      handledAt: null,
+      handledBy: null,
+      notes: ""
+    };
+
+    db.contactMessages.unshift(newMessage);
+    saveDb(db);
+
+    return res.status(201).json({
+      success: true,
+      message: "Bedankt voor uw melding! Deze is doorgestuurd naar ons contactformulier."
     });
   });
 
@@ -12804,21 +13050,66 @@ async function startServer() {
     res.json(personen);
   });
 
-  // Public: Book a new call appointment (met rate limiter tegen spam/abuse)
-  app.post("/api/belafspraken", belafspraakLimiter, (req, res) => {
+  // Public: Book a new call appointment (met rate limiter & anti-spam tegen spam/abuse)
+  app.post("/api/belafspraken", belafspraakLimiter, async (req, res) => {
+    const spamCheck = await verifyAntiSpamSubmission(req);
+    if (!spamCheck.ok) {
+      return res.status(spamCheck.status).json({ error: spamCheck.error, code: spamCheck.code });
+    }
+
+    const body = req.body || {};
+    const { email, fractielidId, fractielidNaam, datum, startTijd, eindTijd, onderwerp } = body;
+    const rawName = body.name ?? body.naam;
+    const rawPhone = body.phone ?? body.telefoon;
+
+    if (typeof rawName !== "string" || rawName.trim().length < 2 || rawName.trim().length > 120) {
+      return res.status(400).json({ error: "Vul een geldige naam in (2 tot 120 tekens)." });
+    }
+    if (typeof rawPhone !== "string" || !isValidPhoneStrict(rawPhone)) {
+      return res.status(400).json({ error: "Vul een geldig telefoonnummer in." });
+    }
+
+    const cleanEmail = typeof email === "string" ? email.trim() : "";
+    if (cleanEmail && !isValidEmailStrict(cleanEmail)) {
+      return res.status(400).json({ error: "Vul een geldig e-mailadres in." });
+    }
+
+    const cleanOnderwerp = typeof onderwerp === "string" ? onderwerp.trim() : "";
+    if (cleanOnderwerp.length > 1000) {
+      return res.status(400).json({ error: "Onderwerp mag maximaal 1000 tekens bevatten." });
+    }
+    if (countUrlsInText(cleanOnderwerp) > 2) {
+      return res.status(400).json({ error: "Toelichting mag maximaal 2 weblinks bevatten." });
+    }
+
+    const resolvedDate = typeof datum === "string" && /^\d{4}-\d{2}-\d{2}$/.test(datum.trim())
+      ? datum.trim()
+      : new Date().toISOString().split("T")[0];
+    const resolvedStart = typeof startTijd === "string" && /^\d{2}:\d{2}$/.test(startTijd.trim())
+      ? startTijd.trim()
+      : "19:00";
+    const resolvedEnd = typeof eindTijd === "string" && /^\d{2}:\d{2}$/.test(eindTijd.trim())
+      ? eindTijd.trim()
+      : "19:30";
+
+    const parsedStart = new Date(`${resolvedDate}T${resolvedStart}:00`);
+    const parsedEnd = new Date(`${resolvedDate}T${resolvedEnd}:00`);
+    if (Number.isNaN(parsedStart.getTime()) || Number.isNaN(parsedEnd.getTime())) {
+      return res.status(400).json({ error: "Ongeldige datum of tijdslot." });
+    }
+
+    const dupGuard = checkDuplicateSubmissionFlood(
+      "belafspraak",
+      `${getClientIp(req)}:${rawPhone.replace(/\D/g, "")}:${resolvedDate}`,
+      15 * 60 * 1000,
+      2
+    );
+    if (!dupGuard.ok) {
+      return res.status(429).json({ error: dupGuard.error, code: "DUPLICATE_FLOOD" });
+    }
+
     const db = getDb();
     if (!db.belafspraken) db.belafspraken = [];
-
-    const { email, fractielidId, fractielidNaam, datum, startTijd, eindTijd, onderwerp } = req.body;
-    const name = req.body.name || req.body.naam;
-    const phone = req.body.phone || req.body.telefoon;
-
-    if (!name || !String(name).trim()) {
-      return res.status(400).json({ error: "Uw naam is verplicht" });
-    }
-    if (!phone || !String(phone).trim()) {
-      return res.status(400).json({ error: "Telefoonnummer is verplicht" });
-    }
 
     // Resolve fractielid
     let chosenFractielid = null;
@@ -12835,19 +13126,15 @@ async function startServer() {
       chosenFractielid = db.fractieleden[0];
     }
 
-    const resolvedDate = datum || new Date().toISOString().split("T")[0];
-    const resolvedStart = startTijd || "19:00";
-    const resolvedEnd = eindTijd || "19:30";
-
     // Create ISO timestamps with timezone preservation
-    const startDateTime = new Date(`${resolvedDate}T${resolvedStart}:00`).toISOString();
-    const endDateTime = new Date(`${resolvedDate}T${resolvedEnd}:00`).toISOString();
+    const startDateTime = parsedStart.toISOString();
+    const endDateTime = parsedEnd.toISOString();
 
     const newBelafspraak = {
       id: "bel-" + Date.now().toString(),
-      name: String(name).trim(),
-      email: email ? String(email).trim() : "",
-      phone: String(phone).trim(),
+      name: rawName.trim(),
+      email: cleanEmail,
+      phone: rawPhone.trim(),
       fractielidId: chosenFractielid?.id || "1",
       fractielidNaam: chosenFractielid ? `${chosenFractielid.name} — ${chosenFractielid.role}` : "Raadslid",
       linkedUserId: chosenFractielid?.linkedUserId || null,
@@ -12857,7 +13144,7 @@ async function startServer() {
       eindTijd: resolvedEnd,
       startDateTime,
       endDateTime,
-      onderwerp: onderwerp ? String(onderwerp).trim() : "",
+      onderwerp: cleanOnderwerp,
       status: "ingepland", // 'ingepland' | 'afgehandeld' | 'nam niet op' | 'niet afgehandeld'
       notitie: "",
       handledAt: null,

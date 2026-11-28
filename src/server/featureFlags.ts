@@ -3,6 +3,7 @@ export interface ModuleFeatureFlags {
   newsletter: boolean;
   ssoDataproducts: boolean;
   councilAuditLogs: boolean;
+  googlePreferredSource: boolean;
 }
 
 export function parseEnvFlag(value: string | undefined, defaultValue = true): boolean {
@@ -24,5 +25,6 @@ export function getFeatureFlags(): ModuleFeatureFlags {
     newsletter: parseEnvFlag(process.env.ENABLE_NEWSLETTER, true),
     ssoDataproducts: parseEnvFlag(process.env.ENABLE_SSO_DATAPRODUCTS, true),
     councilAuditLogs: parseEnvFlag(process.env.ENABLE_COUNCIL_AUDIT_LOGS, true),
+    googlePreferredSource: parseEnvFlag(process.env.ENABLE_GOOGLE_PREFERRED_SOURCE, true),
   };
 }

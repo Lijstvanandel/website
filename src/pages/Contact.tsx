@@ -8,6 +8,7 @@ import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import { BelafspraakDialog } from "@/components/BelafspraakDialog";
 import { ContactFaqSection } from "@/components/ContactFaqSection";
+import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 import { safeJson } from "@/lib/api";
 
 const Contact = () => {
@@ -21,6 +22,10 @@ const Contact = () => {
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [belOpen, setBelOpen] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const [honeypot, setHoneypot] = useState("");
+  const formStartedAtRef = useRef(Date.now());
 
   // Prefill user details if logged in
   useEffect(() => {
@@ -38,6 +43,10 @@ const Contact = () => {
       toast.error("Vul alstublieft alle verplichte velden in (naam, e-mail en bericht).");
       return;
     }
+    if (!captchaToken) {
+      toast.error("Bevestig eerst de beveiligingscontrole ('Ik ben geen robot').");
+      return;
+    }
 
     setLoading(true);
     try {
@@ -50,6 +59,9 @@ const Contact = () => {
           phone: phone.trim(),
           subject: subject.trim() || "Contactbericht via website",
           message: message.trim(),
+          captchaToken,
+          website: honeypot,
+          formStartedAt: formStartedAtRef.current,
         }),
       });
 
@@ -58,10 +70,12 @@ const Contact = () => {
         toast.success("Uw bericht is succesvol verzonden!");
         setSubmitted(true);
       } else {
+        setCaptchaResetKey((k) => k + 1);
         toast.error(data.error || "Er is een fout opgetreden bij het verzenden.");
       }
     } catch (err) {
       console.error("Fout bij verzenden contactformulier:", err);
+      setCaptchaResetKey((k) => k + 1);
       toast.error("Kon bericht niet verzenden. Controleer uw verbinding en probeer het opnieuw.");
     } finally {
       setLoading(false);
@@ -75,6 +89,9 @@ const Contact = () => {
     setPhone("");
     setSubject("");
     setMessage("");
+    setHoneypot("");
+    formStartedAtRef.current = Date.now();
+    setCaptchaResetKey((k) => k + 1);
   };
 
   const scrollToFaq = () => {
@@ -248,6 +265,9 @@ const Contact = () => {
                 {message.length} / 3000 tekens
               </p>
             </div>
+
+            <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+            <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
 
             <Button
               type="submit"

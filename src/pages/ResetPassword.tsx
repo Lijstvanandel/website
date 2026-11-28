@@ -1,10 +1,11 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import { toast } from "sonner";
 import { KeyRound, CheckCircle2, AlertCircle, ArrowLeft, Loader2, Eye, EyeOff, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { safeJson } from "@/lib/api";
+import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 
 export default function ResetPassword() {
   const [searchParams] = useSearchParams();
@@ -18,6 +19,10 @@ export default function ResetPassword() {
   const [requestSuccess, setRequestSuccess] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const [honeypot, setHoneypot] = useState("");
+  const formStartedAtRef = useRef(Date.now());
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,19 +66,32 @@ export default function ResetPassword() {
       toast.error("Vul uw e-mailadres in");
       return;
     }
+    if (!captchaToken) {
+      toast.error("Bevestig eerst de beveiligingscontrole ('Ik ben geen robot').");
+      return;
+    }
     setIsRequesting(true);
     try {
       const res = await fetch("/api/auth/forgot-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: requestEmail.trim() }),
+        body: JSON.stringify({
+          email: requestEmail.trim(),
+          captchaToken,
+          website: honeypot,
+          formStartedAt: formStartedAtRef.current,
+        }),
       });
       const data = await safeJson(res, {});
-      if (!res.ok) throw new Error(data.error || "Kon herstellink niet verzenden");
+      if (!res.ok) {
+        setCaptchaResetKey((k) => k + 1);
+        throw new Error(data.error || "Kon herstellink niet verzenden");
+      }
       setRequestSuccess(true);
       toast.success("Als dit e-mailadres bij ons bekend is, ontvangt u een herstellink.");
     } catch (err: unknown) {
       const error = err as Error;
+      setCaptchaResetKey((k) => k + 1);
       toast.error(error.message || "Er is een fout opgetreden");
     } finally {
       setIsRequesting(false);
@@ -131,6 +149,9 @@ export default function ResetPassword() {
                   <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 </div>
               </div>
+
+              <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+              <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
 
               <Button type="submit" disabled={isRequesting} className="w-full h-11 text-sm font-semibold">
                 {isRequesting ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Versturen...</> : "Verstuur herstellink"}
