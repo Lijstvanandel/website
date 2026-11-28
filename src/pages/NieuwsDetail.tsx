@@ -1447,7 +1447,7 @@ export default function NieuwsDetail() {
                 variant="outline"
                 size="sm"
                 onClick={handleOpenErrorDialog}
-                className="shrink-0 text-xs font-semibold border-accent/40 text-foreground hover:border-accent hover:text-accent"
+                className="shrink-0 text-xs font-semibold border-accent/40 bg-background text-foreground hover:bg-accent/15 hover:border-accent hover:text-foreground cursor-pointer"
               >
                 <Flag className="w-3.5 h-3.5 mr-1.5 text-accent" />
                 Fout melden

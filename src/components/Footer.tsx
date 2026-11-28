@@ -194,7 +194,6 @@ export const Footer = () => {
                 <Mail className="w-4 h-4 text-muted-foreground absolute right-2.5 top-2.5 pointer-events-none" />
               </div>
               <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
-              <AntiSpamCaptcha variant="compact" onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
               <Button
                 type="submit"
                 disabled={loading}
@@ -212,6 +211,7 @@ export const Footer = () => {
                   Nieuwsbrief afmelden
                 </Link>
               </div>
+              <AntiSpamCaptcha variant="compact" onTokenChange={setCaptchaToken} resetKey={captchaResetKey} className="pt-1" />
             </form>
           )}
         </div>
