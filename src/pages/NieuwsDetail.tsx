@@ -31,6 +31,7 @@ import {
   Send,
   FileText,
   Download,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { NewsItem, NewsMediaStats, NewsSourceDocument, getArticleSourceDocuments } from "@/data/news";
@@ -54,7 +55,7 @@ import { hoofdstukken, Hoofdstuk, Standpunt } from "@/data/partijprogramma";
 import { mathToSpeechText, FormattedMathText } from "@/utils/mathRenderer";
 import { GooglePreferredSourceCard } from "@/components/GooglePreferredSourceCard";
 import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
-import { safeJson } from "@/lib/api";
+import { fetchWithAuth, safeJson } from "@/lib/api";
 import { buildCanonicalUrl, stripHtmlForMeta, updateClientSeoHead } from "@/lib/seoHead";
 import { useFeatureFlags } from "@/lib/featureFlags";
 
@@ -200,11 +201,19 @@ export default function NieuwsDetail() {
         user.role === "penningmeester")
   );
 
+  // Strictly 'admin' role only (excludes board roles like voorzitter/secretaris/penningmeester)
+  const isStrictAdminRole = Boolean(
+    isAuthenticated &&
+      user &&
+      String(user.role || "").toLowerCase().trim() === "admin"
+  );
+
   // Audio / Speech synthesis state for accessibility
   const [isPlayingSpeech, setIsPlayingSpeech] = useState<boolean>(false);
   const [isPausedSpeech, setIsPausedSpeech] = useState<boolean>(false);
   const [speechSupported, setSpeechSupported] = useState<boolean>(true);
   const [speechRate, setSpeechRate] = useState<number>(1.0);
+  const [isDownloadingSpeech, setIsDownloadingSpeech] = useState<boolean>(false);
 
   // Fractieleden state voor directe raadslidkoppeling
   const [fractieleden, setFractieleden] = useState<any[]>(DEFAULT_FRACTIELEDEN);
@@ -572,6 +581,27 @@ export default function NieuwsDetail() {
     };
   }, [effectiveRetentionTab, mediaStats, podcastViews]);
 
+  const buildArticleSpeechText = useCallback(() => {
+    if (!article) return "";
+    const titleText = `Nieuwsbericht van Onafhankelijk Steenwijkerland: ${article.title}. `;
+    const authorText = article.authorName ? `Geschreven door ${article.authorName}. ` : "";
+    const contentSource = embeddedDossierText
+      ? `${article.description || ""} ${embeddedDossierText}`
+      : article.content || article.description || "";
+    const rawBody = mathToSpeechText(contentSource);
+    const bodyContent = rawBody
+      .replace(/<h[1-6][^>]*>(.*?)<\/h[1-6]>/gi, "$1. ")
+      .replace(/<li[^>]*>(.*?)<\/li>/gi, "$1. ")
+      .replace(/<p[^>]*>(.*?)<\/p>/gi, "$1. ")
+      .replace(/<[^>]*>/g, " ")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "en")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    return `${titleText} ${authorText} ${bodyContent}`.trim();
+  }, [article, embeddedDossierText]);
+
   const handleToggleSpeech = () => {
     if (!article) return;
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -595,24 +625,7 @@ export default function NieuwsDetail() {
 
     synth.cancel();
 
-    // Prepare clear text for speech synthesis (including embedded HTML dossier text if present)
-    const titleText = `Nieuwsbericht van Onafhankelijk Steenwijkerland: ${article.title}. `;
-    const authorText = article.authorName ? `Geschreven door ${article.authorName}. ` : "";
-    const contentSource = embeddedDossierText
-      ? `${article.description || ""} ${embeddedDossierText}`
-      : article.content || article.description || "";
-    const rawBody = mathToSpeechText(contentSource);
-    const bodyContent = rawBody
-      .replace(/<h[1-6][^>]*>(.*?)<\/h[1-6]>/gi, "$1. ")
-      .replace(/<li[^>]*>(.*?)<\/li>/gi, "$1. ")
-      .replace(/<p[^>]*>(.*?)<\/p>/gi, "$1. ")
-      .replace(/<[^>]*>/g, " ")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&amp;/g, "en")
-      .replace(/\s+/g, " ")
-      .trim();
-
-    const fullText = `${titleText} ${authorText} ${bodyContent}`;
+    const fullText = buildArticleSpeechText();
     const utterance = new SpeechSynthesisUtterance(fullText);
     utterance.lang = "nl-NL";
     utterance.rate = speechRate;
@@ -641,6 +654,47 @@ export default function NieuwsDetail() {
     };
 
     synth.speak(utterance);
+  };
+
+  const handleDownloadSpeechAudio = async () => {
+    if (!article || !isStrictAdminRole || isDownloadingSpeech) return;
+    setIsDownloadingSpeech(true);
+    try {
+      const fullText = buildArticleSpeechText();
+      const res = await fetchWithAuth(`/api/admin/news/${encodeURIComponent(article.id)}/speech-audio`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: fullText }),
+      });
+
+      if (!res.ok) {
+        const errData = await safeJson<any>(res, {});
+        toast.error(errData?.error || "Het afspeelbestand kon niet worden gedownload.");
+        return;
+      }
+
+      const blob = await res.blob();
+      const safeTitle = String(article.title || article.id || "nieuwsbericht")
+        .toLowerCase()
+        .replace(/[^a-z0-9-_]+/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 80) || "nieuwsbericht";
+
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `voorlezen-${safeTitle}.mp3`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success("Afspeelbestand (.mp3) gedownload");
+    } catch {
+      toast.error("Er ging iets mis bij het downloaden van het afspeelbestand.");
+    } finally {
+      setIsDownloadingSpeech(false);
+    }
   };
 
   const handleStopSpeech = () => {
@@ -1311,6 +1365,26 @@ export default function NieuwsDetail() {
                     >
                       {speechRate}x
                     </button>
+
+                    {isStrictAdminRole && (
+                      <button
+                        type="button"
+                        onClick={handleDownloadSpeechAudio}
+                        disabled={isDownloadingSpeech}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-accent/15 text-accent hover:bg-accent hover:text-accent-foreground border border-accent/30 transition-colors disabled:opacity-50 cursor-pointer"
+                        title="Download het voorlees-afspeelbestand (.mp3) (uitsluitend voor admin)"
+                      >
+                        {isDownloadingSpeech ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" /> Genereren...
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-3.5 h-3.5" /> Download audio
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

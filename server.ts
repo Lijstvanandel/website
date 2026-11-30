@@ -9974,6 +9974,161 @@ async function startServer() {
     res.json({ success: true, sourceDocuments: remainingDocs, article: db.news[index] });
   });
 
+  // Generate & download spoken accessibility audio (.mp3) for a news article (strictly 'admin' role only)
+  app.post("/api/admin/news/:id/speech-audio", requireAuth, async (req: any, res: any) => {
+    try {
+      const role = String(req.user?.role || "").toLowerCase().trim();
+      if (role !== "admin") {
+        return res.status(403).json({
+          error: "Toegang geweigerd: het downloaden van het voorleesbestand is uitsluitend beschikbaar voor de rol 'admin'.",
+        });
+      }
+
+      const db = getDb();
+      const targetId = decodeURIComponent(String(req.params.id || "")).trim();
+      const article = (db.news || []).find(
+        (n: any) =>
+          String(n.id) === targetId ||
+          String(n.slug || "") === targetId ||
+          slugify(String(n.title || "")) === targetId
+      );
+
+      if (!article) {
+        return res.status(404).json({ error: "Nieuwsbericht niet gevonden" });
+      }
+
+      const providedText = typeof req.body?.text === "string" ? req.body.text.trim() : "";
+      let fullText = providedText;
+
+      if (!fullText) {
+        const titleText = `Nieuwsbericht van Onafhankelijk Steenwijkerland: ${article.title || ""}. `;
+        const authorText = article.authorName ? `Geschreven door ${article.authorName}. ` : "";
+        const rawBody = `${article.description || article.excerpt || ""} ${article.content || ""}`
+          .replace(/<h[1-6][^>]*>(.*?)<\/h[1-6]>/gi, "$1. ")
+          .replace(/<li[^>]*>(.*?)<\/li>/gi, "$1. ")
+          .replace(/<p[^>]*>(.*?)<\/p>/gi, "$1. ")
+          .replace(/<[^>]*>/g, " ")
+          .replace(/&nbsp;/g, " ")
+          .replace(/&amp;/g, "en")
+          .replace(/\s+/g, " ")
+          .trim();
+        fullText = `${titleText}${authorText}${rawBody}`.trim();
+      }
+
+      // Cap length for safety while accommodating long articles
+      fullText = fullText.replace(/\s+/g, " ").trim().slice(0, 50000);
+      if (!fullText) {
+        return res.status(400).json({ error: "Geen voorleestekst beschikbaar voor dit artikel." });
+      }
+
+      // Split text into natural sentence/clause/word chunks of <= 180 characters
+      const MAX_CHUNK_LEN = 180;
+      const chunks: string[] = [];
+      const sentences = fullText.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [fullText];
+      let currentChunk = "";
+
+      const pushWords = (segment: string) => {
+        const words = segment.trim().split(/\s+/);
+        for (const word of words) {
+          if (!word) continue;
+          if (word.length > MAX_CHUNK_LEN) {
+            if (currentChunk) {
+              chunks.push(currentChunk.trim());
+              currentChunk = "";
+            }
+            for (let i = 0; i < word.length; i += MAX_CHUNK_LEN) {
+              chunks.push(word.slice(i, i + MAX_CHUNK_LEN));
+            }
+            continue;
+          }
+          if ((currentChunk + " " + word).trim().length <= MAX_CHUNK_LEN) {
+            currentChunk = (currentChunk + " " + word).trim();
+          } else {
+            if (currentChunk) chunks.push(currentChunk.trim());
+            currentChunk = word;
+          }
+        }
+      };
+
+      for (const sentence of sentences) {
+        const trimmed = sentence.trim();
+        if (!trimmed) continue;
+        if (trimmed.length <= MAX_CHUNK_LEN) {
+          if ((currentChunk + " " + trimmed).trim().length <= MAX_CHUNK_LEN) {
+            currentChunk = (currentChunk + " " + trimmed).trim();
+          } else {
+            if (currentChunk) chunks.push(currentChunk.trim());
+            currentChunk = trimmed;
+          }
+        } else {
+          // Split long sentences on clauses first
+          const clauses = trimmed.match(/[^,;—–:]+[,;—–:]+|[^,;—–:]+$/g) || [trimmed];
+          for (const clause of clauses) {
+            const cTrimmed = clause.trim();
+            if (!cTrimmed) continue;
+            if (cTrimmed.length <= MAX_CHUNK_LEN) {
+              if ((currentChunk + " " + cTrimmed).trim().length <= MAX_CHUNK_LEN) {
+                currentChunk = (currentChunk + " " + cTrimmed).trim();
+              } else {
+                if (currentChunk) chunks.push(currentChunk.trim());
+                currentChunk = cTrimmed;
+              }
+            } else {
+              pushWords(cTrimmed);
+            }
+          }
+        }
+      }
+      if (currentChunk.trim()) {
+        chunks.push(currentChunk.trim());
+      }
+
+      const audioBuffers: Buffer[] = new Array(chunks.length);
+      const BATCH_SIZE = 4;
+
+      for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
+        const batch = chunks.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          batch.map(async (chunkText, batchIdx) => {
+            const ttsUrl = `https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=nl&client=gtx&q=${encodeURIComponent(
+              chunkText
+            )}`;
+            const ttsRes = await fetch(ttsUrl, {
+              headers: {
+                "User-Agent":
+                  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+              },
+            });
+            if (!ttsRes.ok) {
+              throw new Error(`TTS segment ${i + batchIdx + 1} mislukt (HTTP ${ttsRes.status})`);
+            }
+            const arrBuf = await ttsRes.arrayBuffer();
+            audioBuffers[i + batchIdx] = Buffer.from(arrBuf);
+          })
+        );
+      }
+
+      const combinedMp3 = Buffer.concat(audioBuffers.filter(Boolean));
+      const safeSlug =
+        slugify(String(article.title || article.id || "nieuwsbericht"))
+          .replace(/[^a-z0-9-_]/gi, "-")
+          .replace(/-+/g, "-")
+          .replace(/^-|-$/g, "")
+          .slice(0, 80) || "nieuwsbericht";
+
+      res.setHeader("Content-Type", "audio/mpeg");
+      res.setHeader("Content-Length", String(combinedMp3.length));
+      res.setHeader("Content-Disposition", `attachment; filename="voorlezen-${safeSlug}.mp3"`);
+      res.setHeader("Cache-Control", "no-store");
+      return res.send(combinedMp3);
+    } catch (err: any) {
+      console.error("Fout bij genereren van voorlees-audiobestand:", err);
+      return res.status(500).json({
+        error: "Het voorleesbestand kon momenteel niet worden gegenereerd. Probeer het opnieuw.",
+      });
+    }
+  });
+
   // Track / increment podcast view/play count
   app.post("/api/news/:id/podcast-view", (req: any, res: any) => {
     const db = getDb();
