@@ -52,7 +52,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { hoofdstukken, Hoofdstuk, Standpunt } from "@/data/partijprogramma";
-import { mathToSpeechText, FormattedMathText } from "@/utils/mathRenderer";
+import { FormattedMathText } from "@/utils/mathRenderer";
+import {
+  buildArticleSpeechNarration,
+  extractEmbeddedInteractiveArticleSrc,
+  extractReadableSpeechFromHtml,
+} from "@/utils/articleSpeech";
 import { GooglePreferredSourceCard } from "@/components/GooglePreferredSourceCard";
 import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 import { fetchWithAuth, safeJson } from "@/lib/api";
@@ -508,14 +513,15 @@ export default function NieuwsDetail() {
       return;
     }
 
-    const srcMatch = c.match(/data-src=["']([^"']+\.html?)["']/i);
-    if (srcMatch && srcMatch[1]) {
+    // Only fetch external HTML when it is explicitly an interactive article/dossier embed,
+    // NOT an interactive map, chart, or data visualization widget.
+    const interactiveArticleSrc = extractEmbeddedInteractiveArticleSrc(c);
+    if (interactiveArticleSrc) {
       let isMounted = true;
-      const cleanSrc = srcMatch[1].trim();
       const targetUrl =
-        cleanSrc.startsWith("/uploads/")
-          ? `/api/dataproduct/view?file=${encodeURIComponent(cleanSrc)}`
-          : cleanSrc;
+        interactiveArticleSrc.startsWith("/uploads/")
+          ? `/api/dataproduct/view?file=${encodeURIComponent(interactiveArticleSrc)}`
+          : interactiveArticleSrc;
 
       fetch(targetUrl)
         .then((res) => (res.ok ? res.text() : ""))
@@ -532,16 +538,17 @@ export default function NieuwsDetail() {
     }
   }, [article?.content]);
 
-  // Calculate reading time (including embedded HTML dossier content)
+  // Calculate reading time from actual article prose (excluding map/chart dataproduct HTML and hidden source popups)
   const readingMinutes = useMemo(() => {
     if (!article) return 1;
-    const rawContentWithoutPlaceholder = (article.content || "").replace(
-      /<div[^>]*data-dataproduct=["']true["'][^>]*>[\s\S]*?<\/div>/gi,
-      " "
-    );
-    const cleanText = `${article.title || ""} ${article.description || article.excerpt || ""} ${rawContentWithoutPlaceholder} ${embeddedDossierText}`;
-    const plainText = cleanText.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-    const wordCount = plainText ? plainText.split(/\s+/).length : 0;
+    const isFullDoc = /<!doctype/i.test(article.content || "") || /<html/i.test(article.content || "");
+    const proseContent = isFullDoc
+      ? embeddedDossierText || extractReadableSpeechFromHtml(article.content || "")
+      : extractReadableSpeechFromHtml(article.content || "") || embeddedDossierText;
+    const cleanText = `${article.title || ""} ${extractReadableSpeechFromHtml(
+      article.description || article.excerpt || ""
+    )} ${proseContent}`.trim();
+    const wordCount = cleanText ? cleanText.split(/\s+/).filter(Boolean).length : 0;
     return Math.max(1, Math.ceil(wordCount / 200));
   }, [article, embeddedDossierText]);
 
@@ -583,23 +590,7 @@ export default function NieuwsDetail() {
 
   const buildArticleSpeechText = useCallback(() => {
     if (!article) return "";
-    const titleText = `Nieuwsbericht van Onafhankelijk Steenwijkerland: ${article.title}. `;
-    const authorText = article.authorName ? `Geschreven door ${article.authorName}. ` : "";
-    const contentSource = embeddedDossierText
-      ? `${article.description || ""} ${embeddedDossierText}`
-      : article.content || article.description || "";
-    const rawBody = mathToSpeechText(contentSource);
-    const bodyContent = rawBody
-      .replace(/<h[1-6][^>]*>(.*?)<\/h[1-6]>/gi, "$1. ")
-      .replace(/<li[^>]*>(.*?)<\/li>/gi, "$1. ")
-      .replace(/<p[^>]*>(.*?)<\/p>/gi, "$1. ")
-      .replace(/<[^>]*>/g, " ")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&amp;/g, "en")
-      .replace(/\s+/g, " ")
-      .trim();
-
-    return `${titleText} ${authorText} ${bodyContent}`.trim();
+    return buildArticleSpeechNarration(article, embeddedDossierText);
   }, [article, embeddedDossierText]);
 
   const handleToggleSpeech = () => {

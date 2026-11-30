@@ -132,34 +132,99 @@ function readLocalDataproductText(rawSrc: string, cache: Map<string, string>): s
   return extracted;
 }
 
+function stripBalancedHtmlBlocksServer(
+  html: string,
+  tagName: string,
+  matcher: (openTag: string) => boolean
+): string {
+  if (!html) return "";
+  const tokenRegex = new RegExp(`<\\/?${tagName}\\b[^>]*>`, "gi");
+  let out = "";
+  let cursor = 0;
+  let depth = 0;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRegex.exec(html)) !== null) {
+    const token = m[0];
+    const isClosing = token.startsWith("</");
+    const isSelfClosing = token.endsWith("/>");
+    if (depth === 0) {
+      if (!isClosing && matcher(token)) {
+        out += html.slice(cursor, m.index) + " ";
+        cursor = m.index + token.length;
+        if (!isSelfClosing) depth = 1;
+      }
+    } else if (isClosing) {
+      depth--;
+      if (depth === 0) cursor = m.index + token.length;
+    } else if (!isSelfClosing) {
+      depth++;
+    }
+  }
+  if (depth === 0) out += html.slice(cursor);
+  return out;
+}
+
+function extractInteractiveArticleSrcServer(html: string): string | null {
+  const tagRegex = /<div\b[^>]*data-dataproduct=["']true["'][^>]*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tagRegex.exec(html)) !== null) {
+    const openTag = m[0];
+    const typeMatch = openTag.match(/data-type=["']([^"']+)["']/i);
+    const dpType = typeMatch ? typeMatch[1].toLowerCase().trim() : "";
+    if (dpType === "article" || dpType === "interactive_article") {
+      const srcMatch = openTag.match(/data-src=["']([^"']+\.html?)["']/i);
+      if (srcMatch && srcMatch[1]) return srcMatch[1].trim();
+    }
+  }
+  return null;
+}
+
 function computeArticleReadingTimeStats(
   article: any,
   dossierTextCache: Map<string, string>
 ): { readingTimeMinutes: number; wordCount: number } {
   const contentStr = typeof article?.content === "string" ? article.content : "";
   let embeddedDossierText = "";
+  const isFullDoc = /<!doctype/i.test(contentStr) || /<html/i.test(contentStr);
 
   if (contentStr) {
-    if (/<!doctype/i.test(contentStr) || /<html/i.test(contentStr)) {
+    if (isFullDoc) {
       embeddedDossierText = extractDossierTextFromHtml(contentStr);
     } else {
-      const srcMatch = contentStr.match(/data-src=["']([^"']+\.html?)["']/i);
-      if (srcMatch && srcMatch[1]) {
-        const cleanSrc = srcMatch[1].trim();
-        if (cleanSrc.startsWith("/uploads/") || cleanSrc.startsWith("uploads/")) {
-          embeddedDossierText = readLocalDataproductText(cleanSrc, dossierTextCache);
-        }
+      const interactiveSrc = extractInteractiveArticleSrcServer(contentStr);
+      if (
+        interactiveSrc &&
+        (interactiveSrc.startsWith("/uploads/") || interactiveSrc.startsWith("uploads/"))
+      ) {
+        embeddedDossierText = readLocalDataproductText(interactiveSrc, dossierTextCache);
       }
     }
   }
 
-  const rawContentWithoutPlaceholder = contentStr.replace(
-    /<div[^>]*data-dataproduct=["']true["'][^>]*>[\s\S]*?<\/div>/gi,
-    " "
-  );
-  const cleanText = `${article?.title || ""} ${article?.description || article?.excerpt || ""} ${rawContentWithoutPlaceholder} ${embeddedDossierText}`;
+  let cleanedContent = isFullDoc
+    ? ""
+    : stripBalancedHtmlBlocksServer(contentStr, "div", (t) =>
+        /data-dataproduct\s*=|data-product-container|dataproduct-embed|interactive-dataproduct|token-source__card|sidenote-card|infocard-card|infocard-content|\bhidden\b/i.test(
+          t
+        )
+      );
+  cleanedContent = stripBalancedHtmlBlocksServer(cleanedContent, "span", (t) =>
+    /token-source__card|sidenote-card|infocard-card|infocard-content|\bhidden\b/i.test(t)
+  )
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<button[\s\S]*?<\/button>/gi, " ")
+    .replace(/<details[\s\S]*?<\/details>/gi, " ");
+
+  const proseContent = isFullDoc
+    ? embeddedDossierText
+    : cleanedContent.replace(/<[^>]*>/g, " ").trim() || embeddedDossierText;
+
+  const cleanText = `${article?.title || ""} ${article?.description || article?.excerpt || ""} ${proseContent}`;
   const plainText = cleanText.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-  const wordCount = plainText ? plainText.split(/\s+/).length : 0;
+  const wordCount = plainText ? plainText.split(/\s+/).filter(Boolean).length : 0;
   const readingTimeMinutes = Math.max(1, Math.ceil(wordCount / 200));
   return { readingTimeMinutes, wordCount };
 }

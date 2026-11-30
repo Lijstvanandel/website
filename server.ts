@@ -9997,22 +9997,93 @@ async function startServer() {
         return res.status(404).json({ error: "Nieuwsbericht niet gevonden" });
       }
 
+      const stripBalancedTagBlocks = (
+        html: string,
+        tagName: string,
+        matcher: (openTag: string) => boolean
+      ): string => {
+        if (!html) return "";
+        const tokenRegex = new RegExp(`<\\/?${tagName}\\b[^>]*>`, "gi");
+        let out = "";
+        let cursor = 0;
+        let depth = 0;
+        let m: RegExpExecArray | null;
+        while ((m = tokenRegex.exec(html)) !== null) {
+          const token = m[0];
+          const isClosing = token.startsWith("</");
+          const isSelfClosing = token.endsWith("/>");
+          if (depth === 0) {
+            if (!isClosing && matcher(token)) {
+              out += html.slice(cursor, m.index) + " ";
+              cursor = m.index + token.length;
+              if (!isSelfClosing) depth = 1;
+            }
+          } else if (isClosing) {
+            depth--;
+            if (depth === 0) cursor = m.index + token.length;
+          } else if (!isSelfClosing) {
+            depth++;
+          }
+        }
+        if (depth === 0) out += html.slice(cursor);
+        return out;
+      };
+
+      const cleanHtmlForSpeech = (rawHtml: string): string => {
+        let s = stripBalancedTagBlocks(rawHtml, "div", (t) =>
+          /data-dataproduct\s*=|data-product-container|dataproduct-embed|interactive-dataproduct|token-source__card|sidenote-card|infocard-card|infocard-content|\bhidden\b/i.test(
+            t
+          )
+        );
+        s = stripBalancedTagBlocks(s, "span", (t) =>
+          /token-source__card|sidenote-card|infocard-card|infocard-content|\bhidden\b/i.test(t)
+        );
+        return s
+          .replace(/<iframe[\s\S]*?<\/iframe>/gi, " ")
+          .replace(/<script[\s\S]*?<\/script>/gi, " ")
+          .replace(/<style[\s\S]*?<\/style>/gi, " ")
+          .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+          .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+          .replace(/<button[\s\S]*?<\/button>/gi, " ")
+          .replace(/<nav[\s\S]*?<\/nav>/gi, " ")
+          .replace(/<details[\s\S]*?<\/details>/gi, " ")
+          .replace(/<sup[^>]*class=["'][^"']*token-source__star[^"']*["'][^>]*>[\s\S]*?<\/sup>/gi, "")
+          .replace(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi, "$1. ")
+          .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, "$1. ")
+          .replace(/<p[^>]*>([\s\S]*?)<\/p>/gi, "$1. ")
+          .replace(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/gi, "$1. ")
+          .replace(/<[^>]*>/g, " ")
+          .replace(/&nbsp;/gi, " ")
+          .replace(/&amp;/gi, "en")
+          .replace(/&rsquo;|&lsquo;|&#8217;|&#39;/gi, "'")
+          .replace(/&ldquo;|&rdquo;|&quot;/gi, '"')
+          .replace(/&mdash;|&ndash;/gi, " — ")
+          .replace(/&euro;/gi, "€")
+          .replace(/&hellip;/gi, "...")
+          .replace(/[↗↘▲▼▴▾✕✖★☆]/g, " ")
+          .replace(/\[dataproduct:[^\]]*\]/gi, " ")
+          .replace(/\s+([.,!?;:])/g, "$1")
+          .replace(/([.!?])\s*\./g, "$1")
+          .replace(/\s+/g, " ")
+          .trim();
+      };
+
       const providedText = typeof req.body?.text === "string" ? req.body.text.trim() : "";
       let fullText = providedText;
 
       if (!fullText) {
         const titleText = `Nieuwsbericht van Onafhankelijk Steenwijkerland: ${article.title || ""}. `;
-        const authorText = article.authorName ? `Geschreven door ${article.authorName}. ` : "";
-        const rawBody = `${article.description || article.excerpt || ""} ${article.content || ""}`
-          .replace(/<h[1-6][^>]*>(.*?)<\/h[1-6]>/gi, "$1. ")
-          .replace(/<li[^>]*>(.*?)<\/li>/gi, "$1. ")
-          .replace(/<p[^>]*>(.*?)<\/p>/gi, "$1. ")
-          .replace(/<[^>]*>/g, " ")
-          .replace(/&nbsp;/g, " ")
-          .replace(/&amp;/g, "en")
-          .replace(/\s+/g, " ")
-          .trim();
-        fullText = `${titleText}${authorText}${rawBody}`.trim();
+        const rawAuthor = String(article.authorName || "").trim();
+        const authorText =
+          rawAuthor && !rawAuthor.toLowerCase().startsWith("tempadmin")
+            ? `Geschreven door ${rawAuthor}. `
+            : "";
+        const leadText = cleanHtmlForSpeech(String(article.description || article.excerpt || ""));
+        const bodyText = cleanHtmlForSpeech(String(article.content || ""));
+        const normLead = leadText.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 60);
+        const normBody = bodyText.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 80);
+        const includeLead = leadText && (!normLead || !normBody.startsWith(normLead));
+        fullText = `${titleText}${authorText}${includeLead ? `${leadText} ` : ""}${bodyText}`.trim();
       }
 
       // Cap length for safety while accommodating long articles
