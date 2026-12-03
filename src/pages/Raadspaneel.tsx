@@ -1571,16 +1571,20 @@ export default function Raadspaneel() {
 
   const handleExportTopicZip = async (topic: CouncilAgendaTopic) => {
     if (!token) return;
-    if (!topic.documents || topic.documents.length === 0) {
-      toast.info("Dit onderwerp bevat geen documenten om te downloaden.");
+    const hasAgendaDocs = Boolean(topic.documents && topic.documents.length > 0);
+    const hasSupportDossier = Boolean(topic.compiledDossier);
+    if (!hasAgendaDocs && !hasSupportDossier) {
+      toast.info("Dit onderwerp bevat geen documenten of steundossier om te downloaden.");
       return;
     }
 
     setExportingTopicZipId(topic.id);
-    const toastId = toast.loading(`ZIP archief voor "${topic.title.slice(0, 30)}..." samenstellen...`);
+    const toastId = toast.loading(
+      `ZIP-archief (stukken, steundossier & standpuntenoverzicht) voor "${topic.title.slice(0, 30)}..." samenstellen...`
+    );
 
     try {
-      const res = await fetch(`/api/council/topics/${topic.id}/export-zip`, {
+      const res = await fetch(`/api/council/topics/${encodeURIComponent(topic.id)}/export-zip`, {
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -1596,6 +1600,11 @@ export default function Raadspaneel() {
         }
         throw new Error(errMessage);
       }
+
+      const agendaDocsCount = Number(res.headers.get("X-Export-Agenda-Docs")) || (topic.documents?.length || 0);
+      const supportDocsCount =
+        Number(res.headers.get("X-Export-Support-Docs")) ||
+        (topic.compiledDossier?.gefilterdeDocumenten?.length || 0);
 
       const blob = await res.blob();
       const contentDisposition = res.headers.get("Content-Disposition");
@@ -1618,7 +1627,12 @@ export default function Raadspaneel() {
       document.body.removeChild(a);
       window.URL.revokeObjectURL(downloadUrl);
 
-      toast.success(`ZIP-archief met ${topic.documents.length} document(en) gedownload!`, { id: toastId });
+      const supportPart =
+        supportDocsCount > 0 ? ` + ${supportDocsCount} steundossierbestand(en)` : "";
+      toast.success(
+        `ZIP-archief met ${agendaDocsCount} agendastuk(ken)${supportPart} en standpuntenoverzicht gedownload!`,
+        { id: toastId }
+      );
     } catch (err: any) {
       console.error("[EXPORT TOPIC ZIP ERROR]:", err);
       toast.error(err.message || "Fout bij downloaden van ZIP archief", { id: toastId });
@@ -3194,14 +3208,14 @@ export default function Raadspaneel() {
                       )}
                     </h3>
                     <div className="flex items-center gap-2">
-                      {(selectedTopic.documents || []).length > 0 && (
+                      {((selectedTopic.documents || []).length > 0 || Boolean(selectedTopic.compiledDossier)) && (
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() => handleExportTopicZip(selectedTopic)}
                           disabled={exportingTopicZipId === selectedTopic.id}
                           className="h-7 px-2.5 text-xs rounded-lg border-border hover:border-accent/40 bg-card hover:bg-muted text-foreground flex items-center gap-1.5 transition-all shadow-2xs"
-                          title="Download alle documenten in 1 ZIP archief"
+                          title="Download alle agendastukken, steundossierbestanden en het standpuntenoverzicht per document in 1 ZIP-archief"
                         >
                           <Download className={`w-3.5 h-3.5 text-accent ${exportingTopicZipId === selectedTopic.id ? "animate-bounce" : ""}`} />
                           <span className="font-medium text-[11.5px]">{exportingTopicZipId === selectedTopic.id ? "Inpakken..." : "Download alles (.zip)"}</span>
