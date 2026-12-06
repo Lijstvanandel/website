@@ -1,6 +1,11 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Play } from "lucide-react";
 import { getVideoThumbnailFallbackUrl } from "@/lib/videoUtils";
+import {
+  createVideoEngagementController,
+  deriveFallbackVideoId,
+  type VideoEngagementController,
+} from "@/lib/contentTracker";
 
 interface VideoPlayerProps {
   url?: string;
@@ -9,6 +14,8 @@ interface VideoPlayerProps {
   poster?: string;
   videoId?: string;
   memberId?: string;
+  visitToken?: string;
+  disableTracking?: boolean;
 }
 
 function parseVideoUrl(rawUrl?: string): {
@@ -64,10 +71,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   poster,
   videoId,
   memberId,
+  visitToken,
+  disableTracking = false,
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [activePoster, setActivePoster] = useState<string | undefined>(poster);
   const [didFallback, setDidFallback] = useState(false);
+  const trackerRef = useRef<VideoEngagementController | null>(null);
 
   useEffect(() => {
     setActivePoster(poster);
@@ -75,6 +85,27 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [poster]);
 
   const { type, src } = parseVideoUrl(url);
+  const effectiveVideoId = videoId || deriveFallbackVideoId(url, title, memberId);
+
+  // Start AVG-safe video engagement tracker once user initiates playback
+  useEffect(() => {
+    if (!isPlaying || disableTracking || !src) return;
+
+    const controller = createVideoEngagementController({
+      videoId: effectiveVideoId,
+      title,
+      memberId,
+      visitToken,
+      isEmbedPlayer: type === "youtube" || type === "vimeo",
+    });
+    trackerRef.current = controller;
+    controller.markPlayStarted();
+
+    return () => {
+      controller.destroy();
+      trackerRef.current = null;
+    };
+  }, [isPlaying, disableTracking, effectiveVideoId, title, memberId, visitToken, type, src]);
 
   if (!src) {
     return (
@@ -176,6 +207,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         playsInline
         preload="auto"
         poster={poster}
+        onPlay={() => trackerRef.current?.markPlayingState(true)}
+        onPause={() => trackerRef.current?.markPlayingState(false)}
+        onTimeUpdate={(e) => {
+          const el = e.currentTarget;
+          trackerRef.current?.reportPlaybackProgress(el.currentTime, el.duration);
+        }}
+        onEnded={() => trackerRef.current?.markEnded()}
         className="w-full h-full object-cover"
       >
         <p className="text-xs text-white p-4">

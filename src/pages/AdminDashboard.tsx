@@ -113,6 +113,7 @@ import { PerformanceLogsManager } from "@/components/admin/PerformanceLogsManage
 import { LoginBenefitsManager } from "@/components/admin/LoginBenefitsManager";
 import { SsoAnalyticsManager } from "@/components/admin/SsoAnalyticsManager";
 import { SpeerpuntenManager } from "@/components/admin/SpeerpuntenManager";
+import { ContentAnalyticsManager } from "@/components/admin/ContentAnalyticsManager";
 import { safeJson } from "@/lib/api";
 import { useFeatureFlags } from "@/lib/featureFlags";
 import { WIJKEN_EN_KERNEN } from "@/data/wijken";
@@ -2689,6 +2690,9 @@ export default function AdminDashboard() {
           <TabsTrigger value="videos" className="gap-2 text-xs">
             <Video className="w-4 h-4" /> Video's
           </TabsTrigger>
+          <TabsTrigger value="content-analytics" className="gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+            <BarChart3 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> Bereik &amp; Kijkcijfers (AVG)
+          </TabsTrigger>
           {features.podcasts && (
             <TabsTrigger value="podcasts" className="gap-2 text-xs font-semibold text-purple-600 dark:text-purple-400">
               <Headphones className="w-4 h-4 text-purple-600 dark:text-purple-400" /> Podcasts
@@ -4408,6 +4412,7 @@ export default function AdminDashboard() {
                         <VideoPlayer
                           url={v.videoUrl}
                           poster={getVideoThumbnail(v.videoUrl, v.thumbnailUrl, v.id, v.fractieledenIds?.[0]) || `/api/videos/${v.id}/thumbnail.jpg?personId=${encodeURIComponent(v.fractieledenIds?.[0] || "")}`}
+                          disableTracking
                           className="w-full h-full"
                         />
                       </div>
@@ -7262,6 +7267,11 @@ export default function AdminDashboard() {
         {/* BEZOEKERS LAADTIJDEN & DIAGNOSTIEK */}
         <TabsContent value="performance">
           <PerformanceLogsManager />
+        </TabsContent>
+
+        {/* BEREIK & KIJKCIJFERS (AVG-PROOF VIDEO'S & ARTIKELEN) */}
+        <TabsContent value="content-analytics">
+          <ContentAnalyticsManager token={token || effectiveToken} />
         </TabsContent>
 
         {/* INLOGPAGINA (/LOGIN) AFBEELDINGEN, VOORDELEN & CARROUSEL BEHEER */}

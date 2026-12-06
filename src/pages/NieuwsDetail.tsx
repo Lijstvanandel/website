@@ -58,6 +58,11 @@ import {
   extractEmbeddedInteractiveArticleSrc,
   extractReadableSpeechFromHtml,
 } from "@/utils/articleSpeech";
+import {
+  startArticleEngagementTracker,
+  createVideoEngagementController,
+  type VideoEngagementController,
+} from "@/lib/contentTracker";
 import { GooglePreferredSourceCard } from "@/components/GooglePreferredSourceCard";
 import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 import { fetchWithAuth, safeJson } from "@/lib/api";
@@ -195,6 +200,7 @@ export default function NieuwsDetail() {
   const [mediaStats, setMediaStats] = useState<NewsMediaStats | null>(null);
   const [activeRetentionTab, setActiveRetentionTab] = useState<"podcast" | "video">("podcast");
   const trackedMilestonesRef = useRef<Set<string>>(new Set());
+  const mainVideoTrackerRef = useRef<VideoEngagementController | null>(null);
 
   // Is current viewer an administrator/beheerder?
   const isAdmin = Boolean(
@@ -401,10 +407,42 @@ export default function NieuwsDetail() {
     if (ratio >= 0.98) recordMilestone("podcast", "p100");
   };
 
+  // AVG-vriendelijke bezoeker- en leestijdmeting voor dit nieuwsartikel (zonder cookies/IP-opslag)
+  useEffect(() => {
+    if (!article?.id) return;
+    return startArticleEngagementTracker({
+      articleId: article.id,
+      title: article.title,
+    });
+  }, [article?.id, article?.title]);
+
+  // Cleanup hoofdvideo-tracker bij artikelwissel of sluiten
+  useEffect(() => {
+    return () => {
+      if (mainVideoTrackerRef.current) {
+        mainVideoTrackerRef.current.destroy();
+        mainVideoTrackerRef.current = null;
+      }
+    };
+  }, [article?.id]);
+
+  const ensureMainVideoTracker = useCallback((): VideoEngagementController | null => {
+    if (!article?.id) return null;
+    if (!mainVideoTrackerRef.current) {
+      mainVideoTrackerRef.current = createVideoEngagementController({
+        videoId: `news-video-${article.id}`,
+        title: article.videoTitle || article.title,
+        memberId: authorMember?.id || article.authorId || undefined,
+      });
+    }
+    return mainVideoTrackerRef.current;
+  }, [article?.id, article?.videoTitle, article?.title, article?.authorId, authorMember?.id]);
+
   // Video element time tracking (25%, 50%, 75%, 100%)
   const handleVideoTimeUpdate = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     const el = e.currentTarget;
     if (!el.duration || isNaN(el.duration)) return;
+    mainVideoTrackerRef.current?.reportPlaybackProgress(el.currentTime, el.duration);
     const ratio = el.currentTime / el.duration;
     if (ratio >= 0.25) recordMilestone("video", "p25");
     if (ratio >= 0.5) recordMilestone("video", "p50");
@@ -414,37 +452,56 @@ export default function NieuwsDetail() {
 
   // Attach progress tracking to any videos embedded in HTML article content
   useEffect(() => {
-    if (!articleContentRef.current) return;
+    if (!articleContentRef.current || !article?.id) return;
     const embeddedVideos = articleContentRef.current.querySelectorAll("video");
     const cleanupFns: Array<() => void> = [];
 
-    embeddedVideos.forEach((vid) => {
-      const onPlay = () => recordMilestone("video", "start");
+    embeddedVideos.forEach((vid, idx) => {
+      const tracker = createVideoEngagementController({
+        videoId: idx === 0 ? `news-video-${article.id}` : `news-video-${article.id}-${idx + 1}`,
+        title: vid.getAttribute("title") || article.videoTitle || article.title,
+        memberId: authorMember?.id || article.authorId || undefined,
+      });
+
+      const onPlay = () => {
+        recordMilestone("video", "start");
+        tracker.markPlayStarted();
+      };
+      const onPause = () => {
+        tracker.markPlayingState(false);
+      };
       const onTimeUpdate = () => {
         if (!vid.duration || isNaN(vid.duration)) return;
+        tracker.reportPlaybackProgress(vid.currentTime, vid.duration);
         const ratio = vid.currentTime / vid.duration;
         if (ratio >= 0.25) recordMilestone("video", "p25");
         if (ratio >= 0.5) recordMilestone("video", "p50");
         if (ratio >= 0.75) recordMilestone("video", "p75");
         if (ratio >= 0.98) recordMilestone("video", "p100");
       };
-      const onEnded = () => recordMilestone("video", "p100");
+      const onEnded = () => {
+        recordMilestone("video", "p100");
+        tracker.markEnded();
+      };
 
       vid.addEventListener("play", onPlay);
+      vid.addEventListener("pause", onPause);
       vid.addEventListener("timeupdate", onTimeUpdate);
       vid.addEventListener("ended", onEnded);
 
       cleanupFns.push(() => {
         vid.removeEventListener("play", onPlay);
+        vid.removeEventListener("pause", onPause);
         vid.removeEventListener("timeupdate", onTimeUpdate);
         vid.removeEventListener("ended", onEnded);
+        tracker.destroy();
       });
     });
 
     return () => {
       cleanupFns.forEach((fn) => fn());
     };
-  }, [article?.content, recordMilestone]);
+  }, [article?.id, article?.content, article?.title, article?.videoTitle, article?.authorId, authorMember?.id, recordMilestone]);
 
   // Clean up speech on unmount
   useEffect(() => {
@@ -1155,9 +1212,16 @@ export default function NieuwsDetail() {
                 controls
                 playsInline
                 preload="metadata"
-                onPlay={() => recordMilestone("video", "start")}
+                onPlay={() => {
+                  recordMilestone("video", "start");
+                  ensureMainVideoTracker()?.markPlayStarted();
+                }}
+                onPause={() => mainVideoTrackerRef.current?.markPlayingState(false)}
                 onTimeUpdate={handleVideoTimeUpdate}
-                onEnded={() => recordMilestone("video", "p100")}
+                onEnded={() => {
+                  recordMilestone("video", "p100");
+                  mainVideoTrackerRef.current?.markEnded();
+                }}
                 className="w-full max-h-[520px] object-contain bg-black"
               >
                 <source src={article.videoUrl} type="video/mp4" />

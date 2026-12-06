@@ -364,6 +364,8 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
                         url={v.videoUrl}
                         title={v.title}
                         poster={getVideoThumbnail(v.videoUrl, v.thumbnailUrl, v.id, v.fractieledenIds?.[0]) || `/api/videos/${v.id}/thumbnail.jpg?personId=${encodeURIComponent(v.fractieledenIds?.[0] || "")}`}
+                        videoId={v.id}
+                        memberId={v.fractieledenIds?.[0]}
                         className="w-full h-full"
                       />
                     </div>

@@ -232,6 +232,12 @@ import {
 } from "./src/server/supportDossierService.js";
 import { buildCouncilTopicExportZip } from "./src/server/topicZipExportService.js";
 import {
+  recordPrivacySafeEngagement,
+  getAdminContentAnalyticsReport,
+  exportAdminContentAnalyticsCsv,
+  clearAllContentAnalytics,
+} from "./src/server/contentAnalyticsService.js";
+import {
   ensureBestuurDocumentPdf,
   initDefaultOrganizationDocs,
 } from "./src/server/organizationDocService.js";
@@ -19684,6 +19690,120 @@ Sitemap: ${baseUrl}/sitemap.xml
       res.json({ success, message: "Alle bezoeker prestatielogs zijn succesvol gewist." });
     } catch (err: any) {
       res.status(500).json({ error: "Fout bij wissen prestatielogs: " + err.message });
+    }
+  });
+
+  // ---------------------------------------------------------
+  // 16b. AVG-Compliant Video & Article Reach / Dwell Analytics
+  // (Zero cookies, zero stored IPs, daily rotating RAM-only HMAC salt)
+  // ---------------------------------------------------------
+  const analyticsPingLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    max: 180,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: realIpKeyGenerator,
+    message: { error: "Te veel verzoeken" },
+  });
+
+  app.post(
+    "/api/analytics/engagement",
+    analyticsPingLimiter,
+    express.text({ type: ["text/plain"], limit: "8kb" }),
+    (req: any, res: any) => {
+      try {
+        let payload = req.body;
+        if (typeof payload === "string") {
+          try {
+            payload = JSON.parse(payload);
+          } catch {
+            return res.status(400).json({ recorded: false, reason: "invalid_json" });
+          }
+        }
+        if (!payload || typeof payload !== "object") {
+          return res.status(400).json({ recorded: false, reason: "invalid_payload" });
+        }
+
+        const result = recordPrivacySafeEngagement(
+          {
+            contentType: payload.contentType,
+            contentId: payload.contentId,
+            visitToken: payload.visitToken,
+            title: payload.title,
+            memberId: payload.memberId,
+            dwellSeconds: payload.dwellSeconds,
+            watchSeconds: payload.watchSeconds,
+            durationSeconds: payload.durationSeconds,
+            progressPct: payload.progressPct,
+          },
+          {
+            clientIp: getClientIp(req),
+            userAgent: String(req.headers["user-agent"] || ""),
+            dntHeader: String(req.headers["dnt"] || ""),
+            gpcHeader: String(req.headers["sec-gpc"] || ""),
+          }
+        );
+
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(200).json(result);
+      } catch {
+        return res.status(200).json({ recorded: false });
+      }
+    }
+  );
+
+  app.get("/api/admin/analytics/content", requireAuth, requireAdmin, (req: any, res: any) => {
+    try {
+      const rawDays = String(req.query.days || "30").toLowerCase().trim();
+      let rangeDays: number | "all" = 30;
+      if (rawDays === "all") {
+        rangeDays = "all";
+      } else {
+        const parsed = parseInt(rawDays, 10);
+        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 3650) {
+          rangeDays = parsed;
+        }
+      }
+
+      const db = getDb();
+      const report = getAdminContentAnalyticsReport(db, rangeDays);
+      res.setHeader("Cache-Control", "no-store");
+      return res.json(report);
+    } catch (err: any) {
+      return res.status(500).json({ error: "Kon bereikstatistieken niet laden: " + (err?.message || err) });
+    }
+  });
+
+  app.get("/api/admin/analytics/content/export", requireAuth, requireAdmin, (req: any, res: any) => {
+    try {
+      const rawDays = String(req.query.days || "30").toLowerCase().trim();
+      const rangeDays: number | "all" =
+        rawDays === "all" ? "all" : Math.max(1, Math.min(3650, parseInt(rawDays, 10) || 30));
+      const db = getDb();
+      const csv = exportAdminContentAnalyticsCsv(db, rangeDays);
+      const dateStr = new Date().toISOString().split("T")[0];
+
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="bereik_videos_artikelen_${rangeDays}d_${dateStr}.csv"`
+      );
+      res.setHeader("Cache-Control", "no-store");
+      return res.send(csv);
+    } catch (err: any) {
+      return res.status(500).json({ error: "Fout bij exporteren statistieken: " + (err?.message || err) });
+    }
+  });
+
+  app.delete("/api/admin/analytics/content", requireAuth, requireAdmin, (_req: any, res: any) => {
+    try {
+      const success = clearAllContentAnalytics();
+      return res.json({
+        success,
+        message: "Alle anonieme video- en artikelstatistieken zijn gewist.",
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: "Fout bij wissen statistieken: " + (err?.message || err) });
     }
   });
 

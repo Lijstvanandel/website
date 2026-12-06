@@ -32,6 +32,7 @@ import { hoofdstukken } from "@/data/partijprogramma";
 import { ShareDialog } from "@/components/ShareDialog";
 import { BelafspraakDialog } from "@/components/BelafspraakDialog";
 import { toast } from "sonner";
+import { createEphemeralVisitToken, createVideoEngagementController } from "@/lib/contentTracker";
 
 interface VideoItem {
   id: string;
@@ -251,6 +252,30 @@ export default function VideoDetail() {
     );
   }, [currentVideo, fractieleden]);
 
+  // AVG-proof privacyvriendelijke meting: gedeeld sessietoken tussen videopagina en speler
+  const videoVisitToken = useMemo(() => createEphemeralVisitToken(), [currentVideo?.id]);
+  const effectiveSpeakerId = speaker?.id || currentVideo?.fractieledenIds?.[0];
+
+  useEffect(() => {
+    if (!currentVideo?.id) return;
+    const controller = createVideoEngagementController({
+      videoId: currentVideo.id,
+      title: currentVideo.burgerraadslidTitle || currentVideo.title,
+      memberId: effectiveSpeakerId,
+      visitToken: videoVisitToken,
+      countPageDwell: true,
+    });
+    return () => {
+      controller.destroy();
+    };
+  }, [
+    currentVideo?.id,
+    currentVideo?.burgerraadslidTitle,
+    currentVideo?.title,
+    effectiveSpeakerId,
+    videoVisitToken,
+  ]);
+
   // Gekoppeld standpunt uit het partijprogramma
   const linkedStandpunt = useMemo(() => {
     if (!currentVideo || !currentVideo.hoofdstukNr || !currentVideo.standpuntNr) {
@@ -442,6 +467,9 @@ export default function VideoDetail() {
                 url={currentVideo.videoUrl}
                 title={displayTitle}
                 poster={effectivePoster}
+                videoId={currentVideo.id}
+                memberId={effectiveSpeakerId}
+                visitToken={videoVisitToken}
               />
             </div>
 
