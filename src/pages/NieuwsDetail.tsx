@@ -282,13 +282,13 @@ export default function NieuwsDetail() {
         return {
           hoofdstuk: h,
           standpunt: s,
-          type: (ls.type || "verdieping") as "verdieping" | "bron",
+          type: "bijlage" as const,
         };
       })
       .filter(Boolean) as {
         hoofdstuk: Hoofdstuk;
         standpunt: Standpunt;
-        type: "verdieping" | "bron";
+        type: "bijlage";
       }[];
   }, [article?.linkedStandpunten]);
 
@@ -1563,12 +1563,8 @@ export default function NieuwsDetail() {
                                   H{item.hoofdstuk.nr}.{item.standpunt.nr}
                                 </span>
                                 <span>•</span>
-                                <span className={`px-1.5 py-0.5 rounded text-[9px] uppercase font-bold tracking-wider ${
-                                  item.type === "bron"
-                                    ? "bg-blue-500/15 text-blue-400 border border-blue-500/30"
-                                    : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                                }`}>
-                                  {item.type === "bron" ? "Gekoppeld als bron" : "Gekoppeld als verdieping"}
+                                <span className="px-1.5 py-0.5 rounded text-[9px] uppercase font-bold tracking-wider bg-accent/15 text-accent border border-accent/30">
+                                  Gekoppeld als bijlage
                                 </span>
                               </div>
                               <h3 className="font-display text-lg sm:text-xl font-bold text-foreground leading-snug">

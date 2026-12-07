@@ -74,7 +74,7 @@ export interface LinkedStandpuntItem {
   hoofdstukNr: number;
   standpuntNr: number;
   standpuntTitel?: string;
-  type?: "verdieping" | "bron";
+  type?: "bijlage" | "verdieping" | "bron";
 }
 
 export function getArticleSourceDocuments(

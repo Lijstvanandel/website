@@ -601,7 +601,6 @@ export default function AdminDashboard() {
   const [nLinkedStandpunten, setNLinkedStandpunten] = useState<LinkedStandpuntItem[]>([]);
   const [nSelChapter, setNSelChapter] = useState<number>(1);
   const [nSelStandpunt, setNSelStandpunt] = useState<number>(1);
-  const [nSelType, setNSelType] = useState<"verdieping" | "bron">("verdieping");
 
   const addLinkedStandpuntToNews = () => {
     const ch = hoofdstukken.find((c) => c.nr === Number(nSelChapter));
@@ -619,11 +618,11 @@ export default function AdminDashboard() {
       const next = [...nLinkedStandpunten];
       next[existsIndex] = {
         ...next[existsIndex],
-        type: nSelType,
+        type: "bijlage",
         standpuntTitel: sp.titel,
       };
       setNLinkedStandpunten(next);
-      toast.info(`Koppeling met H${nSelChapter}.${nSelStandpunt} bijgewerkt tot ${nSelType === "bron" ? "Bron" : "Verdieping"}`);
+      toast.info(`Standpunt H${nSelChapter}.${nSelStandpunt} is reeds gekoppeld als Bijlage`);
     } else {
       setNLinkedStandpunten([
         ...nLinkedStandpunten,
@@ -631,10 +630,10 @@ export default function AdminDashboard() {
           hoofdstukNr: Number(nSelChapter),
           standpuntNr: Number(nSelStandpunt),
           standpuntTitel: sp.titel,
-          type: nSelType,
+          type: "bijlage",
         },
       ]);
-      toast.success(`Standpunt H${nSelChapter}.${nSelStandpunt} gekoppeld als ${nSelType === "bron" ? "Bron" : "Verdieping"}`);
+      toast.success(`Standpunt H${nSelChapter}.${nSelStandpunt} gekoppeld als Bijlage`);
     }
   };
 
@@ -1927,9 +1926,14 @@ export default function AdminDashboard() {
     setNUnlinkingDocId(null);
     setNSourceDocInputKey((k) => k + 1);
 
-    // Linked standpunten fields
+    // Linked standpunten fields (normaliseer oude 'verdieping'/'bron' waarden naar 'bijlage')
     if (item.linkedStandpunten && Array.isArray(item.linkedStandpunten)) {
-      setNLinkedStandpunten(item.linkedStandpunten);
+      setNLinkedStandpunten(
+        item.linkedStandpunten.map((ls) => ({
+          ...ls,
+          type: "bijlage",
+        }))
+      );
     } else {
       setNLinkedStandpunten([]);
     }
@@ -4842,7 +4846,7 @@ export default function AdminDashboard() {
                   </p>
                 </div>
 
-                {/* Standpunten Koppelen (/standpunten als Verdieping of als Bron) */}
+                {/* Standpunten Koppelen (/standpunten als Bijlage) */}
                 <div className="p-4 rounded-xl border border-accent/30 bg-accent/5 space-y-3">
                   <div className="flex items-center justify-between">
                     <label className="text-sm font-semibold flex items-center gap-2 text-foreground">
@@ -4850,17 +4854,17 @@ export default function AdminDashboard() {
                       Gekoppelde Standpunten uit ons Partijprogramma
                     </label>
                     <span className="text-[11px] font-medium text-accent">
-                      {nLinkedStandpunten.length} {nLinkedStandpunten.length === 1 ? "gekoppeld" : "gekoppeld"}
+                      {nLinkedStandpunten.length} gekoppeld
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    Koppel dit nieuwsbericht aan een of meerdere standpunten uit ons partijprogramma. Bepaal per standpunt of het artikel op <code className="text-accent font-mono">/standpunten</code> als <strong>Verdieping</strong> of als <strong>Bron</strong> wordt getoond.
+                    Koppel dit nieuwsbericht aan een of meerdere standpunten uit ons partijprogramma. Het artikel wordt op <code className="text-accent font-mono">/standpunten</code> als <strong>Bijlage</strong> onder het gekozen standpunt getoond.
                   </p>
 
                   {/* Selector rij */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end pt-1">
                     {/* Hoofdstuk */}
-                    <div className="sm:col-span-5">
+                    <div className="sm:col-span-6">
                       <label className="text-[11px] font-medium text-muted-foreground mb-1 block">Hoofdstuk</label>
                       <select
                         className="w-full h-9 px-2.5 py-1 text-xs rounded-md border border-input bg-background text-foreground"
@@ -4880,7 +4884,7 @@ export default function AdminDashboard() {
                     </div>
 
                     {/* Standpunt */}
-                    <div className="sm:col-span-4">
+                    <div className="sm:col-span-6">
                       <label className="text-[11px] font-medium text-muted-foreground mb-1 block">Standpunt</label>
                       <select
                         className="w-full h-9 px-2.5 py-1 text-xs rounded-md border border-input bg-background text-foreground"
@@ -4897,19 +4901,6 @@ export default function AdminDashboard() {
                         })()}
                       </select>
                     </div>
-
-                    {/* Type: Verdieping vs Bron */}
-                    <div className="sm:col-span-3">
-                      <label className="text-[11px] font-medium text-muted-foreground mb-1 block">Weergave rol</label>
-                      <select
-                        className="w-full h-9 px-2 py-1 text-xs rounded-md border border-input bg-background text-foreground font-semibold"
-                        value={nSelType}
-                        onChange={(e) => setNSelType(e.target.value as "verdieping" | "bron")}
-                      >
-                        <option value="verdieping">🟢 Verdieping</option>
-                        <option value="bron">🔵 Officiële Bron</option>
-                      </select>
-                    </div>
                   </div>
 
                   <Button
@@ -4918,7 +4909,7 @@ export default function AdminDashboard() {
                     onClick={addLinkedStandpuntToNews}
                     className="w-full sm:w-auto bg-accent text-accent-foreground hover:bg-accent/90 text-xs font-semibold"
                   >
-                    + Standpunt Koppelen
+                    + Standpunt Koppelen als Bijlage
                   </Button>
 
                   {/* Lijst met reeds gekoppelde standpunten */}
@@ -4931,7 +4922,6 @@ export default function AdminDashboard() {
                         {nLinkedStandpunten.map((item, idx) => {
                           const ch = hoofdstukken.find((c) => c.nr === item.hoofdstukNr);
                           const sp = ch?.standpunten.find((s) => s.nr === item.standpuntNr);
-                          const isBron = item.type === "bron";
                           return (
                             <div
                               key={`${item.hoofdstukNr}-${item.standpuntNr}-${idx}`}
@@ -4942,12 +4932,8 @@ export default function AdminDashboard() {
                                   <span className="font-bold text-accent">
                                     H{item.hoofdstukNr}.{item.standpuntNr}
                                   </span>
-                                  <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold uppercase ${
-                                    isBron
-                                      ? "bg-blue-500/15 text-blue-400 border border-blue-500/30"
-                                      : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                                  }`}>
-                                    {isBron ? "Officiële Bron" : "Verdieping"}
+                                  <span className="px-1.5 py-0.2 rounded text-[10px] font-bold uppercase bg-accent/15 text-accent border border-accent/30">
+                                    Bijlage
                                   </span>
                                 </div>
                                 <div className="font-semibold text-foreground truncate">

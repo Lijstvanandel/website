@@ -15,7 +15,7 @@ import {
   FileText,
   BookOpen,
   Video,
-  Library,
+  Paperclip,
   Calendar,
   MapPin,
   ExternalLink,
@@ -43,13 +43,12 @@ const iconMap: Record<string, typeof Vote> = {
   cpu: Cpu,
 };
 
-type TabKey = "standpunt" | "verdieping" | "bijdragen" | "bronnen";
+type TabKey = "standpunt" | "bijdragen" | "bijlage";
 
 const tabs: { key: TabKey; label: string; icon: typeof FileText }[] = [
   { key: "standpunt", label: "Standpunt", icon: FileText },
-  { key: "verdieping", label: "Verdieping", icon: BookOpen },
   { key: "bijdragen", label: "Bijdragen", icon: Video },
-  { key: "bronnen", label: "Bronnen", icon: Library },
+  { key: "bijlage", label: "Bijlage", icon: Paperclip },
 ];
 
 export interface VideoItem {
@@ -94,32 +93,14 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
     }
   }, [isSelected]);
 
-  // Gekoppelde nieuwsartikelen voor dit specifieke standpunt
+  // Gekoppelde nieuwsartikelen voor dit specifieke standpunt (ongeacht oud type: verdieping, bron of bijlage)
   const linkedNews = useMemo(() => {
     return (newsItems || []).filter((n) =>
       n.linkedStandpunten?.some(
-        (ls: any) => Number(ls.hoofdstukNr) === hNr && Number(ls.standpuntNr) === s.nr
+        (ls) => Number(ls.hoofdstukNr) === hNr && Number(ls.standpuntNr) === s.nr
       )
     );
   }, [newsItems, hNr, s.nr]);
-
-  const verdiepingNews = useMemo(() => {
-    return linkedNews.filter((n) => {
-      const match = n.linkedStandpunten?.find(
-        (ls: any) => Number(ls.hoofdstukNr) === hNr && Number(ls.standpuntNr) === s.nr
-      );
-      return match?.type !== "bron"; // Standaard verdieping
-    });
-  }, [linkedNews, hNr, s.nr]);
-
-  const bronnenNews = useMemo(() => {
-    return linkedNews.filter((n) => {
-      const match = n.linkedStandpunten?.find(
-        (ls: any) => Number(ls.hoofdstukNr) === hNr && Number(ls.standpuntNr) === s.nr
-      );
-      return match?.type === "bron";
-    });
-  }, [linkedNews, hNr, s.nr]);
 
   // Combine static videos from partijprogramma with dynamic database videos
   const combinedVideos = [
@@ -214,26 +195,19 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
                     {totalBijdragen}
                   </span>
                 )}
-                {t.key === "verdieping" && verdiepingNews.length > 0 && (
+                {t.key === "bijlage" && (
                   <span
                     className={`ml-1 px-1.5 py-0.5 rounded-full text-[10px] transition-colors ${
-                      active
-                        ? "bg-accent text-accent-foreground font-bold"
-                        : "bg-accent/20 text-accent font-bold"
+                      linkedNews.length > 0
+                        ? active
+                          ? "bg-accent text-accent-foreground font-bold"
+                          : "bg-accent/20 text-accent font-bold"
+                        : active
+                        ? "bg-muted text-foreground"
+                        : "bg-muted text-muted-foreground"
                     }`}
                   >
-                    {verdiepingNews.length}
-                  </span>
-                )}
-                {t.key === "bronnen" && bronnenNews.length > 0 && (
-                  <span
-                    className={`ml-1 px-1.5 py-0.5 rounded-full text-[10px] transition-colors ${
-                      active
-                        ? "bg-accent text-accent-foreground font-bold"
-                        : "bg-accent/20 text-accent font-bold"
-                    }`}
-                  >
-                    {bronnenNews.length}
+                    {linkedNews.length}
                   </span>
                 )}
               </button>
@@ -243,58 +217,6 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
 
         <div className="text-sm text-foreground/85 leading-relaxed min-h-[80px]">
           {tab === "standpunt" && <p className="leading-relaxed">{s.standpunt}</p>}
-
-          {tab === "verdieping" && (
-            <div className="space-y-4">
-              <p className="italic text-muted-foreground leading-relaxed">{s.verdieping}</p>
-
-              {verdiepingNews.length > 0 && (
-                <div className="pt-3 border-t border-border/60 space-y-3">
-                  <div className="text-[11px] font-semibold text-accent uppercase tracking-wider flex items-center gap-1.5">
-                    <BookOpen className="w-3.5 h-3.5 text-accent" />
-                    <span>Gekoppelde verdieping & achtergrondartikelen ({verdiepingNews.length})</span>
-                  </div>
-                  <div className="grid grid-cols-1 gap-2.5">
-                    {verdiepingNews.map((n) => (
-                      <Link
-                        key={n.id}
-                        to={`/nieuws/${n.id}`}
-                        className="group p-3 bg-secondary/40 hover:bg-secondary/70 border border-border/80 hover:border-accent/40 rounded-lg transition-all flex items-start gap-3"
-                      >
-                        {n.thumbnailUrl ? (
-                          <div className="w-16 h-12 rounded overflow-hidden bg-muted shrink-0 border border-border/50">
-                            <img src={n.thumbnailUrl} alt={n.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
-                          </div>
-                        ) : (
-                          <div className="w-16 h-12 rounded bg-accent/10 border border-accent/20 shrink-0 flex items-center justify-center text-accent">
-                            <BookOpen className="w-5 h-5" />
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 text-[10px] text-muted-foreground mb-0.5">
-                            <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-400 font-semibold border border-emerald-500/30">
-                              Verdieping
-                            </span>
-                            {n.date && <span>• {n.date}</span>}
-                            {n.authorName && <span>• {n.authorName}</span>}
-                          </div>
-                          <h4 className="font-semibold text-sm text-foreground group-hover:text-accent transition-colors line-clamp-1">
-                            {n.title}
-                          </h4>
-                          {(n.description || n.excerpt) && (
-                            <p className="text-xs text-muted-foreground line-clamp-2 mt-0.5">
-                              {n.description || n.excerpt}
-                            </p>
-                          )}
-                        </div>
-                        <ArrowRight className="w-4 h-4 text-muted-foreground group-hover:text-accent group-hover:translate-x-0.5 transition-all shrink-0 self-center" />
-                      </Link>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
 
           {tab === "bijdragen" && (
             totalBijdragen > 0 ? (
@@ -413,22 +335,16 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
             )
           )}
 
-          {tab === "bronnen" && (
+          {tab === "bijlage" && (
             <div className="space-y-4">
-              <ol className="space-y-2 list-decimal list-inside text-muted-foreground">
-                {s.bronnen.map((b, i) => (
-                  <li key={i} className="leading-relaxed">{b}</li>
-                ))}
-              </ol>
-
-              {bronnenNews.length > 0 && (
-                <div className="pt-3 border-t border-border/60 space-y-3">
+              {linkedNews.length > 0 ? (
+                <div className="space-y-3">
                   <div className="text-[11px] font-semibold text-accent uppercase tracking-wider flex items-center gap-1.5">
-                    <Library className="w-3.5 h-3.5 text-accent" />
-                    <span>Gekoppelde bronartikelen & documentatie ({bronnenNews.length})</span>
+                    <Paperclip className="w-3.5 h-3.5 text-accent" />
+                    <span>Gekoppelde bijlagen ({linkedNews.length})</span>
                   </div>
                   <div className="grid grid-cols-1 gap-2.5">
-                    {bronnenNews.map((n) => (
+                    {linkedNews.map((n) => (
                       <Link
                         key={n.id}
                         to={`/nieuws/${n.id}`}
@@ -440,13 +356,13 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
                           </div>
                         ) : (
                           <div className="w-16 h-12 rounded bg-accent/10 border border-accent/20 shrink-0 flex items-center justify-center text-accent">
-                            <Library className="w-5 h-5" />
+                            <Paperclip className="w-5 h-5" />
                           </div>
                         )}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 text-[10px] text-muted-foreground mb-0.5">
-                            <span className="px-1.5 py-0.2 rounded bg-blue-500/15 text-blue-400 font-semibold border border-blue-500/30">
-                              Officiële Bron
+                            <span className="px-1.5 py-0.2 rounded bg-accent/15 text-accent font-semibold border border-accent/30">
+                              Bijlage
                             </span>
                             {n.date && <span>• {n.date}</span>}
                             {n.authorName && <span>• {n.authorName}</span>}
@@ -465,6 +381,10 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
                     ))}
                   </div>
                 </div>
+              ) : (
+                <p className="text-muted-foreground italic leading-relaxed py-2">
+                  Er zijn momenteel nog geen bijlagen aan dit standpunt gekoppeld. Zodra er artikelen of achtergrondstukken over dit onderwerp worden gepubliceerd, verschijnen deze hier als bijlage.
+                </p>
               )}
             </div>
           )}
@@ -570,7 +490,7 @@ const Standpunten = () => {
           <h1 className="font-display text-6xl md:text-7xl mb-6 border-gold-line pb-5">Onze Standpunten</h1>
           <p className="text-lg text-muted-foreground">
             Tien hoofdstukken die samen onze visie vormen voor Steenwijkerland.
-            Per standpunt vindt u het standpunt zelf, verdieping, video-bijdragen en bronnen.
+            Per standpunt vindt u het standpunt zelf, video-bijdragen en gekoppelde bijlagen.
           </p>
         </div>
 
