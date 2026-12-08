@@ -150,11 +150,6 @@ import {
   bulkAnonymizeOldBelafsprakenInVault,
   getVaultFilePath,
   saveVaultItem,
-  recordPerformanceLog,
-  getPerformanceLogs,
-  getPerformanceStats,
-  clearPerformanceLogs,
-  exportPerformanceLogs,
 } from "./src/server/sqliteDatabase.js";
 import { executeCouncilSearch } from "./src/server/councilSearchService.js";
 import {
@@ -219,12 +214,8 @@ import {
   resolveCouncilDocumentUrlByName,
 } from "./src/server/supportDossierService.js";
 import { buildCouncilTopicExportZip } from "./src/server/topicZipExportService.js";
-import {
-  recordPrivacySafeEngagement,
-  getAdminContentAnalyticsReport,
-  exportAdminContentAnalyticsCsv,
-  clearAllContentAnalytics,
-} from "./src/server/contentAnalyticsService.js";
+import { createAnalyticsRouter } from "./src/server/routes/analyticsRoutes.js";
+import { startAvgRetentionScheduler } from "./src/server/avgRetentionService.js";
 import {
   ensureBestuurDocumentPdf,
   initDefaultOrganizationDocs,
@@ -3180,12 +3171,13 @@ async function startServer() {
   app.use("/maps", express.static(path.join(publicDir, "maps"), staticAssetsOptions));
   app.use("/maps", express.static(path.join(process.cwd(), "dist", "maps"), staticAssetsOptions));
 
-  // Explicit OpenGraph root asset handler so social crawlers always receive 200 image/webp
+  // Explicit OpenGraph root asset handler pointing to canonical osl-source-logo.webp (no duplicate asset file needed)
   app.get("/8842e9c9-2918-4e36-affe-c6a849fb0f0e.webp", (_req: any, res: any, next: any) => {
     const candidates = [
+      path.join(publicDir, "assets", "osl-source-logo.webp"),
+      path.join(process.cwd(), "dist", "assets", "osl-source-logo.webp"),
       path.join(publicDir, "8842e9c9-2918-4e36-affe-c6a849fb0f0e.webp"),
       path.join(process.cwd(), "dist", "8842e9c9-2918-4e36-affe-c6a849fb0f0e.webp"),
-      path.join(process.cwd(), "8842e9c9-2918-4e36-affe-c6a849fb0f0e.webp"),
     ];
     for (const file of candidates) {
       if (fs.existsSync(file) && fs.statSync(file).isFile()) {
@@ -18804,216 +18796,16 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   });
 
-  // ---------------------------------------------------------
-  // 16. Visitor Performance & Page Transition Diagnostics APIs
-  // ---------------------------------------------------------
-
-  // Public endpoint for browser telemetry & client-side transition monitoring
-  app.post("/api/telemetry/performance-logs", (req: any, res: any) => {
-    try {
-      const rawIp = req.headers["x-forwarded-for"] || req.socket.remoteAddress || "—";
-      const ip = String(rawIp).split(",")[0].trim();
-      const userAgent = String(req.headers["user-agent"] || "");
-      const body = req.body;
-
-      if (!body) {
-        return res.status(400).json({ error: "Geen logdata ontvangen" });
-      }
-
-      const items = Array.isArray(body) ? body : [body];
-      let recordedCount = 0;
-
-      for (const item of items) {
-        if (item && typeof item === "object") {
-          recordPerformanceLog({
-            ...item,
-            ip,
-            userAgent,
-          });
-          recordedCount++;
-        }
-      }
-
-      res.status(200).json({ success: true, recordedCount });
-    } catch (err: any) {
-      console.error("[TELEMETRY] Fout bij verwerken prestatielogs:", err);
-      res.status(500).json({ error: "Fout bij opslaan prestatielog" });
-    }
-  });
-
-  // Admin endpoint: retrieve filtered logs & aggregate performance metrics
-  app.get("/api/admin/performance-logs", requireAuth, requireAdmin, (req: any, res: any) => {
-    try {
-      const limit = Math.min(2000, Math.max(1, parseInt(req.query.limit || "500", 10)));
-      const visitorId = req.query.visitorId ? String(req.query.visitorId).trim() : undefined;
-      const status = req.query.status ? String(req.query.status).trim() : undefined;
-      const path = req.query.path ? String(req.query.path).trim() : undefined;
-      const hasErrorsOnly = req.query.hasErrorsOnly === "true" || req.query.hasErrorsOnly === "1";
-
-      const logs = getPerformanceLogs({
-        limit,
-        visitorId,
-        status,
-        path,
-        hasErrorsOnly,
-      });
-
-      const stats = getPerformanceStats();
-
-      res.json({
-        logs,
-        stats,
-        total: logs.length,
-      });
-    } catch (err: any) {
-      res.status(500).json({ error: "Fout bij ophalen prestatielogs: " + err.message });
-    }
-  });
-
-  // Admin endpoint: Export logs as CSV or JSON file download
-  app.get("/api/admin/performance-logs/export", requireAuth, requireAdmin, (req: any, res: any) => {
-    try {
-      const format = req.query.format === "json" ? "json" : "csv";
-      const dateStr = new Date().toISOString().split("T")[0];
-      const exportedData = exportPerformanceLogs(format);
-
-      if (format === "json") {
-        res.setHeader("Content-Type", "application/json; charset=utf-8");
-        res.setHeader("Content-Disposition", `attachment; filename="bezoekers_laadtijden_logs_${dateStr}.json"`);
-      } else {
-        res.setHeader("Content-Type", "text/csv; charset=utf-8");
-        res.setHeader("Content-Disposition", `attachment; filename="bezoekers_laadtijden_logs_${dateStr}.csv"`);
-      }
-
-      return res.send(exportedData);
-    } catch (err: any) {
-      res.status(500).json({ error: "Fout bij exporteren prestatielogs: " + err.message });
-    }
-  });
-
-  // Admin endpoint: Clear all stored performance logs
-  app.delete("/api/admin/performance-logs", requireAuth, requireAdmin, (req: any, res: any) => {
-    try {
-      const success = clearPerformanceLogs();
-      res.json({ success, message: "Alle bezoeker prestatielogs zijn succesvol gewist." });
-    } catch (err: any) {
-      res.status(500).json({ error: "Fout bij wissen prestatielogs: " + err.message });
-    }
-  });
-
-  // ---------------------------------------------------------
-  // 16b. AVG-Compliant Video & Article Reach / Dwell Analytics
-  // (Zero cookies, zero stored IPs, daily rotating RAM-only HMAC salt)
-  // ---------------------------------------------------------
-  const analyticsPingLimiter = rateLimit({
-    windowMs: 10 * 60 * 1000,
-    max: 180,
-    standardHeaders: true,
-    legacyHeaders: false,
-    keyGenerator: realIpKeyGenerator,
-    message: { error: "Te veel verzoeken" },
-  });
-
-  app.post(
-    "/api/analytics/engagement",
-    analyticsPingLimiter,
-    express.text({ type: ["text/plain"], limit: "8kb" }),
-    (req: any, res: any) => {
-      try {
-        let payload = req.body;
-        if (typeof payload === "string") {
-          try {
-            payload = JSON.parse(payload);
-          } catch {
-            return res.status(400).json({ recorded: false, reason: "invalid_json" });
-          }
-        }
-        if (!payload || typeof payload !== "object") {
-          return res.status(400).json({ recorded: false, reason: "invalid_payload" });
-        }
-
-        const result = recordPrivacySafeEngagement(
-          {
-            contentType: payload.contentType,
-            contentId: payload.contentId,
-            visitToken: payload.visitToken,
-            title: payload.title,
-            memberId: payload.memberId,
-            dwellSeconds: payload.dwellSeconds,
-            watchSeconds: payload.watchSeconds,
-            durationSeconds: payload.durationSeconds,
-            progressPct: payload.progressPct,
-          },
-          {
-            clientIp: getClientIp(req),
-            userAgent: String(req.headers["user-agent"] || ""),
-            dntHeader: String(req.headers["dnt"] || ""),
-            gpcHeader: String(req.headers["sec-gpc"] || ""),
-          }
-        );
-
-        res.setHeader("Cache-Control", "no-store");
-        return res.status(200).json(result);
-      } catch {
-        return res.status(200).json({ recorded: false });
-      }
-    }
+  // Modular Visitor Performance, AVG Art. 9 Content Analytics & Automated Retention routes
+  app.use(
+    createAnalyticsRouter({
+      getDb,
+      requireAuth,
+      requireAdmin,
+      getClientIp,
+      realIpKeyGenerator,
+    })
   );
-
-  app.get("/api/admin/analytics/content", requireAuth, requireAdmin, (req: any, res: any) => {
-    try {
-      const rawDays = String(req.query.days || "30").toLowerCase().trim();
-      let rangeDays: number | "all" = 30;
-      if (rawDays === "all") {
-        rangeDays = "all";
-      } else {
-        const parsed = parseInt(rawDays, 10);
-        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 3650) {
-          rangeDays = parsed;
-        }
-      }
-
-      const db = getDb();
-      const report = getAdminContentAnalyticsReport(db, rangeDays);
-      res.setHeader("Cache-Control", "no-store");
-      return res.json(report);
-    } catch (err: any) {
-      return res.status(500).json({ error: "Kon bereikstatistieken niet laden: " + (err?.message || err) });
-    }
-  });
-
-  app.get("/api/admin/analytics/content/export", requireAuth, requireAdmin, (req: any, res: any) => {
-    try {
-      const rawDays = String(req.query.days || "30").toLowerCase().trim();
-      const rangeDays: number | "all" =
-        rawDays === "all" ? "all" : Math.max(1, Math.min(3650, parseInt(rawDays, 10) || 30));
-      const db = getDb();
-      const csv = exportAdminContentAnalyticsCsv(db, rangeDays);
-      const dateStr = new Date().toISOString().split("T")[0];
-
-      res.setHeader("Content-Type", "text/csv; charset=utf-8");
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="bereik_videos_artikelen_${rangeDays}d_${dateStr}.csv"`
-      );
-      res.setHeader("Cache-Control", "no-store");
-      return res.send(csv);
-    } catch (err: any) {
-      return res.status(500).json({ error: "Fout bij exporteren statistieken: " + (err?.message || err) });
-    }
-  });
-
-  app.delete("/api/admin/analytics/content", requireAuth, requireAdmin, (_req: any, res: any) => {
-    try {
-      const success = clearAllContentAnalytics();
-      return res.json({
-        success,
-        message: "Alle anonieme video- en artikelstatistieken zijn gewist.",
-      });
-    } catch (err: any) {
-      return res.status(500).json({ error: "Fout bij wissen statistieken: " + (err?.message || err) });
-    }
-  });
 
   // ---------------------------------------------------------
   // 17. Login Page (/login) Benefits Carousel & Image Management APIs
@@ -19588,6 +19380,9 @@ Sitemap: ${baseUrl}/sitemap.xml
         console.warn("[LTA INTERVAL SYNC WARNING]:", err?.message || err);
       }
     }, 6 * 60 * 60 * 1000);
+
+    // Start daily non-destructive AVG Art. 9 data retention & log cleanup scheduler
+    startAvgRetentionScheduler();
   });
 }
 

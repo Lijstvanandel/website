@@ -80,8 +80,6 @@ const TABLE_DEFINITIONS: { [table: string]: string } = {
   performanceLogs: "CREATE TABLE IF NOT EXISTS performanceLogs (id TEXT PRIMARY KEY, visitorId TEXT, path TEXT, status TEXT, data TEXT, timestamp TEXT)",
   contentAnalyticsDaily:
     "CREATE TABLE IF NOT EXISTS contentAnalyticsDaily (id TEXT PRIMARY KEY, dateKey TEXT NOT NULL, contentType TEXT NOT NULL, contentId TEXT NOT NULL, memberId TEXT, title TEXT, uniqueVisitors INTEGER DEFAULT 0, totalVisits INTEGER DEFAULT 0, totalDwellSeconds REAL DEFAULT 0, totalWatchSeconds REAL DEFAULT 0, maxDurationSeconds REAL DEFAULT 0, completedCount INTEGER DEFAULT 0, p25Count INTEGER DEFAULT 0, p50Count INTEGER DEFAULT 0, p75Count INTEGER DEFAULT 0, p100Count INTEGER DEFAULT 0, updatedAt TEXT)",
-  contentAnalyticsSessions:
-    "CREATE TABLE IF NOT EXISTS contentAnalyticsSessions (sessionKey TEXT PRIMARY KEY, dateKey TEXT NOT NULL, contentType TEXT NOT NULL, contentId TEXT NOT NULL, visitorHash TEXT NOT NULL, dwellSeconds REAL DEFAULT 0, watchSeconds REAL DEFAULT 0, durationSeconds REAL DEFAULT 0, maxProgressPct REAL DEFAULT 0, p25Reached INTEGER DEFAULT 0, p50Reached INTEGER DEFAULT 0, p75Reached INTEGER DEFAULT 0, p100Reached INTEGER DEFAULT 0, updatedAt TEXT)",
   kv_store: "CREATE TABLE IF NOT EXISTS kv_store (key TEXT PRIMARY KEY, value TEXT)",
 };
 

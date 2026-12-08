@@ -64,7 +64,6 @@ function getThumbnailFonts(): { bold: any; regular: any } {
   const boldCandidates = [
     path.join(process.cwd(), "public/assets/fonts/LiberationSans-Bold.ttf"),
     path.join(process.cwd(), "dist/assets/fonts/LiberationSans-Bold.ttf"),
-    path.join(process.cwd(), "src/assets/fonts/LiberationSans-Bold.ttf"),
     path.join(process.cwd(), "node_modules/pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf"),
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -73,7 +72,6 @@ function getThumbnailFonts(): { bold: any; regular: any } {
   const regCandidates = [
     path.join(process.cwd(), "public/assets/fonts/LiberationSans-Regular.ttf"),
     path.join(process.cwd(), "dist/assets/fonts/LiberationSans-Regular.ttf"),
-    path.join(process.cwd(), "src/assets/fonts/LiberationSans-Regular.ttf"),
     path.join(process.cwd(), "node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf"),
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Regular.ttf",
@@ -408,13 +406,10 @@ async function loadSafeImageBuffer(
   const fallbackCandidates = [
     path.join(process.cwd(), fallbackRelativePath),
     path.join(process.cwd(), "public/assets/steenwijk-aerial.webp"),
-    path.join(process.cwd(), "src/assets/steenwijk-aerial.webp"),
     path.join(process.cwd(), "dist/assets/steenwijk-aerial.webp"),
     path.join(process.cwd(), "public/assets/steenwijk-aerial.jpg"),
-    path.join(process.cwd(), "src/assets/steenwijk-aerial.jpg"),
     path.join(process.cwd(), "dist/assets/steenwijk-aerial.jpg"),
     path.join(process.cwd(), "public/assets/hero-banner.jpg"),
-    path.join(process.cwd(), "src/assets/hero-banner.jpg"),
   ];
 
   for (const fp of fallbackCandidates) {
@@ -558,7 +553,6 @@ async function loadPersonCutoutBuffer(
   if (!rawBuf) {
     const silCandidates = [
       path.join(process.cwd(), "public/assets/silhouette.png"),
-      path.join(process.cwd(), "src/assets/silhouette.png"),
       path.join(process.cwd(), "public/assets/silhouette.webp"),
       path.join(process.cwd(), "dist/assets/silhouette.png"),
     ];

@@ -978,9 +978,12 @@ export function verifySsoOrPortalAccessToken(
       return { valid: false, error: "Refresh tokens kunnen niet als access_token worden gebruikt." };
     }
   } catch (_rsErr) {
-    // 2. Fallback to HS256 Portal session token
+    // 2. Fallback to HS256 Portal session token (pinned algorithm, rejecting pre-auth 2FA challenges)
     try {
-      decoded = jwt.verify(token, portalJwtSecret);
+      decoded = jwt.verify(token, portalJwtSecret, { algorithms: ["HS256"] });
+      if (decoded?.purpose === "2fa_challenge") {
+        return { valid: false, error: "Tweestapsverificatie nog niet afgerond." };
+      }
     } catch (hsErr: any) {
       return { valid: false, error: hsErr?.message || "Token ongeldig of verlopen." };
     }
