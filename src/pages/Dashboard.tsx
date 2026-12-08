@@ -63,6 +63,7 @@ import {
 } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { PrivacyRightsManager } from "@/components/PrivacyRightsManager";
+import { TwoFactorSettingsCard } from "@/components/TwoFactorSettingsCard";
 
 interface EventItem {
   id: string;
@@ -1289,6 +1290,9 @@ export default function Dashboard() {
                   <ArrowRight className="w-3.5 h-3.5" />
                 </Button>
               </section>
+
+              {/* OPTIONELE 2FA (GOOGLE AUTHENTICATOR) VOOR NIET-LEDEN */}
+              <TwoFactorSettingsCard />
 
               {/* LIDMAATSCHAP CARD MET WIJZIG KNOP */}
               <section className="bg-card rounded-2xl p-6 sm:p-8 border border-border">

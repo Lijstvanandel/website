@@ -34,6 +34,10 @@ export interface User {
   processingRestricted?: boolean;
   processingRestrictedAt?: string | null;
   restrictionReason?: string | null;
+  twoFactorEnabled?: boolean;
+  twoFactorEligible?: boolean;
+  twoFactorEnabledAt?: string | null;
+  twoFactorRecoveryCodesRemaining?: number;
 }
 
 interface AuthContextType {

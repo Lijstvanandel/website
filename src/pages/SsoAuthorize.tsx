@@ -10,6 +10,7 @@ import {
   Database,
   UserCheck,
   LogOut,
+  Smartphone,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -64,6 +65,12 @@ export default function SsoAuthorize() {
   const [captchaResetKey, setCaptchaResetKey] = useState(0);
   const [honeypot, setHoneypot] = useState("");
   const formStartedAtRef = useRef(Date.now());
+  const [twoFactorChallenge, setTwoFactorChallenge] = useState<{
+    challengeToken: string;
+    accountLabel: string;
+  } | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
 
   const autoAttemptedRef = useRef(false);
   const promptLoggedRef = useRef(false);
@@ -314,6 +321,16 @@ export default function SsoAuthorize() {
         throw new Error(result.error || "Ongeldige inloggegevens.");
       }
 
+      if (result.requiresTwoFactor && result.challengeToken) {
+        setTwoFactorChallenge({
+          challengeToken: result.challengeToken,
+          accountLabel: result.accountLabel || username.trim(),
+        });
+        setTwoFactorCode("");
+        setUseRecoveryCode(false);
+        return;
+      }
+
       if (rememberMe) {
         localStorage.setItem("saved_username", username.trim());
       } else {
@@ -325,6 +342,56 @@ export default function SsoAuthorize() {
     } catch (err: any) {
       setCaptchaResetKey((k) => k + 1);
       setFormError(err?.message || "Inloggen mislukt.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerifyTwoFactorSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!twoFactorChallenge) return;
+    const cleaned = twoFactorCode.trim();
+    if (!cleaned) {
+      setFormError(
+        useRecoveryCode
+          ? "Voer een eenmalige herstelcode in."
+          : "Voer de 6-cijferige code uit Google Authenticator in."
+      );
+      return;
+    }
+
+    setSubmitting(true);
+    setFormError(null);
+    try {
+      const response = await fetch("/api/login/verify-2fa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          challengeToken: twoFactorChallenge.challengeToken,
+          code: cleaned,
+        }),
+      });
+      const result = await safeJson(response, {});
+
+      if (!response.ok) {
+        if (result.code === "CHALLENGE_EXPIRED" || result.code === "ACCOUNT_LOCKED") {
+          setTwoFactorChallenge(null);
+          setTwoFactorCode("");
+          setCaptchaResetKey((k) => k + 1);
+        }
+        throw new Error(result.error || "Ongeldige verificatiecode.");
+      }
+
+      if (rememberMe) {
+        localStorage.setItem("saved_username", username.trim());
+      } else {
+        localStorage.removeItem("saved_username");
+      }
+
+      login(result.user, result.token, rememberMe);
+      await issueAuthorizationCode(result.token);
+    } catch (err: any) {
+      setFormError(err?.message || "Verificatie mislukt.");
     } finally {
       setSubmitting(false);
     }
@@ -520,86 +587,186 @@ export default function SsoAuthorize() {
                 </div>
               )}
 
-              <form onSubmit={handleLoginSubmit} className="space-y-4">
-                <div className="space-y-1.5">
-                  <label htmlFor="sso-username" className="text-xs font-medium text-foreground">
-                    Gebruikersnaam of e-mailadres
-                  </label>
-                  <Input
-                    id="sso-username"
-                    type="text"
-                    autoComplete="username"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="naam@voorbeeld.nl"
-                    required
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="sso-password" className="text-xs font-medium text-foreground">
-                      Wachtwoord
-                    </label>
-                    <Link to="/login" className="text-[11px] text-accent hover:underline">
-                      Wachtwoord vergeten?
-                    </Link>
+              {twoFactorChallenge ? (
+                <form onSubmit={handleVerifyTwoFactorSubmit} className="space-y-4">
+                  <div className="p-3.5 rounded-lg bg-accent/10 border border-accent/30 flex items-start gap-2.5 text-xs">
+                    <ShieldCheck className="w-4 h-4 text-accent shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <div className="font-semibold text-foreground">
+                        Tweestapsverificatie (Google Authenticator)
+                      </div>
+                      <p className="text-muted-foreground leading-relaxed">
+                        Account: <strong className="text-foreground">{twoFactorChallenge.accountLabel}</strong>.{" "}
+                        {useRecoveryCode
+                          ? "Voer een eenmalige herstelcode in."
+                          : "Voer de 6-cijferige code uit Google Authenticator in."}
+                      </p>
+                    </div>
                   </div>
-                  <Input
-                    id="sso-password"
-                    type="password"
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    required
-                  />
-                </div>
 
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="sso-remember"
-                    checked={rememberMe}
-                    onCheckedChange={(checked) => setRememberMe(Boolean(checked))}
-                  />
-                  <label htmlFor="sso-remember" className="text-xs text-muted-foreground cursor-pointer select-none">
-                    Ingelogd blijven voor alle OSL-dataproducten
-                  </label>
-                </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="sso-2fa-code" className="text-xs font-medium text-foreground flex items-center gap-1.5">
+                      <Smartphone className="w-3.5 h-3.5 text-accent" />
+                      {useRecoveryCode ? "Eenmalige herstelcode" : "6-cijferige authenticatiecode"}
+                    </label>
+                    <Input
+                      id="sso-2fa-code"
+                      type="text"
+                      inputMode={useRecoveryCode ? "text" : "numeric"}
+                      autoComplete="one-time-code"
+                      autoFocus
+                      maxLength={useRecoveryCode ? 12 : 6}
+                      value={twoFactorCode}
+                      onChange={(e) =>
+                        setTwoFactorCode(
+                          useRecoveryCode
+                            ? e.target.value.toUpperCase().slice(0, 12)
+                            : e.target.value.replace(/\D/g, "").slice(0, 6)
+                        )
+                      }
+                      placeholder={useRecoveryCode ? "ABCD-EFGH" : "000000"}
+                      className="text-center font-mono text-lg tracking-[0.35em] h-11"
+                      required
+                    />
+                  </div>
 
-                <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
-                <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
+                  <div className="flex items-center justify-between text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseRecoveryCode((prev) => !prev);
+                        setTwoFactorCode("");
+                      }}
+                      className="text-accent hover:underline font-medium"
+                    >
+                      {useRecoveryCode ? "Gebruik Authenticator code" : "Gebruik herstelcode"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTwoFactorChallenge(null);
+                        setTwoFactorCode("");
+                        setFormError(null);
+                        setCaptchaResetKey((k) => k + 1);
+                      }}
+                      className="text-muted-foreground hover:text-foreground hover:underline"
+                    >
+                      Ander account
+                    </button>
+                  </div>
 
-                <div className="flex gap-2.5 pt-1">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={handleCancel}
-                    disabled={submitting}
-                    className="flex-1"
-                  >
-                    Annuleren
-                  </Button>
-                  <Button
-                    type="submit"
-                    disabled={submitting}
-                    className="flex-[1.5] bg-primary hover:bg-primary/90 text-primary-foreground border border-accent/40 font-semibold"
-                  >
-                    {submitting ? (
-                      <>
-                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                        Bezig...
-                      </>
-                    ) : (
-                      <>
-                        <Lock className="w-4 h-4 mr-2" />
-                        Inloggen &amp; Doorgaan
-                        <ArrowRight className="w-4 h-4 ml-1.5" />
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </form>
+                  <div className="flex gap-2.5 pt-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleCancel}
+                      disabled={submitting}
+                      className="flex-1"
+                    >
+                      Annuleren
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={submitting || (!useRecoveryCode && twoFactorCode.length !== 6)}
+                      className="flex-[1.5] bg-primary hover:bg-primary/90 text-primary-foreground border border-accent/40 font-semibold"
+                    >
+                      {submitting ? (
+                        <>
+                          <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                          Controleren...
+                        </>
+                      ) : (
+                        <>
+                          <ShieldCheck className="w-4 h-4 mr-2" />
+                          Verifiëren &amp; Doorgaan
+                          <ArrowRight className="w-4 h-4 ml-1.5" />
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleLoginSubmit} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="sso-username" className="text-xs font-medium text-foreground">
+                      Gebruikersnaam of e-mailadres
+                    </label>
+                    <Input
+                      id="sso-username"
+                      type="text"
+                      autoComplete="username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="naam@voorbeeld.nl"
+                      required
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="sso-password" className="text-xs font-medium text-foreground">
+                        Wachtwoord
+                      </label>
+                      <Link to="/login" className="text-[11px] text-accent hover:underline">
+                        Wachtwoord vergeten?
+                      </Link>
+                    </div>
+                    <Input
+                      id="sso-password"
+                      type="password"
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      required
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id="sso-remember"
+                      checked={rememberMe}
+                      onCheckedChange={(checked) => setRememberMe(Boolean(checked))}
+                    />
+                    <label htmlFor="sso-remember" className="text-xs text-muted-foreground cursor-pointer select-none">
+                      Ingelogd blijven voor alle OSL-dataproducten
+                    </label>
+                  </div>
+
+                  <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+                  <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
+
+                  <div className="flex gap-2.5 pt-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleCancel}
+                      disabled={submitting}
+                      className="flex-1"
+                    >
+                      Annuleren
+                    </Button>
+                    <Button
+                      type="submit"
+                      disabled={submitting}
+                      className="flex-[1.5] bg-primary hover:bg-primary/90 text-primary-foreground border border-accent/40 font-semibold"
+                    >
+                      {submitting ? (
+                        <>
+                          <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                          Bezig...
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-4 h-4 mr-2" />
+                          Inloggen &amp; Doorgaan
+                          <ArrowRight className="w-4 h-4 ml-1.5" />
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </form>
+              )}
 
               <div className="pt-3 border-t border-border/70 text-center text-xs text-muted-foreground">
                 Nog geen centraal OSL-account?{" "}

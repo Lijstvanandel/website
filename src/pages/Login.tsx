@@ -14,6 +14,8 @@ import {
   Clock,
   ChevronLeft,
   ChevronRight,
+  ShieldCheck,
+  Smartphone,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -58,6 +60,15 @@ export default function Login() {
   const { login, isAuthenticated, loading } = useAuth();
   const [isLoading, setIsLoading] = useState(false);
   const [pendingApprovalNotice, setPendingApprovalNotice] = useState<string | null>(null);
+  const [twoFactorChallenge, setTwoFactorChallenge] = useState<{
+    challengeToken: string;
+    accountLabel: string;
+    username: string;
+    rememberMe: boolean;
+  } | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
+  const [verifyingTwoFactor, setVerifyingTwoFactor] = useState(false);
   const redirectUrl = searchParams.get("redirect");
 
   // Dynamic benefits carousel state
@@ -176,6 +187,21 @@ export default function Login() {
         throw new Error(result.error || "Inloggen mislukt");
       }
 
+      if (result.requiresTwoFactor && result.challengeToken) {
+        setTwoFactorChallenge({
+          challengeToken: result.challengeToken,
+          accountLabel: result.accountLabel || data.username.trim(),
+          username: data.username.trim(),
+          rememberMe: data.rememberMe,
+        });
+        setTwoFactorCode("");
+        setUseRecoveryCode(false);
+        toast.info("Tweestapsverificatie vereist", {
+          description: "Voer de 6-cijferige code uit Google Authenticator in.",
+        });
+        return;
+      }
+
       login(result.user, result.token, data.rememberMe);
 
       if (data.rememberMe) {
@@ -185,7 +211,7 @@ export default function Login() {
       }
 
       toast.success("Succesvol ingelogd", {
-        description: `Welkom terug, ${result.user.name || result.user.username}!`,
+        description: `Welkom terug, ${result.user.name || result.user.fullName || result.user.username}!`,
       });
       navigate(redirectUrl || "/dashboard");
     } catch (err) {
@@ -196,6 +222,68 @@ export default function Login() {
       });
     } finally {
       setIsLoading(false);
+    }
+  }
+
+  async function handleVerifyTwoFactor(e: React.FormEvent) {
+    e.preventDefault();
+    if (!twoFactorChallenge) return;
+    const cleaned = twoFactorCode.trim();
+    if (!cleaned) {
+      toast.error(
+        useRecoveryCode
+          ? "Voer een eenmalige herstelcode in."
+          : "Voer de 6-cijferige code uit Google Authenticator in."
+      );
+      return;
+    }
+
+    setVerifyingTwoFactor(true);
+    try {
+      const response = await fetch("/api/login/verify-2fa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          challengeToken: twoFactorChallenge.challengeToken,
+          code: cleaned,
+        }),
+      });
+      const result = await safeJson(response, {});
+
+      if (!response.ok) {
+        if (result.code === "CHALLENGE_EXPIRED" || result.code === "ACCOUNT_LOCKED") {
+          setTwoFactorChallenge(null);
+          setTwoFactorCode("");
+          setCaptchaResetKey((k) => k + 1);
+        }
+        throw new Error(result.error || "Ongeldige verificatiecode");
+      }
+
+      login(result.user, result.token, twoFactorChallenge.rememberMe);
+
+      if (twoFactorChallenge.rememberMe) {
+        localStorage.setItem("saved_username", twoFactorChallenge.username);
+      } else {
+        localStorage.removeItem("saved_username");
+      }
+
+      if (result.usedRecoveryCode) {
+        toast.warning("Ingelogd met eenmalige herstelcode", {
+          description: `U heeft nog ${result.recoveryCodesRemaining ?? 0} herstelcodes over. Maak tijdig nieuwe codes aan in uw profiel.`,
+        });
+      } else {
+        toast.success("Succesvol ingelogd", {
+          description: `Welkom terug, ${result.user.fullName || result.user.name || result.user.username}!`,
+        });
+      }
+      navigate(redirectUrl || "/dashboard");
+    } catch (err) {
+      const error = err as Error;
+      toast.error("Verificatie mislukt", {
+        description: error.message || "Controleer de code in Google Authenticator.",
+      });
+    } finally {
+      setVerifyingTwoFactor(false);
     }
   }
 
@@ -286,84 +374,173 @@ export default function Login() {
             </div>
           )}
 
-          <Form {...form}>
-            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
-              <FormField
-                control={form.control}
-                name="username"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Gebruikersnaam of e-mailadres</FormLabel>
-                    <FormControl>
-                      <Input placeholder="Gebruikersnaam of e-mailadres" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                control={form.control}
-                name="password"
-                render={({ field }) => (
-                  <FormItem>
-                    <div className="flex items-center justify-between">
-                      <FormLabel>Wachtwoord</FormLabel>
-                      <button
-                        type="button"
-                        onClick={() => setForgotOpen(true)}
-                        className="text-xs text-accent hover:underline focus:outline-none font-medium"
-                      >
-                        Wachtwoord vergeten?
-                      </button>
-                    </div>
-                    <FormControl>
-                      <Input type="password" placeholder="Uw wachtwoord" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
+          {twoFactorChallenge ? (
+            <form onSubmit={handleVerifyTwoFactor} className="space-y-5">
+              <div className="p-4 rounded-xl bg-accent/10 border border-accent/30 flex items-start gap-3">
+                <ShieldCheck className="w-5 h-5 text-accent shrink-0 mt-0.5" />
+                <div className="space-y-1 text-xs">
+                  <p className="font-semibold text-foreground">
+                    Tweestapsverificatie met Google Authenticator
+                  </p>
+                  <p className="text-muted-foreground leading-relaxed">
+                    Account: <strong className="text-foreground">{twoFactorChallenge.accountLabel}</strong>.{" "}
+                    {useRecoveryCode
+                      ? "Voer één van uw opgeslagen eenmalige herstelcodes in."
+                      : "Open Google Authenticator op uw telefoon en voer de actuele 6-cijferige code in."}
+                  </p>
+                </div>
+              </div>
 
-              <FormField
-                control={form.control}
-                name="rememberMe"
-                render={({ field }) => (
-                  <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-lg border border-accent/20 bg-accent/5 p-3.5 shadow-sm transition-colors hover:bg-accent/10">
-                    <FormControl>
-                      <Checkbox
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                        id="remember-me-checkbox"
-                        className="mt-0.5"
-                      />
-                    </FormControl>
-                    <div className="space-y-1 leading-none select-none">
-                      <label
-                        htmlFor="remember-me-checkbox"
-                        className="text-sm font-medium text-foreground cursor-pointer"
-                      >
-                        Onthoud mij op dit apparaat
-                      </label>
-                      <p className="text-xs text-foreground/70">
-                        Automatisch ingelogd blijven in de PWA app en browser.
-                      </p>
-                    </div>
-                  </FormItem>
-                )}
-              />
-
-              <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
-              <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
+              <div className="space-y-2">
+                <label
+                  htmlFor="login-two-factor-code"
+                  className="text-sm font-medium text-foreground flex items-center gap-1.5"
+                >
+                  <Smartphone className="w-4 h-4 text-accent" />
+                  {useRecoveryCode ? "Eenmalige herstelcode" : "6-cijferige authenticatiecode"}
+                </label>
+                <Input
+                  id="login-two-factor-code"
+                  type="text"
+                  inputMode={useRecoveryCode ? "text" : "numeric"}
+                  autoComplete="one-time-code"
+                  autoFocus
+                  maxLength={useRecoveryCode ? 12 : 6}
+                  placeholder={useRecoveryCode ? "ABCD-EFGH" : "000000"}
+                  value={twoFactorCode}
+                  onChange={(e) =>
+                    setTwoFactorCode(
+                      useRecoveryCode
+                        ? e.target.value.toUpperCase().slice(0, 12)
+                        : e.target.value.replace(/\D/g, "").slice(0, 6)
+                    )
+                  }
+                  className="text-center font-mono text-xl tracking-[0.35em] h-12"
+                  required
+                />
+              </div>
 
               <Button
                 type="submit"
                 className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold h-11"
-                disabled={isLoading}
+                disabled={verifyingTwoFactor || (!useRecoveryCode && twoFactorCode.length !== 6)}
               >
-                {isLoading ? "Bezig met inloggen..." : "Inloggen"}
+                {verifyingTwoFactor ? (
+                  <>
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    Code controleren...
+                  </>
+                ) : (
+                  "Verifiëren & inloggen"
+                )}
               </Button>
+
+              <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseRecoveryCode((prev) => !prev);
+                    setTwoFactorCode("");
+                  }}
+                  className="text-accent hover:underline font-medium"
+                >
+                  {useRecoveryCode
+                    ? "Gebruik Google Authenticator code"
+                    : "Geen telefoon bij de hand? Gebruik herstelcode"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTwoFactorChallenge(null);
+                    setTwoFactorCode("");
+                    setCaptchaResetKey((k) => k + 1);
+                  }}
+                  className="text-muted-foreground hover:text-foreground hover:underline"
+                >
+                  Terug
+                </button>
+              </div>
             </form>
-          </Form>
+          ) : (
+            <Form {...form}>
+              <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
+                <FormField
+                  control={form.control}
+                  name="username"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Gebruikersnaam of e-mailadres</FormLabel>
+                      <FormControl>
+                        <Input placeholder="Gebruikersnaam of e-mailadres" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="password"
+                  render={({ field }) => (
+                    <FormItem>
+                      <div className="flex items-center justify-between">
+                        <FormLabel>Wachtwoord</FormLabel>
+                        <button
+                          type="button"
+                          onClick={() => setForgotOpen(true)}
+                          className="text-xs text-accent hover:underline focus:outline-none font-medium"
+                        >
+                          Wachtwoord vergeten?
+                        </button>
+                      </div>
+                      <FormControl>
+                        <Input type="password" placeholder="Uw wachtwoord" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <FormField
+                  control={form.control}
+                  name="rememberMe"
+                  render={({ field }) => (
+                    <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-lg border border-accent/20 bg-accent/5 p-3.5 shadow-sm transition-colors hover:bg-accent/10">
+                      <FormControl>
+                        <Checkbox
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                          id="remember-me-checkbox"
+                          className="mt-0.5"
+                        />
+                      </FormControl>
+                      <div className="space-y-1 leading-none select-none">
+                        <label
+                          htmlFor="remember-me-checkbox"
+                          className="text-sm font-medium text-foreground cursor-pointer"
+                        >
+                          Onthoud mij op dit apparaat
+                        </label>
+                        <p className="text-xs text-foreground/70">
+                          Automatisch ingelogd blijven in de PWA app en browser.
+                        </p>
+                      </div>
+                    </FormItem>
+                  )}
+                />
+
+                <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+                <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
+
+                <Button
+                  type="submit"
+                  className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold h-11"
+                  disabled={isLoading}
+                >
+                  {isLoading ? "Bezig met inloggen..." : "Inloggen"}
+                </Button>
+              </form>
+            </Form>
+          )}
 
           <div className="mt-8 pt-6 border-t border-accent/20 text-center">
             <p className="text-sm text-foreground/80 mb-3">Nog geen account?</p>

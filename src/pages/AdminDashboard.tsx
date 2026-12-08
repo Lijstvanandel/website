@@ -114,6 +114,7 @@ import { LoginBenefitsManager } from "@/components/admin/LoginBenefitsManager";
 import { SsoAnalyticsManager } from "@/components/admin/SsoAnalyticsManager";
 import { SpeerpuntenManager } from "@/components/admin/SpeerpuntenManager";
 import { ContentAnalyticsManager } from "@/components/admin/ContentAnalyticsManager";
+import { TwoFactorSettingsCard } from "@/components/TwoFactorSettingsCard";
 import { safeJson } from "@/lib/api";
 import { useFeatureFlags } from "@/lib/featureFlags";
 import { WIJKEN_EN_KERNEN } from "@/data/wijken";
@@ -142,6 +143,9 @@ interface UserItem {
   municipality?: string;
   portalApproved?: boolean;
   isPortalUser?: boolean;
+  twoFactorEnabled?: boolean;
+  twoFactorEligible?: boolean;
+  twoFactorEnabledAt?: string | null;
 }
 
 interface FractielidItem {
@@ -325,6 +329,9 @@ export default function AdminDashboard() {
   const [resetPwConfirm, setResetPwConfirm] = useState("");
   const [resetPwShow, setResetPwShow] = useState(false);
   const [resetPwSaving, setResetPwSaving] = useState(false);
+  const [isTwoFactorDialogOpen, setIsTwoFactorDialogOpen] = useState(false);
+  const [reset2faUser, setReset2faUser] = useState<UserItem | null>(null);
+  const [reset2faSaving, setReset2faSaving] = useState(false);
 
   const handlePurgeServerCache = async () => {
     if (isPurgingServerCache) return;
@@ -1313,6 +1320,38 @@ export default function AdminDashboard() {
     } catch (error) {
       toast.error("Fout bij bijwerken");
       fetchUsers();
+    }
+  };
+
+  const handleConfirmResetUser2FA = async () => {
+    if (!reset2faUser || reset2faSaving) return;
+    try {
+      setReset2faSaving(true);
+      const res = await fetch(`/api/admin/users/${reset2faUser.id}/reset-2fa`, {
+        method: "POST",
+        headers,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || "Kon 2FA niet resetten.");
+        return;
+      }
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === reset2faUser.id
+            ? { ...u, twoFactorEnabled: false, twoFactorEnabledAt: null }
+            : u
+        )
+      );
+      if (user?.id === reset2faUser.id && data.user) {
+        updateUser(data.user);
+      }
+      toast.success(data.message || "Tweestapsverificatie gereset.");
+      setReset2faUser(null);
+    } catch {
+      toast.error("Netwerkfout bij resetten van 2FA.");
+    } finally {
+      setReset2faSaving(false);
     }
   };
 
@@ -2466,6 +2505,15 @@ export default function AdminDashboard() {
             </p>
           </div>
           <div className="flex items-center gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsTwoFactorDialogOpen(true)}
+              className="text-xs font-semibold uppercase tracking-wider gap-2 h-10 px-4 border-border hover:border-accent"
+            >
+              <ShieldCheck className={`w-4 h-4 ${user?.twoFactorEnabled ? "text-emerald-500" : "text-accent"}`} />
+              <span>{user?.twoFactorEnabled ? "2FA Actief" : "2FA Instellen"}</span>
+            </Button>
             <Link to="/dashboard">
               <Button
                 variant="outline"
@@ -2479,6 +2527,11 @@ export default function AdminDashboard() {
         </div>
 
         <SecretaryManager token={token} currentUser={user} headers={headers} />
+        <Dialog open={isTwoFactorDialogOpen} onOpenChange={setIsTwoFactorDialogOpen}>
+          <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+            <TwoFactorSettingsCard embedded />
+          </DialogContent>
+        </Dialog>
       </div>
     );
   }
@@ -2501,6 +2554,15 @@ export default function AdminDashboard() {
             </p>
           </div>
           <div className="flex items-center gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsTwoFactorDialogOpen(true)}
+              className="text-xs font-semibold uppercase tracking-wider gap-2 h-10 px-4 border-border hover:border-accent"
+            >
+              <ShieldCheck className={`w-4 h-4 ${user?.twoFactorEnabled ? "text-emerald-500" : "text-accent"}`} />
+              <span>{user?.twoFactorEnabled ? "2FA Actief" : "2FA Instellen"}</span>
+            </Button>
             <Link to="/dashboard">
               <Button
                 variant="outline"
@@ -2514,6 +2576,11 @@ export default function AdminDashboard() {
         </div>
 
         <TreasurerManager token={token} currentUser={user} headers={headers} />
+        <Dialog open={isTwoFactorDialogOpen} onOpenChange={setIsTwoFactorDialogOpen}>
+          <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+            <TwoFactorSettingsCard embedded />
+          </DialogContent>
+        </Dialog>
       </div>
     );
   }
@@ -2620,6 +2687,20 @@ export default function AdminDashboard() {
               <span>Raadspaneel</span>
             </Button>
           </Link>
+          <Button
+            type="button"
+            onClick={() => setIsTwoFactorDialogOpen(true)}
+            variant="outline"
+            title="Configureer of beheer uw eigen Google Authenticator 2FA"
+            className={`shrink-0 text-xs font-semibold uppercase tracking-wider gap-2 h-10 px-4 cursor-pointer ${
+              user?.twoFactorEnabled
+                ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                : "border-border hover:border-accent"
+            }`}
+          >
+            <ShieldCheck className={`w-4 h-4 ${user?.twoFactorEnabled ? "text-emerald-500" : "text-accent"}`} />
+            <span>{user?.twoFactorEnabled ? "2FA Actief" : "2FA Beveiliging"}</span>
+          </Button>
           <Button
             type="button"
             onClick={() => setIsTicketScannerOpen(true)}
@@ -3007,19 +3088,26 @@ export default function AdminDashboard() {
                         </td>
                         )}
                         <td className="px-4 py-3">
-                          {u.portalApproved === false ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
-                              <Clock className="w-3 h-3" /> In afwachting
-                            </span>
-                          ) : u.isActive ? (
-                            <span className="flex items-center text-green-500 text-xs">
-                              <Check className="w-3 h-3 mr-1" /> Actief
-                            </span>
-                          ) : (
-                            <span className="flex items-center text-red-500 text-xs">
-                              <X className="w-3 h-3 mr-1" /> Inactief
-                            </span>
-                          )}
+                          <div className="flex flex-col gap-1">
+                            {u.portalApproved === false ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 w-fit">
+                                <Clock className="w-3 h-3" /> In afwachting
+                              </span>
+                            ) : u.isActive ? (
+                              <span className="flex items-center text-green-500 text-xs">
+                                <Check className="w-3 h-3 mr-1" /> Actief
+                              </span>
+                            ) : (
+                              <span className="flex items-center text-red-500 text-xs">
+                                <X className="w-3 h-3 mr-1" /> Inactief
+                              </span>
+                            )}
+                            {u.twoFactorEnabled && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 w-fit">
+                                <ShieldCheck className="w-3 h-3" /> 2FA actief
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-right">
                           {u.portalApproved === false ? (
@@ -3043,6 +3131,18 @@ export default function AdminDashboard() {
                             </div>
                           ) : (
                             <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                              {u.twoFactorEnabled && (!((u.role === "admin" || u.role === "superadmin") && user?.role !== "admin" && user?.role !== "superadmin")) && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="text-xs h-8 text-amber-700 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/10"
+                                  title={`2FA voor ${u.fullName || u.username} resetten`}
+                                  onClick={() => setReset2faUser(u)}
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5 mr-1" />
+                                  2FA resetten
+                                </Button>
+                              )}
                               {(!((u.role === "admin" || u.role === "superadmin") && user?.role !== "admin" && user?.role !== "superadmin")) && (
                                 <Button
                                   variant="outline"
@@ -7409,6 +7509,57 @@ export default function AdminDashboard() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Eigen 2FA (Google Authenticator) beheer dialoog */}
+      <Dialog open={isTwoFactorDialogOpen} onOpenChange={setIsTwoFactorDialogOpen}>
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
+          <TwoFactorSettingsCard embedded />
+        </DialogContent>
+      </Dialog>
+
+      {/* Beheerdersdialoog: 2FA noodreset voor gebruiker */}
+      <Dialog open={reset2faUser !== null} onOpenChange={(open) => !open && !reset2faSaving && setReset2faUser(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-amber-500" />
+              Tweestapsverificatie resetten
+            </DialogTitle>
+            <DialogDescription>
+              Weet u zeker dat u Google Authenticator (2FA) wilt uitschakelen voor{" "}
+              <span className="font-semibold text-foreground">
+                {reset2faUser?.fullName || reset2faUser?.username}
+              </span>
+              ? Deze gebruiker kan daarna weer met alleen wachtwoord inloggen en desgewenst opnieuw 2FA instellen.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={reset2faSaving}
+              onClick={() => setReset2faUser(null)}
+            >
+              Annuleren
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={reset2faSaving}
+              onClick={handleConfirmResetUser2FA}
+            >
+              {reset2faSaving ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Resetten...
+                </>
+              ) : (
+                "2FA resetten"
+              )}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
