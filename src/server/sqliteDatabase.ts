@@ -602,12 +602,37 @@ export function savePublicItem(tableName: string, item: any) {
 
 export function saveVaultItemAndInvalidate(tableName: SensitiveTable, item: any) {
   saveVaultItemRaw(tableName, item);
+  if (cachedFullDb && Array.isArray(cachedFullDb[tableName]) && item) {
+    const itemId = String(item.id || item.email || item.slug || item.key || "");
+    if (itemId) {
+      const idx = cachedFullDb[tableName].findIndex(
+        (existing: any) =>
+          String(existing?.id || existing?.email || existing?.slug || existing?.key || "") === itemId
+      );
+      if (idx >= 0) {
+        cachedFullDb[tableName][idx] = item;
+      } else {
+        cachedFullDb[tableName].push(item);
+      }
+      vaultTableSignatures.set(tableName, computePublicSignature(cachedFullDb[tableName]));
+      return;
+    }
+  }
   vaultTableSignatures.delete(tableName);
   cachedFullDb = null;
 }
 
 export function deleteVaultItemAndInvalidate(tableName: SensitiveTable, id: string) {
   deleteVaultItemRaw(tableName, id);
+  if (cachedFullDb && Array.isArray(cachedFullDb[tableName]) && id) {
+    const targetId = String(id);
+    cachedFullDb[tableName] = cachedFullDb[tableName].filter(
+      (existing: any) =>
+        String(existing?.id || existing?.email || existing?.slug || existing?.key || "") !== targetId
+    );
+    vaultTableSignatures.set(tableName, computePublicSignature(cachedFullDb[tableName]));
+    return;
+  }
   vaultTableSignatures.delete(tableName);
   cachedFullDb = null;
 }
