@@ -187,15 +187,9 @@ export default function FractielidVideos() {
     }
   }, [id, defaultMember, initialSnapshot]);
 
-  // Reset paginering en filters als het fractielid verandert
+  // Reset paginering als het fractielid verandert
   useEffect(() => {
     setVideoPage(1);
-    setShortVideoPage(1);
-    setShortResultFilter("all");
-    setShortVideosGridOpen(false);
-    setShortGridShowAllResults(false);
-    setShortVideoModalPlaying(null);
-    setActiveShortVideo(null);
   }, [id]);
 
   const totalVideoPages = Math.ceil(videos.length / VIDEOS_PER_PAGE) || 1;
