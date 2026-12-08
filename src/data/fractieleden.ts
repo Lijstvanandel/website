@@ -94,7 +94,7 @@ export const DEFAULT_FRACTIELEDEN: DefaultFractielidData[] = [
     type: "Burgerraadslid",
     bio: "Burgerraadslid voor Onafhankelijk Steenwijkerland (OSL) in Steenwijkerland met focus op financiën, economie, ondernemersruimte en lokale werkgelegenheid.",
     imgUrl: "/assets/nathan.webp",
-    cutoutImageUrl: "/assets/nathan.png",
+    cutoutImageUrl: "/assets/nathan.webp",
     speerpunten: [
       "Ruimte voor lokale mkb-bedrijven en familiebedrijven",
       "Eerlijke en transparante gemeentelijke begrotingen",

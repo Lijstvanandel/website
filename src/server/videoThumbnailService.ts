@@ -527,6 +527,7 @@ async function loadPersonCutoutBuffer(
     } else {
       const relPath = clean.startsWith("/") ? clean.slice(1) : clean;
       const withoutPublic = relPath.startsWith("public/") ? relPath.slice(7) : relPath;
+      const webpAlt = withoutPublic.endsWith(".png") ? withoutPublic.replace(/\.png$/i, ".webp") : null;
       const candidates = [
         path.join(process.cwd(), relPath),
         path.join(process.cwd(), withoutPublic),
@@ -534,7 +535,12 @@ async function loadPersonCutoutBuffer(
         path.join(process.cwd(), "dist", withoutPublic),
         path.join(process.cwd(), "dist/client", withoutPublic),
         path.join(process.cwd(), "dist/public", withoutPublic),
-        path.join(process.cwd(), "src", withoutPublic),
+        ...(webpAlt
+          ? [
+              path.join(process.cwd(), "public", webpAlt),
+              path.join(process.cwd(), "dist", webpAlt),
+            ]
+          : []),
       ];
 
       for (const p of candidates) {

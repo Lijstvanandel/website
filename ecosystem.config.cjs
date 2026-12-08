@@ -32,6 +32,9 @@ module.exports = {
     {
       name: "lijst-van-andel",
       script: "./dist/server.cjs",
+      // Enkele fork-instance voorkomt SQLITE_BUSY tussen workers; avgRetentionService.ts bewaakt
+      // daarnaast expliciet NODE_APP_INSTANCE === "0" + een cross-process lockfile.
+      exec_mode: "fork",
       instances: 1,
       autorestart: true,
       watch: false,

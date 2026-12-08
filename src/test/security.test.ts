@@ -42,7 +42,12 @@ import {
   verifySsoOrPortalAccessToken,
 } from "../server/ssoService.js";
 import { createSsoRouter } from "../server/routes/ssoRoutes.js";
-import { getAvgRetentionConfig } from "../server/avgRetentionService.js";
+import { createAccountRouter } from "../server/routes/accountRoutes.js";
+import { createDocumentRouter } from "../server/routes/documentRoutes.js";
+import {
+  getAvgRetentionConfig,
+  shouldRunAvgRetentionOnThisWorker,
+} from "../server/avgRetentionService.js";
 
 /**
  * Lightweight local HTTP test helper using Node's built-in http module
@@ -568,12 +573,84 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
   });
 });
 
-describe("Privacy: AVG Artikel 9 retention configuration", () => {
+describe("Privacy & Operations: AVG Artikel 9 retention & PM2 worker coordination", () => {
   it("returns bounded positive default retention periods", () => {
     const cfg = getAvgRetentionConfig();
     expect(cfg.belafspraakRetentionDays).toBeGreaterThanOrEqual(7);
     expect(cfg.belafspraakRetentionDays).toBeLessThanOrEqual(365);
     expect(cfg.operationalLogRetentionDays).toBeGreaterThanOrEqual(7);
     expect(cfg.analyticsRetentionDays).toBeGreaterThanOrEqual(30);
+  });
+
+  it("restricts scheduled AVG retention writes to standalone or PM2 worker 0 to prevent SQLITE_BUSY", () => {
+    expect(shouldRunAvgRetentionOnThisWorker({})).toBe(true);
+    expect(shouldRunAvgRetentionOnThisWorker({ NODE_APP_INSTANCE: "" })).toBe(true);
+    expect(shouldRunAvgRetentionOnThisWorker({ NODE_APP_INSTANCE: "0" })).toBe(true);
+    expect(shouldRunAvgRetentionOnThisWorker({ NODE_APP_INSTANCE: "1" })).toBe(false);
+    expect(shouldRunAvgRetentionOnThisWorker({ NODE_APP_INSTANCE: "2" })).toBe(false);
+  });
+});
+
+describe("Security: modular accountRoutes & documentRoutes access control", () => {
+  const secret = crypto.randomBytes(32).toString("hex");
+  const mockUsers = [
+    { id: "u-admin", username: "admin", fullName: "Hoofdbeheerder", role: "admin" },
+    { id: "u-member", username: "lid1", fullName: "Test Lid", role: "member" },
+  ];
+  let baseUrl = "";
+  let closeServer: (() => Promise<void>) | null = null;
+
+  beforeAll(async () => {
+    const app = express();
+    app.use(express.json());
+    const auth = createAuthMiddleware({
+      getDb: () => ({ users: mockUsers }),
+      jwtSecret: secret,
+    });
+    const mockDb = { users: mockUsers, events: [], documents: [] };
+    app.use(
+      createAccountRouter({
+        getDb: () => mockDb,
+        saveDb: () => {},
+        getSafeUserWithMembership: (u) => ({ ...u }),
+        requireAuth: auth.requireAuth,
+        jwtSecret: secret,
+        setSessionCookie,
+      })
+    );
+    app.use(
+      createDocumentRouter({
+        getDb: () => mockDb,
+        saveDb: () => {},
+        requireAuth: auth.requireAuth,
+        requireSecretaryOrAdmin: auth.requireSecretaryOrAdmin,
+        uploadSingleFile: (_req, _res, next) => next(),
+      })
+    );
+    const started = await startTestApp(app);
+    baseUrl = started.baseUrl;
+    closeServer = started.close;
+  });
+
+  afterAll(async () => {
+    if (closeServer) await closeServer();
+  });
+
+  it("enforces authentication on /api/me and /api/member-documents, protects root admin deletion, and serves legal docs publicly", async () => {
+    const unauthMe = await rawRequest(baseUrl, "GET", "/api/me");
+    expect(unauthMe.status).toBe(401);
+
+    const unauthDocs = await rawRequest(baseUrl, "GET", "/api/member-documents");
+    expect(unauthDocs.status).toBe(401);
+
+    const legalDocs = await rawRequest(baseUrl, "GET", "/api/public/documents/legal");
+    expect(legalDocs.status).toBe(200);
+    expect(Array.isArray(legalDocs.json)).toBe(true);
+
+    const adminToken = jwt.sign({ id: "u-admin", username: "admin" }, secret);
+    const deleteRoot = await rawRequest(baseUrl, "DELETE", "/api/me/account", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(deleteRoot.status).toBe(403);
   });
 });

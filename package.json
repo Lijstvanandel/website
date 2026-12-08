@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "node scripts/clean-assets.cjs && node scripts/generate-pwa-icons.cjs && node --max-old-space-size=1280 ./node_modules/vite/bin/vite.js build && node scripts/generate-version.cjs && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/server.cjs",
+    "build:release": "npm test && npm run build",
+    "deploy": "bash scripts/deploy.sh",
     "start": "node dist/server.cjs",
     "build:dev": "vite build --mode development",
     "lint": "eslint .",
