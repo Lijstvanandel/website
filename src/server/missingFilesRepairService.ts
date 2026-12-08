@@ -1,9 +1,8 @@
 import fs from "fs";
 import path from "path";
-import https from "https";
-import http from "http";
 import { getDbFromSqlite } from "./sqliteDatabase.js";
 import { getMissingCouncilDocuments } from "./dossierManager.js";
+import { safeFetchBuffer, DEFAULT_MAX_PDF_BYTES } from "./safeOutboundFetch.js";
 
 const ROOT_DOCS_DIR = path.join(process.cwd(), "public", "uploads", "documents");
 const WATERSCHAP_DOCS_DIR = path.join(ROOT_DOCS_DIR, "waterschap");
@@ -83,74 +82,26 @@ function addLog(entry: Omit<RepairLogEntry, "timestamp">) {
 }
 
 /**
- * Robust HTTP/HTTPS GET buffer downloader that handles redirects, custom headers and timeouts.
+ * SSRF-safe and size-bounded HTTP/HTTPS GET buffer downloader (max 25 MB, official domains only).
  */
-async function fetchBinaryBuffer(urlStr: string, maxRedirects = 5, timeoutMs = 25000): Promise<Buffer | null> {
-  return new Promise((resolve) => {
-    if (maxRedirects < 0) return resolve(null);
-
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(urlStr);
-    } catch {
-      return resolve(null);
-    }
-
-    const client = parsedUrl.protocol === "https:" ? https : http;
-    const req = client.get(
-      urlStr,
-      {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-          Accept: "application/pdf,application/octet-stream,*/*",
-        },
-        timeout: timeoutMs,
-      },
-      (res) => {
-        // Handle 3xx Redirects
-        if (
-          res.statusCode &&
-          res.statusCode >= 300 &&
-          res.statusCode < 400 &&
-          res.headers.location
-        ) {
-          const redirectUrl = new URL(res.headers.location, urlStr).toString();
-          req.destroy();
-          fetchBinaryBuffer(redirectUrl, maxRedirects - 1, timeoutMs).then(resolve);
-          return;
-        }
-
-        if (res.statusCode !== 200) {
-          req.destroy();
-          return resolve(null);
-        }
-
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-        res.on("end", () => {
-          const buffer = Buffer.concat(chunks);
-          // Check if buffer is non-empty
-          if (buffer.length < 100) return resolve(null);
-
-          // Check if it's HTML error page instead of PDF
-          const preview = buffer.subarray(0, 100).toString("utf-8").toLowerCase();
-          if (preview.includes("<!doctype html") || preview.includes("<html")) {
-            return resolve(null);
-          }
-
-          resolve(buffer);
-        });
-        res.on("error", () => resolve(null));
-      }
-    );
-
-    req.on("timeout", () => {
-      req.destroy();
-      resolve(null);
-    });
-    req.on("error", () => resolve(null));
+async function fetchBinaryBuffer(urlStr: string, maxRedirects = 3, timeoutMs = 20000): Promise<Buffer | null> {
+  const res = await safeFetchBuffer(urlStr, {
+    maxBytes: DEFAULT_MAX_PDF_BYTES,
+    maxRedirects: Math.min(maxRedirects, 3),
+    timeoutMs: Math.min(timeoutMs, 25000),
+    headers: {
+      Accept: "application/pdf,application/octet-stream,*/*",
+    },
   });
+  if (!res || res.buffer.length < 100) return null;
+
+  // Reject HTML error pages masquerading as PDFs
+  const preview = res.buffer.subarray(0, 100).toString("utf-8").toLowerCase();
+  if (preview.includes("<!doctype html") || preview.includes("<html")) {
+    return null;
+  }
+
+  return res.buffer;
 }
 
 // Cached in-memory metadata lookups

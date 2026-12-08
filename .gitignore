@@ -66,4 +66,15 @@ public/data/gemini_dead_letter_queue.jsonl
 council_contributions_master.json
 *council_contributions*
 
+# Sensitive runtime artifacts & obsolete scripts (never commit)
+cookies.txt
+db.json
+public/data/
+dist/data/
+patch.cjs
+updateRole.cjs
+import_user_data.py
+update_data.py
+bun.lock
+
 

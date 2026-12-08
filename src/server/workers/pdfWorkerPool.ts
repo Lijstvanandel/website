@@ -87,11 +87,21 @@ const cMapUrl = resolvePdfJsAssetUrl('cmaps');
 
 parentPort.on('message', async (task) => {
   const { id, buffer, filePath, maxPages } = task;
+  const MAX_PDF_BYTES = 30 * 1024 * 1024;
   try {
     let rawBuf = null;
     if (buffer) {
+      if (buffer.byteLength > MAX_PDF_BYTES) {
+        parentPort.postMessage({ id, success: false, error: 'PDF overschrijdt maximale grootte van 30 MB' });
+        return;
+      }
       rawBuf = Buffer.from(buffer);
     } else if (filePath && fs.existsSync(filePath)) {
+      const stat = fs.statSync(filePath);
+      if (stat.size > MAX_PDF_BYTES) {
+        parentPort.postMessage({ id, success: false, error: 'PDF-bestand overschrijdt maximale grootte van 30 MB' });
+        return;
+      }
       rawBuf = fs.readFileSync(filePath);
     }
 
@@ -322,15 +332,35 @@ class PdfWorkerPool {
    */
   public extractPdf(
     input: { buffer?: Buffer; filePath?: string; maxPages?: number },
-    timeoutMs = 30000
+    timeoutMs = 25000
   ): Promise<string> {
+    const MAX_PDF_BYTES = 30 * 1024 * 1024; // 30 MB hard limit
+    const MAX_QUEUED_TASKS = 50;
+
+    if (this.taskQueue.length >= MAX_QUEUED_TASKS) {
+      return Promise.reject(new Error("PDF-verwerkingswachtrij is tijdelijk vol; probeer het zo opnieuw."));
+    }
+    if (input.buffer && input.buffer.byteLength > MAX_PDF_BYTES) {
+      return Promise.reject(new Error("PDF-buffer overschrijdt de maximale limiet van 30 MB."));
+    }
+    if (input.filePath) {
+      try {
+        if (fs.existsSync(input.filePath) && fs.statSync(input.filePath).size > MAX_PDF_BYTES) {
+          return Promise.reject(new Error("PDF-bestand overschrijdt de maximale limiet van 30 MB."));
+        }
+      } catch {
+        // Let worker handle missing/unreadable file
+      }
+    }
+
+    const boundedTimeoutMs = Math.min(Math.max(timeoutMs, 3000), 45000);
     return new Promise<string>((resolve, reject) => {
       const taskId = `pdf-task-${this.nextTaskId++}-${Date.now()}`;
 
       const timeoutTimer = setTimeout(() => {
         const busyWorker = this.workers.find((w) => w.currentTaskId === taskId);
         if (busyWorker) {
-          console.warn(`[PDF WORKER] Taak ${taskId} overschreed timeout van ${timeoutMs}ms. Worker herstarten...`);
+          console.warn(`[PDF WORKER] Taak ${taskId} overschreed timeout van ${boundedTimeoutMs}ms. Worker herstarten...`);
           this.recycleWorker(busyWorker);
         }
 
@@ -338,8 +368,8 @@ class PdfWorkerPool {
         if (idx !== -1) {
           this.taskQueue.splice(idx, 1);
         }
-        reject(new Error(`PDF extractie timeout (${timeoutMs}ms) in worker thread`));
-      }, timeoutMs);
+        reject(new Error(`PDF extractie timeout (${boundedTimeoutMs}ms) in worker thread`));
+      }, boundedTimeoutMs);
 
       this.taskQueue.push({
         id: taskId,

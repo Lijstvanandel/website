@@ -2735,6 +2735,29 @@ export default function AdminDashboard() {
         </div>
       </div>
 
+      {user && !user.twoFactorEnabled && (
+        <div className="mb-6 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="text-xs sm:text-sm text-foreground">
+              <span className="font-semibold">Beveiligingsadvies voor beheerders &amp; bestuur:</span>{" "}
+              <span className="text-muted-foreground">
+                Schakel Google Authenticator (2FA) in om uw beheer- en SSO-account extra te beschermen tegen ongeautoriseerde toegang.
+              </span>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setIsTwoFactorDialogOpen(true)}
+            className="shrink-0 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 mr-1.5" />
+            Nu 2FA instellen
+          </Button>
+        </div>
+      )}
+
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList className="mb-8 flex flex-wrap gap-2 h-auto bg-muted/40 p-1.5 rounded-xl border border-border">
           <TabsTrigger value="users" className="gap-2 text-xs">

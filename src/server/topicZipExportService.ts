@@ -20,22 +20,18 @@ import {
   matchStandpuntenForTopic,
 } from "../lib/standpuntMatcher.js";
 import { resolveCouncilDocumentUrlByName } from "./supportDossierService.js";
+import {
+  isAllowedOfficialUrl,
+  safeFetchBuffer,
+  DEFAULT_MAX_PDF_BYTES,
+  DEFAULT_MAX_HTML_BYTES,
+} from "./safeOutboundFetch.js";
 
 const BASE_STEENWIJK = "https://steenwijkerland.bestuurlijkeinformatie.nl";
-const ALLOWED_OFFICIAL_DOMAINS = [
-  "bestuurlijkeinformatie.nl",
-  "raadsinformatie.nl",
-  "notubiz.nl",
-  "overijssel.nl",
-  "overijsselsevechten.nl",
-  "drents-overijsselse-delta.nl",
-  "wdodelta.nl",
-  "steenwijkerland.nl",
-  "alphenaandenrijn.nl",
-  "w3.org",
-];
-
 const FORBIDDEN_LOCAL_EXTENSIONS = /\.(sqlite|db|json|env|key|ts|js|sh|config)$/i;
+const MAX_ZIP_TOTAL_BYTES = 100 * 1024 * 1024; // 100 MB hard cap per ZIP export
+const MAX_SINGLE_FILE_BYTES = DEFAULT_MAX_PDF_BYTES; // 25 MB hard cap per document
+const MAX_ZIP_DOCS_PER_SECTION = 40;
 
 interface ExportableSupportDoc {
   id: string;
@@ -112,30 +108,7 @@ function makeUniqueEntryName(
   }
 }
 
-function isAllowedOfficialUrl(candidateUrl: string): boolean {
-  try {
-    const parsed = new URL(candidateUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return false;
-    }
-    const host = parsed.hostname.toLowerCase();
-    const isPrivate =
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "0.0.0.0" ||
-      host === "::1" ||
-      host === "169.254.169.254" ||
-      host.startsWith("10.") ||
-      host.startsWith("192.168.") ||
-      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host) ||
-      host.endsWith(".internal") ||
-      host.endsWith(".local");
-    if (isPrivate) return false;
-    return ALLOWED_OFFICIAL_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
-  } catch {
-    return false;
-  }
-}
+// (isAllowedOfficialUrl imported from ./safeOutboundFetch.js)
 
 function tryReadConfinedLocalFile(relativeUploadPath: string): Buffer | null {
   const cleanRaw = relativeUploadPath.split("?")[0].split("#")[0].trim();
@@ -206,18 +179,19 @@ async function fetchOfficialRemoteBuffer(rawRemoteUrl: string): Promise<{ buffer
   }
 
   try {
-    const resp = await fetch(targetUrl, {
-      signal: AbortSignal.timeout(20000),
+    const firstResp = await safeFetchBuffer(targetUrl, {
+      maxBytes: MAX_SINGLE_FILE_BYTES,
+      timeoutMs: 20_000,
+      maxRedirects: 3,
       headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OnafhankelijkSteenwijkerland/1.0",
         Accept: "application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/html,*/*",
       },
     });
-    if (!resp.ok) return null;
+    if (!firstResp) return null;
 
-    const contentType = (resp.headers.get("content-type") || "").toLowerCase();
-    if (contentType.includes("text/html")) {
-      const htmlText = await resp.text();
+    if (firstResp.contentType.includes("text/html")) {
+      if (firstResp.buffer.length > DEFAULT_MAX_HTML_BYTES) return null;
+      const htmlText = firstResp.buffer.toString("utf-8");
       const $ = cheerio.load(htmlText);
       const directDocUrl =
         $("[data-document-url]").first().attr("data-document-url") ||
@@ -232,25 +206,21 @@ async function fetchOfficialRemoteBuffer(rawRemoteUrl: string): Promise<{ buffer
         return null;
       }
 
-      const pdfResp = await fetch(resolvedPdfUrl, {
-        signal: AbortSignal.timeout(20000),
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OnafhankelijkSteenwijkerland/1.0",
-          Accept: "application/pdf,*/*",
-        },
+      const pdfResp = await safeFetchBuffer(resolvedPdfUrl, {
+        maxBytes: MAX_SINGLE_FILE_BYTES,
+        timeoutMs: 20_000,
+        maxRedirects: 3,
+        headers: { Accept: "application/pdf,*/*" },
       });
-      if (!pdfResp.ok) return null;
-      const buf = Buffer.from(await pdfResp.arrayBuffer());
-      const pdfCt = (pdfResp.headers.get("content-type") || "").toLowerCase();
-      const isPdfMagic = buf.length >= 5 && buf.subarray(0, 5).toString("ascii") === "%PDF-";
-      if (!isPdfMagic && pdfCt.includes("text/html")) {
+      if (!pdfResp) return null;
+      const isPdfMagic = pdfResp.buffer.length >= 5 && pdfResp.buffer.subarray(0, 5).toString("ascii") === "%PDF-";
+      if (!isPdfMagic && pdfResp.contentType.includes("text/html")) {
         return null;
       }
-      return buf.length > 0 ? { buffer: buf, resolvedUrl: resolvedPdfUrl } : null;
+      return pdfResp.buffer.length > 0 ? { buffer: pdfResp.buffer, resolvedUrl: pdfResp.finalUrl } : null;
     }
 
-    const buf = Buffer.from(await resp.arrayBuffer());
-    return buf.length > 0 ? { buffer: buf, resolvedUrl: targetUrl } : null;
+    return firstResp.buffer.length > 0 ? { buffer: firstResp.buffer, resolvedUrl: firstResp.finalUrl } : null;
   } catch (err: any) {
     console.warn(`[ZIP EXPORT] Kon extern document niet downloaden van ${targetUrl}:`, err?.message || err);
     return null;
@@ -850,8 +820,8 @@ export async function buildCouncilTopicExportZip(
   db: any
 ): Promise<ExportResult> {
   const topic = enrichTopicWithStandpunten(rawTopic);
-  const agendaDocs = Array.isArray(topic.documents) ? topic.documents : [];
-  const supportDocs = collectSupportDossierDocuments(topic, db);
+  const agendaDocs = (Array.isArray(topic.documents) ? topic.documents : []).slice(0, MAX_ZIP_DOCS_PER_SECTION);
+  const supportDocs = collectSupportDossierDocuments(topic, db).slice(0, MAX_ZIP_DOCS_PER_SECTION);
 
   const safeTopicTitle = sanitizeZipSegment(topic.title || "Agendapunt", "Agendapunt", 60).replace(/\s+/g, "_");
   const meetingDate = sanitizeZipSegment(topic.meetingDate || "datum", "datum", 20);
@@ -859,6 +829,15 @@ export async function buildCouncilTopicExportZip(
 
   const zip = new AdmZip();
   const usedPaths = new Set<string>();
+  let cumulativeZipBytes = 0;
+
+  const tryAddZipBuffer = (entryPath: string, buffer: Buffer): boolean => {
+    if (buffer.length > MAX_SINGLE_FILE_BYTES) return false;
+    if (cumulativeZipBytes + buffer.length > MAX_ZIP_TOTAL_BYTES) return false;
+    zip.addFile(entryPath, buffer);
+    cumulativeZipBytes += buffer.length;
+    return true;
+  };
 
   // 1. Add all agenda documents into Agendastukken/
   const agendaEntries = await Promise.all(
@@ -877,8 +856,7 @@ export async function buildCouncilTopicExportZip(
         documentId: doc.id,
       });
 
-      if (buffer) {
-        zip.addFile(entryPath, buffer);
+      if (buffer && tryAddZipBuffer(entryPath, buffer)) {
         return { doc, zipPath: entryPath, downloaded: true };
       }
 
@@ -889,7 +867,9 @@ export async function buildCouncilTopicExportZip(
         `Vergadering: ${topic.meetingTitle} (${topic.meetingDateDisplay || topic.meetingDate})`,
         `Originele downloadlink: ${resolvedUrl || doc.url || "Niet beschikbaar"}`,
         ``,
-        `Kon het bronbestand niet rechtstreeks downloaden tijdens de export. U kunt het document openen via bovenstaande link.`,
+        buffer
+          ? `Dit document overschreed de maximale exportlimiet (${Math.round(MAX_ZIP_TOTAL_BYTES / 1024 / 1024)} MB per ZIP). Open het bestand rechtstreeks via bovenstaande link.`
+          : `Kon het bronbestand niet rechtstreeks downloaden tijdens de export. U kunt het document openen via bovenstaande link.`,
       ].join("\n");
       zip.addFile(fallbackPath, Buffer.from(fallbackInfo, "utf-8"));
       return { doc, zipPath: fallbackPath, downloaded: false };
@@ -916,8 +896,7 @@ export async function buildCouncilTopicExportZip(
 
       const standpunten = computeStandpuntenForSupportDoc(sDoc, topic);
 
-      if (buffer) {
-        zip.addFile(entryPath, buffer);
+      if (buffer && tryAddZipBuffer(entryPath, buffer)) {
         return { doc: sDoc, zipPath: entryPath, downloaded: true, standpunten };
       }
 
@@ -929,7 +908,9 @@ export async function buildCouncilTopicExportZip(
         `Agendapunt: ${topic.title}`,
         `Originele downloadlink: ${resolvedUrl || sDoc.url || "Niet beschikbaar"}`,
         ``,
-        `Kon het archiefbestand niet rechtstreeks downloaden tijdens de export. U kunt het document openen via bovenstaande link.`,
+        buffer
+          ? `Dit archiefbestand overschreed de maximale exportlimiet (${Math.round(MAX_ZIP_TOTAL_BYTES / 1024 / 1024)} MB per ZIP). Open het bestand via bovenstaande link.`
+          : `Kon het archiefbestand niet rechtstreeks downloaden tijdens de export. U kunt het document openen via bovenstaande link.`,
       ].join("\n");
       zip.addFile(fallbackPath, Buffer.from(fallbackInfo, "utf-8"));
       return { doc: sDoc, zipPath: fallbackPath, downloaded: false, standpunten };

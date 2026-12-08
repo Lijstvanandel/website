@@ -1,6 +1,6 @@
 import { useState, useRef } from "react";
 import { Link } from "react-router-dom";
-import { Facebook, Instagram, Linkedin, Twitter, Mail, CheckCircle2, ArrowRight, Heart } from "lucide-react";
+import { Facebook, Instagram, Mail, CheckCircle2, ArrowRight, Heart } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
@@ -8,10 +8,9 @@ import { useFeatureFlags } from "@/lib/featureFlags";
 import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 
 const socials = [
-  { icon: Facebook, label: "Facebook", href: "#" },
-  { icon: Instagram, label: "Instagram", href: "#" },
-  { icon: Linkedin, label: "LinkedIn", href: "#" },
-  { icon: Twitter, label: "X", href: "#" },
+  { icon: Facebook, label: "Facebook", href: "https://www.facebook.com/onafhankelijksteenwijkerland" },
+  { icon: Instagram, label: "Instagram", href: "https://www.instagram.com/onafhankelijksteenwijkerland" },
+  { icon: Mail, label: "E-mail", href: "mailto:info@onafhankelijksteenwijkerland.nl" },
 ];
 
 export const Footer = () => {

@@ -7,19 +7,15 @@ import type { Dossier, DossierDocument, GraphNode, GraphEdge, NetworkGraphData, 
 import { getKv, setKv, getDbFromSqlite } from "./sqliteDatabase.js";
 import { CANONICAL_HOOFDDOSSIERS, CANONICAL_PRIMARY_SUBDOSSIERS, normalizeHoofddossier, normalizeSubdossier, detectWijkenKernen } from "./taxonomyClassifier.js";
 
-const METADATA_PATH = path.join(process.cwd(), "public", "data", "raadsstukken_metadata_tussentijds.json");
-const METADATA_CSV_PATH = path.join(process.cwd(), "public", "data", "raadsstukken_metadata_tussentijds.csv");
-const GRAPH_PATH = path.join(process.cwd(), "public", "data", "network_graph.json");
+// Persistent private metadata paths outside public/ and git-tracked directories
+const MASTER_METADATA_DIR = path.join(process.cwd(), "data");
+const METADATA_PATH = path.join(MASTER_METADATA_DIR, "raadsstukken_metadata_tussentijds.json");
+const METADATA_CSV_PATH = path.join(MASTER_METADATA_DIR, "raadsstukken_metadata_tussentijds.csv");
+const GRAPH_PATH = path.join(MASTER_METADATA_DIR, "network_graph.json");
 const DOCUMENTS_DIR = path.join(process.cwd(), "public", "uploads", "documents");
 const DIST_DOCUMENTS_DIR = path.join(process.cwd(), "dist", "uploads", "documents");
-const DIST_DATA_DIR = path.join(process.cwd(), "dist", "data");
-const DIST_METADATA_PATH = path.join(DIST_DATA_DIR, "raadsstukken_metadata_tussentijds.json");
-const DIST_GRAPH_PATH = path.join(DIST_DATA_DIR, "network_graph.json");
-
-// Persistent metadata paths outside git-tracked directory (survives git pull & container updates)
-const MASTER_METADATA_DIR = path.join(process.cwd(), "data");
 const MASTER_METADATA_PATH = path.join(MASTER_METADATA_DIR, "raadsstukken_metadata_master.json");
-const MASTER_METADATA_BACKUP_PATH = path.join(DOCUMENTS_DIR, "raadsstukken_metadata_master.json");
+const MASTER_METADATA_BACKUP_PATH = path.join(MASTER_METADATA_DIR, "raadsstukken_metadata_master.backup.json");
 
 function ensureMasterDirs() {
   try {
@@ -631,20 +627,14 @@ async function flushMasterMetadataToDiskAsync(items: RaadsstukMetadata[], csvCon
       console.warn("[dossierManager] Async write error MASTER_METADATA_PATH:", err?.message || err);
     });
 
-    // Save backup in uploads/documents/
+    // Save private backup in data/
     await fsp.writeFile(MASTER_METADATA_BACKUP_PATH, jsonStr, "utf-8").catch(() => {});
 
-    // Save public and dist JSON files
-    await Promise.all([
-      fsp.writeFile(METADATA_PATH, jsonStr, "utf-8").catch(() => {}),
-      fsp.writeFile(DIST_METADATA_PATH, jsonStr, "utf-8").catch(() => {}),
-    ]);
-
-    // Save CSV
+    // Save private JSON and CSV metadata files in data/ (never expose via public/ or dist/)
     const csv = csvContent || generateMasterMetadataCsv(items);
     await Promise.all([
+      fsp.writeFile(METADATA_PATH, jsonStr, "utf-8").catch(() => {}),
       fsp.writeFile(METADATA_CSV_PATH, csv, "utf-8").catch(() => {}),
-      fsp.writeFile(path.join(DIST_DATA_DIR, path.basename(METADATA_CSV_PATH)), csv, "utf-8").catch(() => {}),
     ]);
 
     // Rebuild and save network graph
@@ -2763,14 +2753,12 @@ export function rebuildNetworkGraph(items: RaadsstukMetadata[]): NetworkGraphDat
     console.warn("Could not save graph to SQLite:", err);
   }
 
-  // Non-blocking asynchronous flush to disk
+  // Non-blocking asynchronous flush to private data/ directory
   (async () => {
     try {
+      ensureMasterDirs();
       const jsonStr = JSON.stringify(graph, null, 2);
-      await Promise.all([
-        fsp.writeFile(GRAPH_PATH, jsonStr, "utf-8").catch(() => {}),
-        fsp.mkdir(DIST_DATA_DIR, { recursive: true }).then(() => fsp.writeFile(DIST_GRAPH_PATH, jsonStr, "utf-8")).catch(() => {}),
-      ]);
+      await fsp.writeFile(GRAPH_PATH, jsonStr, "utf-8").catch(() => {});
     } catch (_err) {
       // ignore async disk flush error
     }
@@ -2818,14 +2806,12 @@ export function processMetadataOrGraphUpload(
       console.warn("Could not save graph to SQLite:", e);
     }
 
-    // Non-blocking asynchronous flush to disk
+    // Non-blocking asynchronous flush to private data/ directory
     (async () => {
       try {
+        ensureMasterDirs();
         const jsonStr = JSON.stringify(parsed, null, 2);
-        await Promise.all([
-          fsp.writeFile(GRAPH_PATH, jsonStr, "utf-8").catch(() => {}),
-          fsp.mkdir(DIST_DATA_DIR, { recursive: true }).then(() => fsp.writeFile(DIST_GRAPH_PATH, jsonStr, "utf-8")).catch(() => {}),
-        ]);
+        await fsp.writeFile(GRAPH_PATH, jsonStr, "utf-8").catch(() => {});
       } catch (_e) {
         // ignore async flush error
       }

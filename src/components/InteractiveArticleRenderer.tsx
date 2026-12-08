@@ -242,7 +242,7 @@ export const InteractiveDataProductEmbed: React.FC<DataProductMeta> = ({
                 onLoad={handleIframeLoad}
                 scrolling="auto"
                 className="w-full h-full border-0 overflow-auto"
-                sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+                sandbox="allow-scripts allow-popups allow-forms"
                 loading="lazy"
               />
             </>
@@ -352,7 +352,7 @@ export const InteractiveDataProductEmbed: React.FC<DataProductMeta> = ({
               src={effectiveSrc}
               title={title || "Dataproduct Fullscreen"}
               className="w-full h-full border-0"
-              sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
+              sandbox="allow-scripts allow-popups allow-forms"
             />
           </div>
         </div>
@@ -716,12 +716,88 @@ export const InteractiveArticleRenderer: React.FC<InteractiveArticleRendererProp
           return null;
         }
 
+        const sanitizedArticleHtml = (() => {
+          const mathRendered = renderMathInHtml(cleanedHtml);
+          const purified = DOMPurify.sanitize(mathRendered, {
+            ADD_TAGS: ["iframe", "figure", "figcaption", "video", "source", "audio", "details", "summary", "mark", "sup", "sub"],
+            ADD_ATTR: [
+              "src",
+              "title",
+              "width",
+              "height",
+              "frameborder",
+              "allow",
+              "allowfullscreen",
+              "loading",
+              "sandbox",
+              "referrerpolicy",
+              "target",
+              "rel",
+              "controls",
+              "poster",
+              "preload",
+              "data-source-url",
+              "data-source-title",
+              "data-source-text",
+            ],
+            FORBID_TAGS: ["script", "object", "embed", "applet", "form", "input", "base"],
+            FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "onfocus", "onblur"],
+          });
+
+          if (typeof window === "undefined" || typeof DOMParser === "undefined") {
+            return purified;
+          }
+
+          try {
+            const doc = new DOMParser().parseFromString(`<div>${purified}</div>`, "text/html");
+            const root = doc.body.firstElementChild;
+            if (!root) return purified;
+
+            root.querySelectorAll("iframe").forEach((el) => {
+              const rawSrc = (el.getAttribute("src") || "").trim();
+              const isSafeSrc =
+                rawSrc.startsWith("https://") ||
+                rawSrc.startsWith("/api/dataproduct/view") ||
+                rawSrc.startsWith("/uploads/");
+              if (!isSafeSrc) {
+                el.remove();
+                return;
+              }
+              // Strictly isolate embedded iframes (no allow-same-origin)
+              el.setAttribute("sandbox", "allow-scripts allow-popups allow-forms");
+              el.setAttribute("referrerpolicy", "no-referrer");
+              el.setAttribute("loading", "lazy");
+
+              // Normalize overflowing percentage widths (e.g. width="150%") to 100% for mobile safety
+              const wAttr = (el.getAttribute("width") || "").trim();
+              const pctMatch = wAttr.match(/^(\d+(?:\.\d+)?)%$/);
+              if (pctMatch && parseFloat(pctMatch[1]) > 100) {
+                el.setAttribute("width", "100%");
+              }
+              const styleAttr = el.getAttribute("style") || "";
+              if (styleAttr) {
+                const fixedStyle = styleAttr.replace(
+                  /width\s*:\s*(\d+(?:\.\d+)?)%/gi,
+                  (_m, num) => (parseFloat(num) > 100 ? "width: 100%" : `width: ${num}%`)
+                );
+                el.setAttribute("style", `${fixedStyle}; max-width: 100%;`);
+              } else {
+                el.setAttribute("style", "max-width: 100%;");
+              }
+            });
+
+            return root.innerHTML;
+          } catch {
+            return purified;
+          }
+        })();
+
         return (
           <div
             key={`html-${index}`}
             onClick={handleContentClick}
             className="prose prose-lg dark:prose-invert max-w-none text-foreground/90 leading-relaxed [&_h2]:font-display [&_h2]:text-2xl [&_h2]:mb-3 [&_h2]:mt-8 [&_h2]:text-foreground [&_h3]:font-display [&_h3]:text-xl [&_h3]:text-accent [&_h3]:mt-6 [&_h3]:mb-2 [&_a]:text-accent [&_a]:underline [&_blockquote]:border-l-4 [&_blockquote]:border-accent [&_blockquote]:pl-4 [&_blockquote]:italic [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:mb-4 [&_figure]:my-6 [&_figure_img]:cursor-zoom-in [&_figure_img]:rounded-xl [&_figure_img]:shadow-sm [&_figure_img]:border [&_figure_img]:border-border/80 [&_figure_figcaption]:text-xs [&_figure_figcaption]:text-muted-foreground [&_figure_figcaption]:mt-2 [&_figure_figcaption]:italic [&_iframe]:max-w-full [&_iframe]:max-h-[850px] [&_img]:max-w-full [&_img]:h-auto [&_.katex-display]:my-4 [&_.katex]:text-foreground"
-            dangerouslySetInnerHTML={{ __html: renderMathInHtml(cleanedHtml) }}
+            dangerouslySetInnerHTML={{ __html: sanitizedArticleHtml }}
           />
         );
       })}

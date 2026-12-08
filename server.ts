@@ -256,18 +256,9 @@ import { scanTopicDocumentsAndMatchStandpunten } from "./src/server/standpuntSca
 import {
   isRoleEligibleForTwoFactor,
   isTwoFactorActiveForUser,
-  generateTotpSecret,
-  formatBase32SecretForDisplay,
-  verifyTotpCode,
-  buildOtpAuthUri,
-  generateTwoFactorQrDataUrl,
-  generateRecoveryCodes,
-  consumeRecoveryCode,
   createLoginTwoFactorChallenge,
-  getLoginTwoFactorChallenge,
-  recordFailedChallengeAttempt,
-  consumeLoginTwoFactorChallenge,
 } from "./src/server/twoFactorService.js";
+import { createTwoFactorRouter } from "./src/server/routes/twoFactorRoutes.js";
 import {
   startOverijsselNotubizSync,
   cancelOverijsselSync,
@@ -2610,19 +2601,27 @@ async function startServer() {
     console.error("Startup upload sync error:", e);
   }
 
+  const DATAPRODUCT_SANDBOX_CSP =
+    "sandbox allow-scripts allow-forms allow-popups; default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'";
+
   const staticUploadsOptions = {
     maxAge: 31536000 * 1000, // 365 days browser cache for immutable timestamped uploads
     dotfiles: 'deny' as const,
     setHeaders: (res: any, filePath: string) => {
-      res.setHeader("Access-Control-Allow-Origin", "*");
-      if (filePath.endsWith('.pdf')) {
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', 'inline');
-      } else if (filePath.endsWith('.html') || filePath.endsWith('.htm')) {
+      const lower = filePath.toLowerCase();
+      if (lower.endsWith('.html') || lower.endsWith('.htm')) {
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-      } else if (/\.(jpg|jpeg|png|webp|avif|svg|gif|ico|woff2?|mp4|webm|mp3|m4a)$/i.test(filePath)) {
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        res.setHeader('Content-Security-Policy', DATAPRODUCT_SANDBOX_CSP);
+        return;
+      }
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      if (lower.endsWith('.pdf')) {
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', 'inline');
+      } else if (/\.(jpg|jpeg|png|webp|avif|svg|gif|ico|woff2?|mp4|webm|mp3|m4a)$/i.test(lower)) {
         res.setHeader('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
       }
     }
@@ -2630,17 +2629,26 @@ async function startServer() {
 
   // Dedicated route for interactive .html dataproducts (Folium maps, Plotly graphs, etc.)
   app.get("/uploads/dataproducts/:filename", (req, res, next) => {
-    const safeFilename = path.basename(req.params.filename);
-    const candidatePaths = [
-      path.join(uploadsPath, "dataproducts", safeFilename),
-      path.join(process.cwd(), "dist", "uploads", "dataproducts", safeFilename),
-      path.join(uploadsPath, safeFilename)
+    const rawName = String(req.params.filename || "");
+    if (!/^[a-zA-Z0-9._-]+\.html?$/i.test(rawName)) {
+      return res.status(403).json({ error: "Toegang geweigerd: Alleen veilige HTML dataproducten zijn toegestaan." });
+    }
+    const safeFilename = path.basename(rawName);
+    const allowedDirs = [
+      path.resolve(uploadsPath, "dataproducts"),
+      path.resolve(process.cwd(), "dist", "uploads", "dataproducts"),
+      path.resolve(uploadsPath),
     ];
-    for (const p of candidatePaths) {
-      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+    for (const baseDir of allowedDirs) {
+      const resolved = path.resolve(baseDir, safeFilename);
+      if (!resolved.startsWith(baseDir + path.sep)) continue;
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.setHeader("X-Content-Type-Options", "nosniff");
-        return res.sendFile(p);
+        res.setHeader("X-Frame-Options", "SAMEORIGIN");
+        res.setHeader("Referrer-Policy", "no-referrer");
+        res.setHeader("Content-Security-Policy", DATAPRODUCT_SANDBOX_CSP);
+        return res.sendFile(resolved);
       }
     }
     next();
@@ -3007,41 +3015,64 @@ async function startServer() {
   // Guaranteed endpoint for viewing and embedding interactive .html dataproducts (Folium kaarten, Plotly etc.)
   app.get("/api/dataproduct/view", (req: any, res: any) => {
     const rawFile = req.query.file || req.query.path || "";
-    if (!rawFile || typeof rawFile !== "string") {
-      return res.status(400).json({ error: "Geen bestandspad opgegeven" });
+    if (!rawFile || typeof rawFile !== "string" || rawFile.length > 512) {
+      return res.status(400).json({ error: "Geen geldig bestandspad opgegeven." });
     }
 
-    // Only allow .html dataproducts and block sensitive files
-    const cleanPath = rawFile.replace(/^\/+/, "").replace(/\.\./g, "");
-    const baseName = path.basename(cleanPath);
-    if (!baseName.toLowerCase().endsWith(".html")) {
-      return res.status(403).json({ error: "Toegang geweigerd: Alleen interactieve HTML dataproducten zijn toegestaan." });
+    // Reject path traversal attempts, null bytes, or control characters explicitly
+    if (rawFile.includes("\0") || rawFile.includes("..") || /[\r\n]/.test(rawFile)) {
+      return res.status(403).json({ error: "Toegang geweigerd: Ongeldig bestandspad." });
     }
 
-    const allowedPublicRoot = path.resolve(path.join(process.cwd(), "public"));
-    const allowedDistRoot = path.resolve(path.join(process.cwd(), "dist"));
+    // Extract normalized filename and validate strict safe HTML filename pattern
+    const normalizedInput = rawFile.replace(/\\/g, "/").replace(/^\/+/, "");
+    const baseName = path.basename(normalizedInput);
+    if (!/^[a-zA-Z0-9._-]+\.html?$/i.test(baseName)) {
+      return res.status(403).json({ error: "Toegang geweigerd: Alleen veilige interactieve HTML dataproducten zijn toegestaan." });
+    }
 
-    const candidatePaths = [
-      path.join(process.cwd(), "public", "uploads", "dataproducts", baseName),
-      path.join(process.cwd(), "dist", "uploads", "dataproducts", baseName),
-      path.join(process.cwd(), "public", "uploads", baseName),
-      path.join(process.cwd(), "dist", "uploads", baseName)
+    // Strict directory confinement using trailing path.sep to prevent sibling-prefix bypass
+    const allowedDirs = [
+      path.resolve(process.cwd(), "public", "uploads", "dataproducts"),
+      path.resolve(process.cwd(), "dist", "uploads", "dataproducts"),
+      path.resolve(process.cwd(), "public", "uploads"),
+      path.resolve(process.cwd(), "dist", "uploads"),
     ];
 
-    for (const p of candidatePaths) {
-      const resolved = path.resolve(p);
-      if (!resolved.startsWith(allowedPublicRoot) && !resolved.startsWith(allowedDistRoot)) {
+    for (const baseDir of allowedDirs) {
+      const resolved = path.resolve(baseDir, baseName);
+      if (!resolved.startsWith(baseDir + path.sep)) {
         continue;
       }
 
       if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        // Realpath check defends against symlinks escaping the upload directory
+        let realResolved: string;
+        let realBase: string;
+        try {
+          realResolved = fs.realpathSync(resolved);
+          realBase = fs.realpathSync(baseDir);
+        } catch {
+          continue;
+        }
+        if (!realResolved.startsWith(realBase + path.sep)) {
+          continue;
+        }
+
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("X-Frame-Options", "SAMEORIGIN");
-        res.setHeader("Access-Control-Allow-Origin", "*");
+        res.setHeader("Referrer-Policy", "no-referrer");
+        // Opaque-origin sandbox CSP: allows interactive visualizations (scripts/forms/popups)
+        // while strictly blocking same-origin access to admin cookies, localStorage, or parent DOM.
+        res.setHeader(
+          "Content-Security-Policy",
+          "sandbox allow-scripts allow-forms allow-popups; default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self'; object-src 'none'; base-uri 'none'"
+        );
 
         try {
-          let htmlContent = fs.readFileSync(resolved, "utf-8");
+          let htmlContent = fs.readFileSync(realResolved, "utf-8");
+          const responsiveStyle = `<style>html,body{max-width:100%!important;overflow-x:hidden!important;}iframe,canvas,svg,img,table{max-width:100%!important;}</style>`;
           const resizeScript = `<script>
             (function() {
               function sendHeight() {
@@ -3068,14 +3099,19 @@ async function startServer() {
               sendHeight();
             })();
           </script>`;
+          if (htmlContent.includes("</head>")) {
+            htmlContent = htmlContent.replace("</head>", `${responsiveStyle}</head>`);
+          } else {
+            htmlContent = `${responsiveStyle}${htmlContent}`;
+          }
           if (htmlContent.includes("</body>")) {
             htmlContent = htmlContent.replace("</body>", `${resizeScript}</body>`);
           } else {
             htmlContent += resizeScript;
           }
           return res.send(htmlContent);
-        } catch (e) {
-          return res.sendFile(resolved);
+        } catch {
+          return res.sendFile(realResolved);
         }
       }
     }
@@ -3399,10 +3435,24 @@ async function startServer() {
     return next();
   };
 
+  // Block internal metadata dumps, SQLite databases, and env/key files from ever being served under /uploads
+  const blockInternalUploads = (req: any, res: any, next: any) => {
+    const p = (req.path || "").toLowerCase();
+    if (
+      p.includes("metadata_master") ||
+      p.includes("raadsstukken_metadata") ||
+      p.includes("network_graph.json") ||
+      /\.(sqlite|sqlite-wal|sqlite-shm|db|env|key)$/i.test(p)
+    ) {
+      return res.status(404).json({ error: "Niet gevonden" });
+    }
+    return next();
+  };
+
   // Serve static uploads from BOTH public/uploads AND dist/uploads
-  app.use("/uploads", negotiateUploadedWebp);
-  app.use("/public/uploads", negotiateUploadedWebp);
-  app.use("/api/uploads", negotiateUploadedWebp);
+  app.use("/uploads", blockInternalUploads, negotiateUploadedWebp);
+  app.use("/public/uploads", blockInternalUploads, negotiateUploadedWebp);
+  app.use("/api/uploads", blockInternalUploads, negotiateUploadedWebp);
   app.use("/uploads", express.static(uploadsPath, staticUploadsOptions));
   app.use("/uploads", express.static(distUploadsPath, staticUploadsOptions));
   app.use("/public/uploads", express.static(uploadsPath, staticUploadsOptions));
@@ -3501,15 +3551,20 @@ async function startServer() {
 
     for (const p of candidatePaths) {
       if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-        res.setHeader("Access-Control-Allow-Origin", "*");
-        if (p.endsWith(".pdf")) {
-          res.setHeader("Content-Type", "application/pdf");
-          res.setHeader("Content-Disposition", "inline");
-        } else if (p.endsWith(".html") || p.endsWith(".htm")) {
+        const lowerP = p.toLowerCase();
+        if (lowerP.endsWith(".html") || lowerP.endsWith(".htm")) {
           res.setHeader("Content-Type", "text/html; charset=utf-8");
           res.setHeader("X-Content-Type-Options", "nosniff");
           res.setHeader("X-Frame-Options", "SAMEORIGIN");
-        } else if (/\.(jpg|jpeg|png|webp|svg|gif)$/i.test(p)) {
+          res.setHeader("Referrer-Policy", "no-referrer");
+          res.setHeader("Content-Security-Policy", DATAPRODUCT_SANDBOX_CSP);
+          return res.sendFile(p);
+        }
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        if (lowerP.endsWith(".pdf")) {
+          res.setHeader("Content-Type", "application/pdf");
+          res.setHeader("Content-Disposition", "inline");
+        } else if (/\.(jpg|jpeg|png|webp|svg|gif)$/i.test(lowerP)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, s-maxage=31536000, stale-while-revalidate=86400, immutable");
           const ext = path.extname(p).toLowerCase();
           if (ext === ".png") res.setHeader("Content-Type", "image/png");
@@ -4243,289 +4298,19 @@ async function startServer() {
   app.post("/api/login", loginLimiter, handleLoginLogic);
   app.post("/api/auth/login", loginLimiter, handleLoginLogic);
 
-  const handleVerifyTwoFactorLogin = async (req: any, res: any) => {
-    const { challengeToken, code } = req.body || {};
-    if (typeof challengeToken !== "string" || !challengeToken.trim()) {
-      return res.status(400).json({
-        error: "Ongeldige of ontbrekende verificatiesessie. Log opnieuw in.",
-        code: "CHALLENGE_EXPIRED",
-      });
-    }
-    if (typeof code !== "string" || !code.trim() || code.length > 32) {
-      return res.status(400).json({
-        error: "Voer een geldige 6-cijferige Google Authenticator code of herstelcode in.",
-      });
-    }
-
-    const challenge = getLoginTwoFactorChallenge(challengeToken);
-    if (!challenge) {
-      return res.status(401).json({
-        error: "Uw verificatiesessie is verlopen. Log opnieuw in met uw gebruikersnaam en wachtwoord.",
-        code: "CHALLENGE_EXPIRED",
-      });
-    }
-
-    const db = getDb();
-    const user = db.users.find((u: any) => String(u.id) === String(challenge.userId));
-    if (!user || !isTwoFactorActiveForUser(user)) {
-      consumeLoginTwoFactorChallenge(challenge.challengeToken);
-      return res.status(401).json({
-        error: "Tweestapsverificatie is niet actief voor dit account. Log opnieuw in.",
-        code: "CHALLENGE_EXPIRED",
-      });
-    }
-
-    if (user.lockoutUntil && Date.now() < user.lockoutUntil) {
-      consumeLoginTwoFactorChallenge(challenge.challengeToken);
-      const remainingMinutes = Math.max(1, Math.ceil((user.lockoutUntil - Date.now()) / 60000));
-      return res.status(429).json({
-        error: `Dit account is tijdelijk vergrendeld. Probeer het over ${remainingMinutes} minuten opnieuw.`,
-        code: "ACCOUNT_LOCKED",
-      });
-    }
-
-    const totpResult = verifyTotpCode(user.twoFactorSecret, code, {
-      lastUsedStep: typeof user.twoFactorLastUsedStep === "number" ? user.twoFactorLastUsedStep : undefined,
-    });
-
-    let verified = false;
-    let usedRecoveryCode = false;
-
-    if (totpResult.valid && typeof totpResult.matchedStep === "number") {
-      verified = true;
-      user.twoFactorLastUsedStep = totpResult.matchedStep;
-      saveVaultItem("users", user);
-    } else if (totpResult.replayed) {
-      return res.status(401).json({
-        error: "Deze 6-cijferige code is zojuist al gebruikt. Wacht op de volgende code in Google Authenticator.",
-        code: "CODE_REPLAYED",
-      });
-    } else {
-      const recoveryResult = await consumeRecoveryCode(user.twoFactorRecoveryCodes, code);
-      if (recoveryResult.matched) {
-        verified = true;
-        usedRecoveryCode = true;
-        user.twoFactorRecoveryCodes = recoveryResult.remainingHashes;
-        saveVaultItem("users", user);
-      }
-    }
-
-    if (!verified) {
-      const attemptState = recordFailedChallengeAttempt(challenge.challengeToken);
-      if (attemptState.exhausted) {
-        return res.status(401).json({
-          error: "Te veel onjuiste verificatiecodes. Log opnieuw in met uw gebruikersnaam en wachtwoord.",
-          code: "CHALLENGE_EXPIRED",
-        });
-      }
-      return res.status(401).json({
-        error: `Ongeldige code. Nog ${attemptState.remainingAttempts} ${attemptState.remainingAttempts === 1 ? "poging" : "pogingen"} over.`,
-        remainingAttempts: attemptState.remainingAttempts,
-      });
-    }
-
-    consumeLoginTwoFactorChallenge(challenge.challengeToken);
-
-    const tokenExpiresIn = challenge.rememberMe ? "365d" : "1d";
-    const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: tokenExpiresIn });
-    const safeUser = getSafeUserWithMembership(user);
-    return res.status(200).json({
-      message: "Succesvol ingelogd",
-      user: safeUser,
-      token,
-      usedRecoveryCode,
-      recoveryCodesRemaining: safeUser.twoFactorRecoveryCodesRemaining,
-    });
-  };
-
-  app.post("/api/login/verify-2fa", loginLimiter, handleVerifyTwoFactorLogin);
-  app.post("/api/auth/login/verify-2fa", loginLimiter, handleVerifyTwoFactorLogin);
-
-  // ==========================================
-  // GOOGLE AUTHENTICATOR (TOTP 2FA) BEHEER API
-  // ==========================================
-  app.get("/api/auth/2fa/status", requireAuth, (req: any, res: any) => {
-    const user = req.user;
-    const eligible = isRoleEligibleForTwoFactor(user.role);
-    const enabled = isTwoFactorActiveForUser(user);
-    const recoveryCodesRemaining = enabled && Array.isArray(user.twoFactorRecoveryCodes)
-      ? user.twoFactorRecoveryCodes.length
-      : 0;
-    return res.json({
-      eligible,
-      enabled,
-      enabledAt: enabled ? (user.twoFactorEnabledAt || null) : null,
-      recoveryCodesRemaining,
-      hasPendingSetup: eligible && !enabled && Boolean(user.twoFactorPendingSecret),
-    });
-  });
-
-  app.post("/api/auth/2fa/setup", requireAuth, async (req: any, res: any) => {
-    const user = req.user;
-    if (!isRoleEligibleForTwoFactor(user.role)) {
-      return res.status(403).json({
-        error: "Tweestapsverificatie met Google Authenticator is beschikbaar voor functionele rollen (niet voor reguliere leden).",
-      });
-    }
-    if (isTwoFactorActiveForUser(user)) {
-      return res.status(400).json({
-        error: "Tweestapsverificatie is al ingeschakeld voor dit account. Schakel 2FA eerst uit om opnieuw te koppelen.",
-      });
-    }
-
-    try {
-      const secret = generateTotpSecret();
-      const accountLabel = user.email || user.username || user.fullName || "gebruiker";
-      const otpAuthUri = buildOtpAuthUri(accountLabel, secret);
-      const qrCodeDataUrl = await generateTwoFactorQrDataUrl(otpAuthUri);
-
-      user.twoFactorPendingSecret = secret;
-      saveVaultItem("users", user);
-
-      return res.json({
-        qrCodeDataUrl,
-        manualKey: formatBase32SecretForDisplay(secret),
-        issuer: "Onafhankelijk Steenwijkerland",
-        accountLabel,
-      });
-    } catch (err) {
-      console.error("[2FA SETUP ERROR]", err);
-      return res.status(500).json({ error: "Kon geen QR-code voor Google Authenticator genereren." });
-    }
-  });
-
-  app.post("/api/auth/2fa/confirm", requireAuth, async (req: any, res: any) => {
-    const user = req.user;
-    if (!isRoleEligibleForTwoFactor(user.role)) {
-      return res.status(403).json({
-        error: "Tweestapsverificatie is niet beschikbaar voor deze rol.",
-      });
-    }
-
-    const pendingSecret = typeof user.twoFactorPendingSecret === "string" ? user.twoFactorPendingSecret.trim() : "";
-    if (!pendingSecret) {
-      return res.status(400).json({
-        error: "Er staat geen actieve 2FA-koppeling klaar. Genereer eerst een nieuwe QR-code.",
-      });
-    }
-
-    const { code } = req.body || {};
-    if (typeof code !== "string" || !code.trim()) {
-      return res.status(400).json({ error: "Voer de 6-cijferige code uit Google Authenticator in." });
-    }
-
-    const check = verifyTotpCode(pendingSecret, code);
-    if (!check.valid || typeof check.matchedStep !== "number") {
-      return res.status(400).json({
-        error: "De ingevoerde 6-cijferige code klopt niet. Controleer de tijd op uw telefoon en probeer de huidige code.",
-      });
-    }
-
-    const { plainCodes, hashedCodes } = await generateRecoveryCodes(8);
-    user.twoFactorSecret = pendingSecret;
-    user.twoFactorEnabled = true;
-    user.twoFactorEnabledAt = new Date().toISOString();
-    user.twoFactorLastUsedStep = check.matchedStep;
-    user.twoFactorRecoveryCodes = hashedCodes;
-    delete user.twoFactorPendingSecret;
-    saveVaultItem("users", user);
-
-    return res.json({
-      message: "Tweestapsverificatie met Google Authenticator is ingeschakeld.",
-      recoveryCodes: plainCodes,
-      user: getSafeUserWithMembership(user),
-    });
-  });
-
-  app.post("/api/auth/2fa/disable", requireAuth, async (req: any, res: any) => {
-    const user = req.user;
-    if (!isTwoFactorActiveForUser(user)) {
-      return res.status(400).json({ error: "Tweestapsverificatie staat momenteel niet aan." });
-    }
-
-    const { password, code } = req.body || {};
-    if (typeof password !== "string" || !password || typeof code !== "string" || !code.trim()) {
-      return res.status(400).json({
-        error: "Vul zowel uw huidige wachtwoord als een geldige Google Authenticator code (of herstelcode) in.",
-      });
-    }
-
-    const passwordOk = await bcrypt.compare(password, user.password);
-    if (!passwordOk) {
-      return res.status(400).json({ error: "Onjuist wachtwoord." });
-    }
-
-    const totpCheck = verifyTotpCode(user.twoFactorSecret, code, {
-      lastUsedStep: typeof user.twoFactorLastUsedStep === "number" ? user.twoFactorLastUsedStep : undefined,
-    });
-    let codeOk = totpCheck.valid;
-    if (!codeOk && !totpCheck.replayed) {
-      const recoveryCheck = await consumeRecoveryCode(user.twoFactorRecoveryCodes, code);
-      codeOk = recoveryCheck.matched;
-    }
-
-    if (!codeOk) {
-      return res.status(400).json({
-        error: totpCheck.replayed
-          ? "Deze code is zojuist al gebruikt. Wacht op de volgende 6-cijferige code."
-          : "Ongeldige Google Authenticator code of herstelcode.",
-      });
-    }
-
-    user.twoFactorEnabled = false;
-    delete user.twoFactorSecret;
-    delete user.twoFactorPendingSecret;
-    delete user.twoFactorRecoveryCodes;
-    delete user.twoFactorEnabledAt;
-    delete user.twoFactorLastUsedStep;
-    saveVaultItem("users", user);
-
-    return res.json({
-      message: "Tweestapsverificatie is uitgeschakeld voor uw account.",
-      user: getSafeUserWithMembership(user),
-    });
-  });
-
-  app.post("/api/auth/2fa/recovery-codes/regenerate", requireAuth, async (req: any, res: any) => {
-    const user = req.user;
-    if (!isTwoFactorActiveForUser(user)) {
-      return res.status(400).json({ error: "Tweestapsverificatie staat niet aan voor dit account." });
-    }
-
-    const { password, code } = req.body || {};
-    if (typeof password !== "string" || !password || typeof code !== "string" || !code.trim()) {
-      return res.status(400).json({
-        error: "Vul uw wachtwoord en huidige 6-cijferige Google Authenticator code in.",
-      });
-    }
-
-    const passwordOk = await bcrypt.compare(password, user.password);
-    if (!passwordOk) {
-      return res.status(400).json({ error: "Onjuist wachtwoord." });
-    }
-
-    const totpCheck = verifyTotpCode(user.twoFactorSecret, code, {
-      lastUsedStep: typeof user.twoFactorLastUsedStep === "number" ? user.twoFactorLastUsedStep : undefined,
-    });
-    if (!totpCheck.valid || typeof totpCheck.matchedStep !== "number") {
-      return res.status(400).json({
-        error: totpCheck.replayed
-          ? "Deze code is zojuist al gebruikt. Wacht op de volgende 6-cijferige code."
-          : "Ongeldige 6-cijferige Google Authenticator code.",
-      });
-    }
-
-    const { plainCodes, hashedCodes } = await generateRecoveryCodes(8);
-    user.twoFactorLastUsedStep = totpCheck.matchedStep;
-    user.twoFactorRecoveryCodes = hashedCodes;
-    saveVaultItem("users", user);
-
-    return res.json({
-      message: "Nieuwe eenmalige herstelcodes zijn aangemaakt. Oude herstelcodes zijn direct ongeldig.",
-      recoveryCodes: plainCodes,
-      user: getSafeUserWithMembership(user),
-    });
-  });
+  // Modular Google Authenticator (TOTP 2FA) routes (verify, status, setup, confirm, disable, recovery codes, admin reset)
+  app.use(
+    createTwoFactorRouter({
+      getDb,
+      saveVaultItem,
+      getSafeUserWithMembership,
+      requireAuth,
+      requireAdmin,
+      loginLimiter,
+      jwtSecret: JWT_SECRET,
+      getClientIp,
+    })
+  );
 
   // ==========================================
   // CENTRALE OSL SSO / IDENTITY PROVIDER API
@@ -7579,36 +7364,7 @@ async function startServer() {
     res.json({ message: "Rol bijgewerkt", user: getSafeUserWithMembership(user) });
   });
 
-  app.post("/api/admin/users/:id/reset-2fa", requireAuth, requireAdmin, (req: any, res: any) => {
-    const db = getDb();
-    const targetUser = db.users.find((u: any) => String(u.id) === String(req.params.id));
-    if (!targetUser) return res.status(404).json({ error: "Gebruiker niet gevonden" });
-
-    const actorRole = String(req.user?.role || "").toLowerCase().trim();
-    const targetRole = String(targetUser.role || "").toLowerCase().trim();
-    const isTargetAdmin = targetRole === "admin" || targetRole === "superadmin";
-    const isActorAdmin = actorRole === "admin" || actorRole === "superadmin";
-
-    if (isTargetAdmin && !isActorAdmin && String(req.user?.id) !== String(targetUser.id)) {
-      return res.status(403).json({
-        error: "Alleen een beheerder (admin) kan 2FA van een andere beheerder resetten.",
-      });
-    }
-
-    targetUser.twoFactorEnabled = false;
-    delete targetUser.twoFactorSecret;
-    delete targetUser.twoFactorPendingSecret;
-    delete targetUser.twoFactorRecoveryCodes;
-    delete targetUser.twoFactorEnabledAt;
-    delete targetUser.twoFactorLastUsedStep;
-    saveVaultItem("users", targetUser);
-    console.log(`[ADMIN 2FA RESET] 2FA gereset voor ${targetUser.username} door ${req.user?.username || "admin"}`);
-    res.json({
-      success: true,
-      message: `Tweestapsverificatie voor ${targetUser.fullName || targetUser.username} is gereset.`,
-      user: getSafeUserWithMembership(targetUser),
-    });
-  });
+  // (POST /api/admin/users/:id/reset-2fa is now mounted via createTwoFactorRouter)
 
   app.patch("/api/admin/users/:id/municipality", requireAuth, requireBoardOrAdmin, (req: any, res: any) => {
     const { municipality } = req.body;
@@ -20489,12 +20245,40 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   };
 
+  // Explicitly block direct HTTP access to private server-side data, backups, scripts, databases, and secrets
+  // (critical in development mode where Vite middleware can otherwise serve workspace root directories)
+  app.use((req, res, next) => {
+    const rawPath = (req.path || "").toLowerCase();
+    const isBlockedPrivatePath =
+      rawPath === "/data" ||
+      rawPath.startsWith("/data/") ||
+      rawPath === "/backups" ||
+      rawPath.startsWith("/backups/") ||
+      rawPath === "/scripts" ||
+      rawPath.startsWith("/scripts/") ||
+      rawPath.startsWith("/.council_vault") ||
+      rawPath.startsWith("/.env") ||
+      rawPath.startsWith("/.git") ||
+      rawPath.startsWith("/.vault_master") ||
+      rawPath === "/cookies.txt" ||
+      rawPath === "/db.json" ||
+      rawPath.includes("metadata_master") ||
+      /\.(sqlite|sqlite-wal|sqlite-shm|sqlite-journal|db|env|key)$/i.test(rawPath);
+    if (isBlockedPrivatePath) {
+      return res.status(404).json({ error: "Niet gevonden" });
+    }
+    return next();
+  });
+
   // Vite middleware for development vs static production serving with SSR meta tags
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         allowedHosts: true,
+        fs: {
+          deny: [".env", ".env.*", "*.sqlite*", "*.db", "data/**", "backups/**", "scripts/**", ".council_vault/**"],
+        },
         watch: {
           followSymlinks: false,
           ignored: [

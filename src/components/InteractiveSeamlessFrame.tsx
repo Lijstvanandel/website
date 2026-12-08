@@ -354,6 +354,59 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
       }
     }
   });
+
+  // Receive parent scroll metrics via postMessage so iframe stays strictly sandboxed (no allow-same-origin)
+  window.addEventListener("message", function(event) {
+    var data = event && event.data;
+    if (!data || data.type !== "osl-parent-scroll" || data.frameId !== FRAME_ID) return;
+    var rectTop = Number(data.rectTop || 0);
+    var rectBottom = Number(data.rectBottom || 0);
+    var rectHeight = Number(data.rectHeight || 0);
+    var viewportH = Number(data.viewportH || 800);
+    var siteHeaderOffset = Number(data.siteHeaderOffset || 72);
+
+    var progressEl = document.getElementById("scrollProgress");
+    if (progressEl) {
+      var totalScrollable = Math.max(1, rectHeight - viewportH * 0.6);
+      var scrolledAmount = siteHeaderOffset - rectTop;
+      var pct = Math.min(100, Math.max(0, (scrolledAmount / totalScrollable) * 100));
+      progressEl.style.width = pct + "%";
+    }
+
+    var topbar = document.querySelector(".pub-topbar");
+    if (topbar) {
+      var topbarH = topbar.offsetHeight || 56;
+      if (rectTop < siteHeaderOffset && rectBottom > siteHeaderOffset + topbarH + 120) {
+        var translateY = Math.min(rectHeight - topbarH - 40, siteHeaderOffset - rectTop);
+        topbar.style.transform = "translateY(" + Math.max(0, translateY) + "px)";
+      } else {
+        topbar.style.transform = "translateY(0px)";
+      }
+    }
+
+    var navLinks = document.querySelectorAll(".nav-links .nav-link[href^='#']");
+    if (navLinks.length > 0) {
+      var activeHash = "";
+      navLinks.forEach(function(link) {
+        var hash = link.getAttribute("href");
+        if (hash && hash.length > 1) {
+          try {
+            var sec = document.querySelector(hash);
+            if (sec) {
+              var secRect = sec.getBoundingClientRect();
+              if (rectTop + secRect.top <= siteHeaderOffset + 180) {
+                activeHash = hash;
+              }
+            }
+          } catch (_e) {}
+        }
+      });
+      navLinks.forEach(function(link) {
+        var isMatch = activeHash && link.getAttribute("href") === activeHash;
+        link.classList.toggle("active", Boolean(isMatch));
+      });
+    }
+  });
 })();
 </script>
 `;
@@ -603,64 +656,27 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
     return () => window.removeEventListener("message", handleMessage);
   }, [frameId]);
 
-  // Synchronize parent window scroll with iframe's sticky .pub-topbar and #scrollProgress bar
+  // Synchronize parent window scroll with sandboxed iframe via postMessage (no allow-same-origin needed)
   useEffect(() => {
     const syncParentScrollToIframe = () => {
       const iframe = frameRef.current;
-      if (!iframe) return;
+      if (!iframe || !iframe.contentWindow) return;
       try {
-        const doc = iframe.contentDocument || iframe.contentWindow?.document;
-        if (!doc) return;
-
         const rect = iframe.getBoundingClientRect();
-        const viewportH = window.innerHeight;
-        const siteHeaderOffset = 72; // Height of main sticky site header
-
-        // 1. Update #scrollProgress bar inside the dossier
-        const progressEl = doc.getElementById("scrollProgress");
-        if (progressEl) {
-          const totalScrollable = Math.max(1, rect.height - viewportH * 0.6);
-          const scrolledAmount = siteHeaderOffset - rect.top;
-          const pct = Math.min(100, Math.max(0, (scrolledAmount / totalScrollable) * 100));
-          progressEl.style.width = `${pct}%`;
-        }
-
-        // 2. Keep .pub-topbar sticky at the top of the viewport while scrolling through the dossier
-        const topbar = doc.querySelector(".pub-topbar") as HTMLElement | null;
-        if (topbar) {
-          const topbarH = topbar.offsetHeight || 56;
-          if (rect.top < siteHeaderOffset && rect.bottom > siteHeaderOffset + topbarH + 120) {
-            const translateY = Math.min(rect.height - topbarH - 40, siteHeaderOffset - rect.top);
-            topbar.style.transform = `translateY(${Math.max(0, translateY)}px)`;
-          } else {
-            topbar.style.transform = "translateY(0px)";
-          }
-        }
-
-        // 3. Highlight active chapter link in .pub-topbar
-        const navLinks = doc.querySelectorAll(".nav-links .nav-link[href^='#']");
-        if (navLinks.length > 0) {
-          let activeHash = "";
-          navLinks.forEach((link) => {
-            const hash = link.getAttribute("href");
-            if (hash && hash.length > 1) {
-              const sec = doc.querySelector(hash);
-              if (sec) {
-                const secRect = sec.getBoundingClientRect();
-                // secRect.top is relative to the iframe top; actual viewport Y is rect.top + secRect.top
-                if (rect.top + secRect.top <= siteHeaderOffset + 180) {
-                  activeHash = hash;
-                }
-              }
-            }
-          });
-          navLinks.forEach((link) => {
-            const isMatch = activeHash && link.getAttribute("href") === activeHash;
-            link.classList.toggle("active", Boolean(isMatch));
-          });
-        }
+        iframe.contentWindow.postMessage(
+          {
+            type: "osl-parent-scroll",
+            frameId,
+            rectTop: rect.top,
+            rectBottom: rect.bottom,
+            rectHeight: rect.height,
+            viewportH: window.innerHeight,
+            siteHeaderOffset: 72,
+          },
+          "*"
+        );
       } catch {
-        // Ignore cross-origin if any
+        // Ignore postMessage failure if iframe not ready
       }
     };
 
@@ -670,7 +686,7 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
       window.removeEventListener("scroll", syncParentScrollToIframe);
       window.removeEventListener("resize", syncParentScrollToIframe);
     };
-  }, []);
+  }, [frameId]);
 
   const handleReload = () => {
     lastSetHeightRef.current = 0;
@@ -758,7 +774,7 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
             srcDoc={compiledHtml}
             title={title || "Interactief artikel"}
             scrolling="no"
-            sandbox="allow-scripts allow-same-origin allow-popups allow-forms allow-downloads"
+            sandbox="allow-scripts allow-popups allow-forms allow-downloads"
             className="w-full border-0 block bg-transparent"
             style={{
               height: `${frameHeight}px`,
@@ -807,7 +823,7 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
             <iframe
               srcDoc={standaloneHtml}
               title="Interactief artikel volledig scherm"
-              sandbox="allow-scripts allow-same-origin allow-popups allow-forms allow-downloads"
+              sandbox="allow-scripts allow-popups allow-forms allow-downloads"
               className="w-full h-full border-0"
             />
           </div>

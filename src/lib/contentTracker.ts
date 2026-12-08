@@ -96,6 +96,8 @@ export function sendEngagementBeacon(
       headers: { "Content-Type": "application/json" },
       body: bodyStr,
       keepalive: true,
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
     }).catch(() => {});
   } catch {
     // Ignore silently — analytics must never break UX

@@ -23,8 +23,8 @@ import { sanitizeTextForGemini } from "./bulkClassificationService.js";
 import { OTHER_PARTIES_MANIFESTOS, getOtherPartiesManifestoPromptContext } from "../data/otherPartiesPrograms.js";
 import { buildFactionControlQuestionsForTopic } from "../lib/standpuntMatcher.js";
 
-const MASTER_METADATA_PATH = path.join(process.cwd(), "public", "uploads", "documents", "raadsstukken_metadata_master.json");
-const TUSSENTIJDS_METADATA_PATH = path.join(process.cwd(), "public", "data", "raadsstukken_metadata_tussentijds.json");
+const MASTER_METADATA_PATH = path.join(process.cwd(), "data", "raadsstukken_metadata_master.json");
+const TUSSENTIJDS_METADATA_PATH = path.join(process.cwd(), "data", "raadsstukken_metadata_tussentijds.json");
 const UPLOADS_DOCS_DIR = path.join(process.cwd(), "public", "uploads", "documents");
 const DIST_UPLOADS_DOCS_DIR = path.join(process.cwd(), "dist", "uploads", "documents");
 const BASE_STEENWIJK = "https://steenwijkerland.bestuurlijkeinformatie.nl";

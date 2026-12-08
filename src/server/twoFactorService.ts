@@ -22,6 +22,67 @@ const TOTP_ISSUER = "Onafhankelijk Steenwijkerland";
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000; // 5 minuten
 const MAX_CHALLENGE_ATTEMPTS = 5;
+const VERIFY_RATE_WINDOW_MS = 15 * 60 * 1000; // 15 minuten
+const VERIFY_RATE_MAX_FAILURES = 5;
+const ENCRYPTED_SECRET_PREFIX = "enc:v1:";
+
+/**
+ * Derives a deterministic 256-bit key from server environment secrets for field-level
+ * AES-256-GCM encryption of TOTP secrets stored in SQLite/Vault.
+ */
+function getTwoFactorEncryptionKey(): Buffer {
+  const keyMaterial =
+    process.env.TWO_FACTOR_ENCRYPTION_KEY ||
+    process.env.VAULT_MASTER_KEY ||
+    process.env.JWT_SECRET ||
+    "osl-local-2fa-fallback-key";
+  return crypto.createHash("sha256").update(`osl-totp-secret-v1:${keyMaterial}`).digest();
+}
+
+/**
+ * Encrypts a plaintext Base32 TOTP secret using AES-256-GCM.
+ */
+export function encryptTotpSecret(plainBase32Secret: string): string {
+  const clean = String(plainBase32Secret || "").trim();
+  if (!clean) {
+    throw new Error("Kan leeg TOTP-geheim niet versleutelen");
+  }
+  if (clean.startsWith(ENCRYPTED_SECRET_PREFIX)) {
+    return clean;
+  }
+  const key = getTwoFactorEncryptionKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(clean, "utf8"), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${ENCRYPTED_SECRET_PREFIX}${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`;
+}
+
+/**
+ * Decrypts a stored TOTP secret (supports both AES-256-GCM `enc:v1:...` and legacy plaintext Base32).
+ */
+export function decryptTotpSecret(storedSecret: string): string {
+  const raw = String(storedSecret || "").trim();
+  if (!raw) return "";
+  if (!raw.startsWith(ENCRYPTED_SECRET_PREFIX)) {
+    // Transparent backwards compatibility for pre-existing plaintext Base32 secrets
+    return raw;
+  }
+  const body = raw.slice(ENCRYPTED_SECRET_PREFIX.length);
+  const parts = body.split(":");
+  if (parts.length !== 3) {
+    throw new Error("Versleuteld TOTP-geheim heeft een ongeldig formaat");
+  }
+  const [ivHex, tagHex, cipherHex] = parts;
+  const key = getTwoFactorEncryptionKey();
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivHex, "hex"));
+  decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(cipherHex, "hex")),
+    decipher.final(),
+  ]);
+  return decrypted.toString("utf8");
+}
 
 export interface PendingTwoFactorChallenge {
   challengeToken: string;
@@ -47,7 +108,13 @@ export function isRoleEligibleForTwoFactor(role?: string | null): boolean {
 export function isTwoFactorActiveForUser(user: any): boolean {
   if (!user) return false;
   if (!isRoleEligibleForTwoFactor(user.role)) return false;
-  return Boolean(user.twoFactorEnabled && typeof user.twoFactorSecret === "string" && user.twoFactorSecret.trim().length >= 16);
+  if (!user.twoFactorEnabled || typeof user.twoFactorSecret !== "string") return false;
+  try {
+    const plain = decryptTotpSecret(user.twoFactorSecret);
+    return plain.trim().length >= 16;
+  } catch {
+    return false;
+  }
 }
 
 export function encodeBase32(buffer: Buffer): string {
@@ -326,4 +393,81 @@ export function recordFailedChallengeAttempt(challengeToken: string): {
 
 export function consumeLoginTwoFactorChallenge(challengeToken: string): void {
   activeChallenges.delete(challengeToken);
+}
+
+// ==========================================
+// PER-ACCOUNT & PER-IP 2FA RATE LIMITING (5 / 15 min)
+// ==========================================
+const verifyFailureBuckets = new Map<string, number[]>();
+
+function pruneFailureTimestamps(timestamps: number[], now: number): number[] {
+  const cutoff = now - VERIFY_RATE_WINDOW_MS;
+  return timestamps.filter((ts) => ts > cutoff);
+}
+
+function buildVerifyKeys(accountId: string, ip: string): string[] {
+  const keys: string[] = [];
+  if (accountId) keys.push(`acc:${String(accountId).trim().toLowerCase()}`);
+  if (ip) keys.push(`ip:${String(ip).trim().toLowerCase()}`);
+  return keys;
+}
+
+export function checkTwoFactorVerifyRateLimit(
+  accountId: string,
+  ip: string,
+  nowMs: number = Date.now()
+): { allowed: boolean; retryAfterSeconds: number; failuresCount: number } {
+  let maxCount = 0;
+  let earliestBlockingTs = nowMs;
+
+  for (const key of buildVerifyKeys(accountId, ip)) {
+    const existing = verifyFailureBuckets.get(key);
+    if (!existing) continue;
+    const active = pruneFailureTimestamps(existing, nowMs);
+    if (active.length === 0) {
+      verifyFailureBuckets.delete(key);
+      continue;
+    }
+    verifyFailureBuckets.set(key, active);
+    if (active.length > maxCount) {
+      maxCount = active.length;
+      earliestBlockingTs = active[0];
+    }
+  }
+
+  if (maxCount >= VERIFY_RATE_MAX_FAILURES) {
+    const retryAfterMs = Math.max(1000, earliestBlockingTs + VERIFY_RATE_WINDOW_MS - nowMs);
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.ceil(retryAfterMs / 1000),
+      failuresCount: maxCount,
+    };
+  }
+
+  return { allowed: true, retryAfterSeconds: 0, failuresCount: maxCount };
+}
+
+export function recordTwoFactorVerifyFailure(
+  accountId: string,
+  ip: string,
+  nowMs: number = Date.now()
+): void {
+  if (verifyFailureBuckets.size > 10000) {
+    for (const [key, list] of verifyFailureBuckets.entries()) {
+      if (pruneFailureTimestamps(list, nowMs).length === 0) {
+        verifyFailureBuckets.delete(key);
+      }
+    }
+  }
+  for (const key of buildVerifyKeys(accountId, ip)) {
+    const active = pruneFailureTimestamps(verifyFailureBuckets.get(key) || [], nowMs);
+    active.push(nowMs);
+    verifyFailureBuckets.set(key, active);
+  }
+}
+
+export function clearTwoFactorVerifyFailures(accountId: string, ip: string): void {
+  for (const key of buildVerifyKeys(accountId, ip)) {
+    verifyFailureBuckets.delete(key);
+  }
 }

@@ -11,6 +11,7 @@ import {
   sanitizeCleanText,
   isCorruptOrHtmlGarbage,
 } from "./scraperContractValidator.js";
+import { isAllowedOfficialUrl, safeFetchText, DEFAULT_MAX_HTML_BYTES } from "./safeOutboundFetch.js";
 
 const BASE_URL = "https://steenwijkerland.bestuurlijkeinformatie.nl";
 const AGENDAS_API_TEMPLATE = `${BASE_URL}/Agenda/RetrieveAgendasForYear?agendatypeId=100000059&year=`;
@@ -242,20 +243,17 @@ export async function scrapeCouncilAgendas(
         const url = `${BASE_URL}/Agenda/RetrieveAgendasForYear?agendatypeId=${agType.id}&year=${year}`;
         console.log(`[RAADSPANEEL SCRAPER] Ophalen agenda index voor ${agType.name} (${year}) van ${url}`);
         
-        const res = await fetch(url, {
-          signal: AbortSignal.timeout(15000),
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OnafhankelijkSteenwijkerland/1.0",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          },
+        const indexResp = await safeFetchText(url, {
+          maxBytes: DEFAULT_MAX_HTML_BYTES,
+          timeoutMs: 15000,
         });
 
-        if (!res.ok) {
-          console.warn(`[RAADSPANEEL SCRAPER] Kon index voor ${agType.name} ${year} niet ophalen (status: ${res.status})`);
+        if (!indexResp) {
+          console.warn(`[RAADSPANEEL SCRAPER] Kon index voor ${agType.name} ${year} niet veilig ophalen.`);
           continue;
         }
 
-        const html = await res.text();
+        const html = indexResp.text;
         
         // Contract check on index response
         const contract = validateIbabsHtmlContract(html, url);
@@ -272,6 +270,7 @@ export async function scrapeCouncilAgendas(
           if (!href) return;
           
           const fullUrl = href.startsWith("http") ? href : `${BASE_URL}${href.startsWith("/") ? "" : "/"}${href}`;
+          if (!isAllowedOfficialUrl(fullUrl)) return;
           // Extract meeting date text
           const titleText = $(el).find(".agenda-link-title").text() || $(el).text() || "";
           const cleanTitle = titleText.replace(/\s+/g, " ").trim();
@@ -322,20 +321,21 @@ export async function scrapeCouncilAgendas(
           const meetingIdMatch = meeting.url.match(/Index\/([a-zA-Z0-9-]+)/i);
           const meetingId = meetingIdMatch ? meetingIdMatch[1] : Buffer.from(meeting.url).toString("hex").slice(0, 16);
 
-          const res = await fetch(meeting.url, {
-            signal: AbortSignal.timeout(15000),
-            headers: {
-              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OnafhankelijkSteenwijkerland/1.0",
-              "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            },
-          });
-
-          if (!res.ok) {
-            console.warn(`[RAADSPANEEL SCRAPER] Kon vergadering ${meeting.url} niet openen (${res.status})`);
+          if (!isAllowedOfficialUrl(meeting.url)) {
             return;
           }
 
-          const meetingHtml = await res.text();
+          const meetingResp = await safeFetchText(meeting.url, {
+            maxBytes: DEFAULT_MAX_HTML_BYTES,
+            timeoutMs: 15000,
+          });
+
+          if (!meetingResp) {
+            console.warn(`[RAADSPANEEL SCRAPER] Kon vergadering ${meeting.url} niet veilig openen.`);
+            return;
+          }
+
+          const meetingHtml = meetingResp.text;
           
           // Contract validation on individual meeting page
           const meetingContract = validateIbabsHtmlContract(meetingHtml, meeting.url);

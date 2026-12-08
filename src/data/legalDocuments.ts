@@ -84,20 +84,21 @@ Wanneer u het contactformulier invult, een belafspraak plant met een raadslid of
 
 **Doel & Grondslag:** Gerechtvaardigd belang (art. 6 lid 1 sub f AVG) om als lokale volksvertegenwoordigers met u in dialoog te treden en uw signaal zorgvuldig te kunnen behandelen in de gemeenteraad.
 
-#### E. Websitebezoek en Technische Gegevens
-Onze website maakt uitsluitend gebruik van functionele en privacyvriendelijke analytische cookies:
-- Geanonimiseerd IP-adres (waarbij het laatste octet direct wordt gemaskeerd);
-- Type browser, besturingssysteem en schermresolutie;
-- Bezochte pagina's binnen onze website.
+#### E. Websitebezoek, Bereikmeting (Artikelen & Video's) en Technische Gegevens
+Omdat wij als lokale politieke vereniging extra zorgvuldig omgaan met bijzondere persoonsgegevens (art. 9 AVG), meten wij het bereik van onze nieuwsartikelen en fractievideo's **volledig anoniem en zonder cookies**:
+- **Geen trackingcookies of localStorage:** Wij plaatsen geen analytische of trackingcookies en slaan geen bezoekers-ID's op uw apparaat op.
+- **Geen koppeling met ledenaccounts:** Ook wanneer u bent ingelogd als lid of functionaris, wordt uw lees- of kijkgedrag **nooit** op persoons- of accountniveau opgeslagen of gekoppeld aan uw account (verzoeken worden zonder sessiegegevens verstuurd).
+- **Dagelijks roterende anonieme dag-hash:** Voor het tellen van unieke bezoekers per artikel of video en de gemiddelde lees- of kijktijd wordt uitsluitend een tijdelijke, niet-herleidbare SHA-256 hash met een dagelijks vernieuwde geheime server-salt gebruikt. IP-adressen worden nooit opgeslagen; de dag-salt wordt na 24 uur automatisch vernietigd, waardoor herleiding naar personen technisch onmogelijk is.
+- **Automatische respectering van privacyvoorkeuren:** Wanneer uw browser *Do Not Track (DNT)* of *Global Privacy Control (GPC)* meestuurt, vindt er helemaal geen meting plaats.
 
-**Privacy-garantie:** Wij verkopen nooit persoonsgegevens aan derden en maken geen gebruik van commerciële trackingpixels (zoals Facebook Pixel of commerciële remarketingnetwerken).
+**Grondslag & Privacy-garantie:** Omdat uitsluitend geaggregeerde, niet-herleidbare statistieken op artikel- en videoniveau worden bewaard (geen persoonsgegevens in de zin van art. 4 AVG en geen verwerking van politieke voorkeur op persoonsniveau conform art. 9 AVG), gebruiken wij deze inzichten alleen om onze lokale informatievoorziening te verbeteren. Wij verkopen nooit gegevens aan derden en gebruiken geen commerciële trackingpixels.
 
 ---
 
 ### 3. Hoe beveiligen wij uw persoonsgegevens?
 Onafhankelijk Steenwijkerland hanteert strikte technische en organisatorische maatregelen om uw persoonsgegevens te beveiligen tegen verlies, misbruik of onbevoegde toegang:
 - Alle dataverbindingen zijn versleuteld via moderne TLS 1.3 (HTTPS) protocollen.
-- Wachtwoorden worden cryptografisch gehasht en gezouten opgeslagen.
+- Wachtwoorden en 2FA-herstelcodes worden cryptografisch gehasht opgeslagen; TOTP-geheimen voor Google Authenticator worden aanvullend met AES-256-GCM versleuteld opgeslagen.
 - Toegang tot persoonsgegevens is strikt beperkt op basis van het *need-to-know* beginsel en Role-Based Access Control (RBAC).
 - Exclusieve documenten zijn beveiligd met dynamische ledenwatermerken en anti-opnamemechanismen.
 - Gegevensopslag vindt plaats op ISO 27001-gecertificeerde servers binnen de Europese Unie (conform AVG en BIO-richtlijnen).
@@ -280,7 +281,7 @@ Iedereen die uit hoofde van zijn of haar taak kennisneemt van persoonsgegevens i
 ### 3. Register van Verwerkingsactiviteiten (Art. 30 AVG)
 Onafhankelijk Steenwijkerland houdt een centraal verwerkingsregister bij waarin voor elke verwerking de volgende elementen worden vastgelegd:
 1. De doelen van de gegevensverwerking (ledenbeheer, nieuwsbrief, donaties, wijkvertegenwoordiging, belafspraken);
-2. De categorieën van betrokkenen en bijbehorende persoonsgegevens;
+2. De categorieën van betrokkenen en bijbehorende persoonsgegevens (waarbij bereikmeting van artikelen en video's volledig cookieloos, anoniem en zonder accountkoppeling plaatsvindt zodat geen lees- of kijkgedrag van leden wordt vastgelegd conform art. 9 AVG);
 3. De wettelijke grondslag voor de verwerking (toestemming, overeenkomst, wettelijke verplichting of gerechtvaardigd belang);
 4. De categorieën van ontvangers en verwerkers binnen de Europese Economische Ruimte (EER);
 5. De gehanteerde bewaartermijnen;
@@ -291,8 +292,8 @@ Onafhankelijk Steenwijkerland houdt een centraal verwerkingsregister bij waarin 
 ### 4. Beveiligingsmaatregelen en Toegangscontrole
 Ter bescherming van persoonsgegevens hanteert Onafhankelijk Steenwijkerland de volgende strikte normen:
 1. **Rolgebaseerde Toegang (RBAC):** Toegang tot ledendata en interne stukken is uitsluitend voorbehouden aan geautoriseerde functionarissen op basis van gedefinieerde rollen (Admin, Secretaris, Penningmeester, Fractielid, Lid).
-2. **Versleuteling:** Alle gegevens tijdens transport (data-in-transit) zijn beveiligd met TLS 1.3 versleuteling. Gegevensopslag (data-at-rest) in de centrale database is versleuteld.
-3. **Wachtwoord- en 2FA-beleid:** Beheerdersaccounts zijn verplicht beveiligd met tweeledige authenticatie en sterke wachtwoordhashing.
+2. **Versleuteling:** Alle gegevens tijdens transport (data-in-transit) zijn beveiligd met TLS 1.3 versleuteling. Gevoelige persoonsgegevens in de ledenkluis en TOTP-geheimen voor tweestapsverificatie worden versleuteld (AES-256-GCM) opgeslagen.
+3. **Wachtwoord- en 2FA-beleid:** Voor alle bestuurs-, fractie- en beheerdersrollen is tweestapsverificatie (Google Authenticator / TOTP) met versleutelde geheimen, gehashte herstelcodes, replay-bescherming en pogingenlimieten beschikbaar en sterk aanbevolen (voor beheerders en SSO-beheer dringend geadviseerd).
 4. **Watermerken en Anti-Diefstal:** Exclusieve documenten tonen dynamische watermerken met gebruikers-ID en activeren een veiligheidsmaskering bij detectie van schermopnamesoftware.
 5. **Back-ups & Continuïteit:** Dagelijkse geautomatiseerde, versleutelde back-ups op redundante datacenters binnen de Europese Unie.
 
