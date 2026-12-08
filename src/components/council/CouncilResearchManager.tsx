@@ -777,7 +777,7 @@ export const CouncilResearchManager: React.FC<CouncilResearchManagerProps> = ({ 
         const isLocalUpload = docUrl.startsWith("/uploads/") || docUrl.startsWith("/public/uploads/");
         const proxyUrl = isLocalUpload
           ? docUrl
-          : `/api/council/document-proxy?url=${encodeURIComponent(docUrl)}&title=${encodeURIComponent(activeViewerItem.title || "")}&filename=${encodeURIComponent(activeViewerItem.fileName || "Onderzoek.pdf")}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
+          : `/api/council/document-proxy?url=${encodeURIComponent(docUrl)}&title=${encodeURIComponent(activeViewerItem.title || "")}&filename=${encodeURIComponent(activeViewerItem.fileName || "Onderzoek.pdf")}`;
 
         const comments = activeViewerItem.comments || [];
 

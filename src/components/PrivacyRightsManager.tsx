@@ -60,6 +60,8 @@ export function PrivacyRightsManager({ onClose, initialTab = "rectificatie" }: P
   const [profileCity, setProfileCity] = useState(user?.city || "");
   const [profileUsername, setProfileUsername] = useState(user?.username || "");
   const [profilePassword, setProfilePassword] = useState("");
+  const [credentialCurrentPassword, setCredentialCurrentPassword] = useState("");
+  const [credentialTotpCode, setCredentialTotpCode] = useState("");
   const [profileRemarks, setProfileRemarks] = useState(user?.remarks || "");
   const [profileDirectDebit, setProfileDirectDebit] = useState(user?.directDebit || false);
   const [profileNewsletter, setProfileNewsletter] = useState(user?.newsletterSubscribed !== false);
@@ -76,6 +78,8 @@ export function PrivacyRightsManager({ onClose, initialTab = "rectificatie" }: P
   const [clearNewsletterCheck, setClearNewsletterCheck] = useState(true);
   const [showFullDeleteConfirm, setShowFullDeleteConfirm] = useState(false);
   const [deleteConfirmationText, setDeleteConfirmationText] = useState("");
+  const [deleteCurrentPassword, setDeleteCurrentPassword] = useState("");
+  const [deleteTotpCode, setDeleteTotpCode] = useState("");
   const [isDeletingFullAccount, setIsDeletingFullAccount] = useState(false);
 
   // Sync user state
@@ -121,6 +125,12 @@ export function PrivacyRightsManager({ onClose, initialTab = "rectificatie" }: P
   // HANDLERS
   // =========================================================================
 
+  const baselineEmail = (user?.email || (user?.username?.includes("@") ? user.username : "")).trim();
+  const isChangingEmail =
+    profileEmail.trim().toLowerCase() !== baselineEmail.toLowerCase();
+  const isChangingPassword = profilePassword.trim().length > 0;
+  const needsCredentialReauth = isChangingEmail || isChangingPassword;
+
   // 2. Recht op Rectificatie: Gegevens corrigeren & opslaan
   const handleSaveRectification = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,27 +148,37 @@ export function PrivacyRightsManager({ onClose, initialTab = "rectificatie" }: P
       toast.error("Gebruikersnaam moet minimaal 3 tekens bevatten");
       return;
     }
-    if (profilePassword && profilePassword.trim().length < 6) {
-      toast.error("Wachtwoord moet minimaal 6 tekens bevatten");
+    if (isChangingPassword && profilePassword.trim().length < 12) {
+      toast.error("Het nieuwe wachtwoord moet minimaal 12 tekens bevatten");
+      return;
+    }
+    if (needsCredentialReauth && !credentialCurrentPassword) {
+      toast.error("Vul uw huidige wachtwoord in om uw e-mailadres of wachtwoord te wijzigen");
+      return;
+    }
+    if (needsCredentialReauth && user?.twoFactorEnabled && !credentialTotpCode.trim()) {
+      toast.error("Vul uw 6-cijferige Google Authenticator code in ter bevestiging");
       return;
     }
 
     setIsSavingRectification(true);
     try {
+      let activeToken = token;
+      let latestUser: any = user;
+
+      // 1. Update general profile fields (without password or changed email)
       const res = await fetch("/api/me/profile", {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${activeToken}`,
         },
         body: JSON.stringify({
           salutation: profileSalutation,
           fullName: profileFullName.trim(),
-          email: profileEmail.trim(),
           address: profileAddress.trim(),
           city: profileCity.trim(),
           username: profileUsername.trim(),
-          password: profilePassword.trim() || undefined,
           remarks: profileRemarks.trim(),
           directDebit: profileDirectDebit,
         }),
@@ -168,24 +188,50 @@ export function PrivacyRightsManager({ onClose, initialTab = "rectificatie" }: P
       if (!res.ok) {
         throw new Error(data.error || "Kon gegevens niet rectificeren");
       }
+      if (data.token) activeToken = data.token;
+      if (data.user) latestUser = data.user;
 
-      // Also sync newsletter preference if changed
+      // 2. If email or password changed, call dedicated re-authenticated credentials endpoint
+      if (needsCredentialReauth) {
+        const credRes = await fetch("/api/me/security/credentials", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${activeToken}`,
+          },
+          body: JSON.stringify({
+            currentPassword: credentialCurrentPassword,
+            totpCode: credentialTotpCode.trim() || undefined,
+            newEmail: isChangingEmail ? profileEmail.trim() : undefined,
+            newPassword: isChangingPassword ? profilePassword.trim() : undefined,
+          }),
+        });
+        const credData = await credRes.json().catch(() => ({}));
+        if (!credRes.ok) {
+          throw new Error(credData.error || "Kon e-mailadres of wachtwoord niet wijzigen");
+        }
+        if (credData.token) activeToken = credData.token;
+        if (credData.user) latestUser = credData.user;
+      }
+
+      // 3. Also sync newsletter preference if changed
       if (profileNewsletter !== (user?.newsletterSubscribed !== false)) {
         await fetch("/api/me/newsletter", {
           method: "PATCH",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${activeToken}`,
           },
           body: JSON.stringify({
             newsletterSubscribed: profileNewsletter,
-            email: profileEmail.trim(),
           }),
         });
       }
 
-      updateUser({ ...data.user, newsletterSubscribed: profileNewsletter }, data.token);
+      updateUser({ ...latestUser, newsletterSubscribed: profileNewsletter }, activeToken);
       setProfilePassword("");
+      setCredentialCurrentPassword("");
+      setCredentialTotpCode("");
       toast.success("Recht op rectificatie succesvol uitgeoefend: uw persoonsgegevens zijn bijgewerkt!");
       fetchExportData();
     } catch (err: any) {
@@ -274,12 +320,27 @@ export function PrivacyRightsManager({ onClose, initialTab = "rectificatie" }: P
       toast.error("Typ 'verwijderen' ter bevestiging van de accountwissing.");
       return;
     }
+    if (!deleteCurrentPassword) {
+      toast.error("Vul uw huidige wachtwoord in om het verwijderen te bevestigen.");
+      return;
+    }
+    if (user?.twoFactorEnabled && !deleteTotpCode.trim()) {
+      toast.error("Vul uw actuele 6-cijferige Google Authenticator code in ter bevestiging.");
+      return;
+    }
 
     setIsDeletingFullAccount(true);
     try {
       const res = await fetch("/api/me/account", {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          currentPassword: deleteCurrentPassword,
+          totpCode: deleteTotpCode.trim() || undefined,
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -607,17 +668,58 @@ export function PrivacyRightsManager({ onClose, initialTab = "rectificatie" }: P
 
               <div>
                 <label className="text-xs font-semibold text-foreground block mb-1">
-                  Nieuw Wachtwoord (optioneel)
+                  Nieuw Wachtwoord (optioneel, min. 12 tekens)
                 </label>
                 <Input
                   type="password"
                   value={profilePassword}
                   onChange={(e) => setProfilePassword(e.target.value)}
-                  placeholder="Alleen invullen bij wachtwoordwijziging"
+                  placeholder="Minimaal 12 tekens bij wijziging"
                   className="h-9 text-xs sm:text-sm"
                 />
               </div>
             </div>
+
+            {needsCredentialReauth && (
+              <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2.5">
+                <p className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  Extra beveiligingsbevestiging vereist voor wijzigen van e-mailadres of wachtwoord
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-semibold text-foreground block mb-1">
+                      Huidig wachtwoord *
+                    </label>
+                    <Input
+                      type="password"
+                      value={credentialCurrentPassword}
+                      onChange={(e) => setCredentialCurrentPassword(e.target.value)}
+                      placeholder="Vul uw huidige wachtwoord in"
+                      className="h-9 text-xs sm:text-sm bg-background"
+                      required
+                    />
+                  </div>
+                  {user?.twoFactorEnabled && (
+                    <div>
+                      <label className="text-xs font-semibold text-foreground block mb-1">
+                        Google Authenticator code (6 cijfers) *
+                      </label>
+                      <Input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={credentialTotpCode}
+                        onChange={(e) => setCredentialTotpCode(e.target.value.replace(/\D/g, ""))}
+                        placeholder="123456"
+                        className="h-9 text-xs sm:text-sm bg-background"
+                        required
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="text-xs font-semibold text-foreground block mb-1">
@@ -1242,7 +1344,7 @@ export function PrivacyRightsManager({ onClose, initialTab = "rectificatie" }: P
               ) : (
                 <div className="space-y-2.5 p-3 rounded-lg bg-background border border-destructive/40">
                   <span className="text-[11px] font-semibold text-destructive block">
-                    Typ &ldquo;verwijderen&rdquo; ter bevestiging:
+                    Typ &ldquo;verwijderen&rdquo; en bevestig met uw wachtwoord:
                   </span>
                   <Input
                     value={deleteConfirmationText}
@@ -1250,6 +1352,24 @@ export function PrivacyRightsManager({ onClose, initialTab = "rectificatie" }: P
                     placeholder="verwijderen"
                     className="h-8 text-xs border-destructive/50"
                   />
+                  <Input
+                    type="password"
+                    value={deleteCurrentPassword}
+                    onChange={(e) => setDeleteCurrentPassword(e.target.value)}
+                    placeholder="Uw huidige wachtwoord"
+                    className="h-8 text-xs border-destructive/50"
+                  />
+                  {user?.twoFactorEnabled && (
+                    <Input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={deleteTotpCode}
+                      onChange={(e) => setDeleteTotpCode(e.target.value.replace(/\D/g, ""))}
+                      placeholder="6-cijferige Google Authenticator code"
+                      className="h-8 text-xs border-destructive/50"
+                    />
+                  )}
                   <div className="flex gap-2 pt-1">
                     <Button
                       type="button"
@@ -1258,6 +1378,8 @@ export function PrivacyRightsManager({ onClose, initialTab = "rectificatie" }: P
                       onClick={() => {
                         setShowFullDeleteConfirm(false);
                         setDeleteConfirmationText("");
+                        setDeleteCurrentPassword("");
+                        setDeleteTotpCode("");
                       }}
                       className="text-xs h-8 flex-1"
                     >
@@ -1267,7 +1389,12 @@ export function PrivacyRightsManager({ onClose, initialTab = "rectificatie" }: P
                       type="button"
                       variant="destructive"
                       size="sm"
-                      disabled={isDeletingFullAccount || deleteConfirmationText.trim().toLowerCase() !== "verwijderen"}
+                      disabled={
+                        isDeletingFullAccount ||
+                        deleteConfirmationText.trim().toLowerCase() !== "verwijderen" ||
+                        !deleteCurrentPassword ||
+                        (Boolean(user?.twoFactorEnabled) && deleteTotpCode.trim().length < 6)
+                      }
                       onClick={handleFullAccountDeletion}
                       className="text-xs h-8 flex-1"
                     >

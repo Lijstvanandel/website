@@ -5,6 +5,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import {
   isBlockedIpAddress,
@@ -21,6 +22,8 @@ import {
   createAuthMiddleware,
   setSessionCookie,
   clearSessionCookie,
+  signSessionToken,
+  getSessionLifetimeForUser,
   SESSION_COOKIE_NAME,
 } from "../server/middleware/authMiddleware.js";
 import {
@@ -43,7 +46,11 @@ import {
 } from "../server/ssoService.js";
 import { createSsoRouter } from "../server/routes/ssoRoutes.js";
 import { createAccountRouter } from "../server/routes/accountRoutes.js";
-import { createDocumentRouter } from "../server/routes/documentRoutes.js";
+import {
+  createDocumentRouter,
+  getPrivateDocumentsDir,
+  isSafeDocumentFileUrl,
+} from "../server/routes/documentRoutes.js";
 import {
   getAvgRetentionConfig,
   shouldRunAvgRetentionOnThisWorker,
@@ -92,7 +99,12 @@ async function rawRequest(
         path: `${url.pathname}${url.search}`,
         method,
         headers: {
-          ...(payload !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...(payload !== undefined
+            ? {
+                "Content-Type": "application/json",
+                "Content-Length": String(Buffer.byteLength(payload)),
+              }
+            : {}),
           ...(options?.headers || {}),
         },
       },
@@ -181,9 +193,11 @@ describe("Security: safeOutboundFetch & SSRF / DNS Rebinding protection", () => 
     expect(resMeta.ok).toBe(false);
   });
 
-  it("enforces official government domain allowlist on isAllowedOfficialUrl", () => {
+  it("enforces HTTPS-only official government domain allowlist on isAllowedOfficialUrl", () => {
     expect(isAllowedOfficialUrl("https://steenwijkerland.raadsinformatie.nl/document/123")).toBe(true);
     expect(isAllowedOfficialUrl("https://www.overheid.nl/test")).toBe(true);
+    expect(isAllowedOfficialUrl("http://steenwijkerland.raadsinformatie.nl/document/123")).toBe(false);
+    expect(isAllowedOfficialUrl("http://www.overheid.nl/test")).toBe(false);
     expect(isAllowedOfficialUrl("http://169.254.169.254/latest/meta-data/")).toBe(false);
     expect(isAllowedOfficialUrl("https://raadsinformatie.nl.evil.com/doc.pdf")).toBe(false);
     expect(isAllowedOfficialUrl("file:///etc/passwd")).toBe(false);
@@ -442,6 +456,54 @@ describe("Security: authMiddleware & 2FA TOTP flow", () => {
     expect(replayRes.json?.code).toBe("CODE_REPLAYED");
     expect(replayRes.headers["set-cookie"]).toBeUndefined();
   });
+
+  it("rejects query-string JWTs, deactivated accounts, and revoked tokenVersions, and caps session TTLs by role", async () => {
+    // 1. Role-aware TTL caps (24h for privileged roles, max 30d for regular members)
+    const adminTtl = getSessionLifetimeForUser(mockAdminUser, true);
+    expect(adminTtl.maxAgeSeconds).toBeLessThanOrEqual(24 * 60 * 60);
+    expect(adminTtl.expiresIn).toBe("24h");
+
+    const memberTtl = getSessionLifetimeForUser(mockMemberUser, true);
+    expect(memberTtl.maxAgeSeconds).toBeLessThanOrEqual(30 * 24 * 60 * 60);
+    expect(memberTtl.expiresIn).toBe("30d");
+
+    // 2. Query-string ?token= must be ignored / rejected
+    const memberToken = signSessionToken(mockMemberUser, testJwtSecret, false);
+    const queryTokenRes = await rawRequest(
+      baseUrl,
+      "GET",
+      `/api/test/protected?token=${encodeURIComponent(memberToken)}`
+    );
+    expect(queryTokenRes.status).toBe(401);
+    expect(queryTokenRes.json?.code).toBe("NO_TOKEN");
+
+    // 3. tokenVersion increment immediately invalidates old JWTs
+    mockMemberUser.tokenVersion = 2;
+    const revokedRes = await rawRequest(baseUrl, "GET", "/api/test/protected", {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    expect(revokedRes.status).toBe(401);
+    expect(revokedRes.json?.code).toBe("SESSION_REVOKED");
+
+    // Fresh token matching tokenVersion=2 works
+    const freshToken = signSessionToken(mockMemberUser, testJwtSecret, false);
+    const freshRes = await rawRequest(baseUrl, "GET", "/api/test/protected", {
+      headers: { Authorization: `Bearer ${freshToken}` },
+    });
+    expect(freshRes.status).toBe(200);
+
+    // 4. Deactivated user (isActive === false) is immediately rejected
+    mockMemberUser.isActive = false;
+    const inactiveRes = await rawRequest(baseUrl, "GET", "/api/test/protected", {
+      headers: { Authorization: `Bearer ${freshToken}` },
+    });
+    expect(inactiveRes.status).toBe(401);
+    expect(inactiveRes.json?.code).toBe("USER_INACTIVE");
+
+    // Restore mock user state
+    mockMemberUser.isActive = true;
+    mockMemberUser.tokenVersion = 1;
+  });
 });
 
 describe("Security: SSO exact redirect_uri / origin allowlist & code consumption", () => {
@@ -591,31 +653,116 @@ describe("Privacy & Operations: AVG Artikel 9 retention & PM2 worker coordinatio
   });
 });
 
-describe("Security: modular accountRoutes & documentRoutes access control", () => {
+describe("Security: confidential document isolation, re-authenticated credentials & account lifecycle", () => {
   const secret = crypto.randomBytes(32).toString("hex");
-  const mockUsers = [
-    { id: "u-admin", username: "admin", fullName: "Hoofdbeheerder", role: "admin" },
-    { id: "u-member", username: "lid1", fullName: "Test Lid", role: "member" },
-  ];
+  const privatePdfName = `_vitest_conf_${crypto.randomBytes(6).toString("hex")}.pdf`;
+  const privatePdfPath = path.join(getPrivateDocumentsDir(), privatePdfName);
+
+  const initialPassword = "OudSterkWachtwoord!2026";
+  const initialPasswordHash = bcrypt.hashSync(initialPassword, 10);
+
+  const mockAdmin: any = {
+    id: "u-admin",
+    username: "admin",
+    email: "admin@osl.nl",
+    fullName: "Hoofdbeheerder",
+    role: "admin",
+    password: initialPasswordHash,
+    tokenVersion: 1,
+    isActive: true,
+    isFullMember: true,
+    isLid: true,
+    twoFactorSecret: "enc:v1:MUST_NEVER_LEAK",
+    twoFactorRecoveryCodes: ["$2a$10$MUST_NEVER_LEAK"],
+  };
+
+  const mockFullMember: any = {
+    id: "u-member",
+    username: "lid1",
+    email: "lid1@osl.nl",
+    fullName: "Test Lid",
+    role: "member",
+    password: initialPasswordHash,
+    tokenVersion: 1,
+    isActive: true,
+    isFullMember: true,
+    isLid: true,
+    twoFactorPendingSecret: "enc:v1:PENDING_SECRET_LEAK_CHECK",
+  };
+
+  const mockPendingUser: any = {
+    id: "u-pending",
+    username: "aspirant1",
+    email: "aspirant@osl.nl",
+    fullName: "Aspirant Lid",
+    role: "member",
+    password: initialPasswordHash,
+    tokenVersion: 1,
+    isActive: true,
+    isFullMember: false,
+    isLid: false,
+  };
+
+  const mockDb: any = {
+    users: [mockAdmin, mockFullMember, mockPendingUser],
+    events: [],
+    documents: [
+      {
+        id: "doc-conf-1",
+        title: "Vertrouwelijk Fractiebesluit",
+        category: "Algemeen",
+        confidentiality: "Vertrouwelijk - Alleen Leden",
+        fileUrl: `/api/member-documents/file/${privatePdfName}`,
+        fileName: privatePdfName,
+      },
+      {
+        id: "doc-public-1",
+        title: "Privacyverklaring OSL",
+        category: "Juridisch & Privacy",
+        confidentiality: "Openbaar",
+        isPublic: true,
+        fileUrl: "",
+        fileName: "",
+      },
+    ],
+  };
+
+  const getSafeUser = (u: any) => ({
+    id: u.id,
+    username: u.username,
+    email: u.email,
+    fullName: u.fullName,
+    role: u.role,
+    isFullMember: Boolean(u.isFullMember),
+    isLid: Boolean(u.isLid),
+    newsletterSubscribed: u.newsletterSubscribed !== false,
+    twoFactorEnabled: Boolean(u.twoFactorEnabled),
+  });
+
   let baseUrl = "";
   let closeServer: (() => Promise<void>) | null = null;
 
   beforeAll(async () => {
+    fs.mkdirSync(getPrivateDocumentsDir(), { recursive: true });
+    fs.writeFileSync(privatePdfPath, "%PDF-1.4\n%confidential-test\n", "utf-8");
+
     const app = express();
     app.use(express.json());
     const auth = createAuthMiddleware({
-      getDb: () => ({ users: mockUsers }),
+      getDb: () => mockDb,
       jwtSecret: secret,
     });
-    const mockDb = { users: mockUsers, events: [], documents: [] };
     app.use(
       createAccountRouter({
         getDb: () => mockDb,
         saveDb: () => {},
-        getSafeUserWithMembership: (u) => ({ ...u }),
+        saveVaultItem: () => {},
+        deleteVaultItem: () => {},
+        getSafeUserWithMembership: getSafeUser,
         requireAuth: auth.requireAuth,
         jwtSecret: secret,
         setSessionCookie,
+        clearSessionCookie,
       })
     );
     app.use(
@@ -625,6 +772,15 @@ describe("Security: modular accountRoutes & documentRoutes access control", () =
         requireAuth: auth.requireAuth,
         requireSecretaryOrAdmin: auth.requireSecretaryOrAdmin,
         uploadSingleFile: (_req, _res, next) => next(),
+        getSafeUserWithMembership: getSafeUser,
+      })
+    );
+    app.use(
+      createDataproductRouter({
+        ensureBestuurDocumentPdf: async () => null,
+        optionalAuth: auth.optionalAuth,
+        getDb: () => mockDb,
+        getSafeUserWithMembership: getSafeUser,
       })
     );
     const started = await startTestApp(app);
@@ -634,23 +790,188 @@ describe("Security: modular accountRoutes & documentRoutes access control", () =
 
   afterAll(async () => {
     if (closeServer) await closeServer();
+    try {
+      if (fs.existsSync(privatePdfPath)) fs.unlinkSync(privatePdfPath);
+    } catch {
+      // ignore cleanup error
+    }
   });
 
-  it("enforces authentication on /api/me and /api/member-documents, protects root admin deletion, and serves legal docs publicly", async () => {
+  it("blocks unauthenticated and unauthorized access to confidential documents while serving them to authorized members", async () => {
     const unauthMe = await rawRequest(baseUrl, "GET", "/api/me");
     expect(unauthMe.status).toBe(401);
 
     const unauthDocs = await rawRequest(baseUrl, "GET", "/api/member-documents");
     expect(unauthDocs.status).toBe(401);
 
+    // Unauthenticated /api/document/view for confidential PDF must fail with 401
+    const unauthView = await rawRequest(
+      baseUrl,
+      "GET",
+      `/api/document/view?file=${encodeURIComponent(privatePdfName)}`
+    );
+    expect(unauthView.status).toBe(401);
+
+    // Pending (non-full) member gets ONLY public docs in list and 403 on confidential doc & file
+    const pendingToken = signSessionToken(mockPendingUser, secret, false);
+    const pendingList = await rawRequest(baseUrl, "GET", "/api/member-documents", {
+      headers: { Authorization: `Bearer ${pendingToken}` },
+    });
+    expect(pendingList.status).toBe(200);
+    expect(pendingList.json.map((d: any) => d.id)).toEqual(["doc-public-1"]);
+
+    const pendingSingle = await rawRequest(baseUrl, "GET", "/api/member-documents/doc-conf-1", {
+      headers: { Authorization: `Bearer ${pendingToken}` },
+    });
+    expect(pendingSingle.status).toBe(403);
+
+    const pendingFile = await rawRequest(
+      baseUrl,
+      "GET",
+      `/api/member-documents/file/${encodeURIComponent(privatePdfName)}`,
+      { headers: { Authorization: `Bearer ${pendingToken}` } }
+    );
+    expect(pendingFile.status).toBe(403);
+
+    const pendingDocView = await rawRequest(
+      baseUrl,
+      "GET",
+      `/api/document/view?file=${encodeURIComponent(privatePdfName)}`,
+      { headers: { Authorization: `Bearer ${pendingToken}` } }
+    );
+    expect(pendingDocView.status).toBe(403);
+
+    // Authorized full member CAN access confidential PDF with private no-store cache headers
+    const memberToken = signSessionToken(mockFullMember, secret, false);
+    const memberFile = await rawRequest(
+      baseUrl,
+      "GET",
+      `/api/member-documents/file/${encodeURIComponent(privatePdfName)}`,
+      { headers: { Authorization: `Bearer ${memberToken}` } }
+    );
+    expect(memberFile.status).toBe(200);
+    expect(String(memberFile.headers["cache-control"] || "")).toContain("no-store");
+
+    const memberDocView = await rawRequest(
+      baseUrl,
+      "GET",
+      `/api/document/view?file=${encodeURIComponent(privatePdfName)}`,
+      { headers: { Authorization: `Bearer ${memberToken}` } }
+    );
+    expect(memberDocView.status).toBe(200);
+
+    // Legal docs remain publicly accessible
     const legalDocs = await rawRequest(baseUrl, "GET", "/api/public/documents/legal");
     expect(legalDocs.status).toBe(200);
     expect(Array.isArray(legalDocs.json)).toBe(true);
+  });
 
-    const adminToken = jwt.sign({ id: "u-admin", username: "admin" }, secret);
+  it("blocks XSS URI schemes in document fileUrl validation and admin CRUD", async () => {
+    expect(isSafeDocumentFileUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeDocumentFileUrl("  JaVaScRiPt:alert(1)")).toBe(false);
+    expect(isSafeDocumentFileUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
+    expect(isSafeDocumentFileUrl("/api/member-documents/file/notulen.pdf")).toBe(true);
+    expect(isSafeDocumentFileUrl("https://onafhankelijksteenwijkerland.nl/doc.pdf")).toBe(true);
+
+    const adminToken = signSessionToken(mockAdmin, secret, false);
+    const xssDoc = await rawRequest(baseUrl, "POST", "/api/admin/documents", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { title: "XSS Test", fileUrl: "javascript:alert(document.cookie)" },
+    });
+    expect(xssDoc.status).toBe(400);
+  });
+
+  it("prevents 2FA secret leakage on /api/me/newsletter, blocks silent takeover on /api/me/profile, enforces re-auth on /api/me/security/credentials, and clears cookie on deletion", async () => {
+    const adminToken = signSessionToken(mockAdmin, secret, false);
+
+    // 1. Newsletter response must NEVER leak twoFactorSecret or twoFactorRecoveryCodes
+    const nlRes = await rawRequest(baseUrl, "PATCH", "/api/me/newsletter", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { newsletterSubscribed: false },
+    });
+    expect(nlRes.status).toBe(200);
+    expect(nlRes.json?.user?.twoFactorSecret).toBeUndefined();
+    expect(nlRes.json?.user?.twoFactorRecoveryCodes).toBeUndefined();
+
+    // Unconfirmed email change on newsletter route must be blocked
+    const nlEmailTakeover = await rawRequest(baseUrl, "PATCH", "/api/me/newsletter", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { email: "attacker@evil.nl" },
+    });
+    expect(nlEmailTakeover.status).toBe(400);
+
+    // 2. Root admin cannot self-delete
     const deleteRoot = await rawRequest(baseUrl, "DELETE", "/api/me/account", {
       headers: { Authorization: `Bearer ${adminToken}` },
+      body: { currentPassword: initialPassword },
     });
     expect(deleteRoot.status).toBe(403);
+
+    // 3. Profile route blocks password/email changes and oversized remarks
+    const memberOldToken = signSessionToken(mockFullMember, secret, false);
+    const pwTakeover = await rawRequest(baseUrl, "PUT", "/api/me/profile", {
+      headers: { Authorization: `Bearer ${memberOldToken}` },
+      body: { password: "NieuwSterkWachtwoord!2026" },
+    });
+    expect(pwTakeover.status).toBe(400);
+    expect(pwTakeover.json?.code).toBe("REAUTH_REQUIRED");
+
+    const hugeRemarks = await rawRequest(baseUrl, "PUT", "/api/me/profile", {
+      headers: { Authorization: `Bearer ${memberOldToken}` },
+      body: { remarks: "A".repeat(1500) },
+    });
+    expect(hugeRemarks.status).toBe(400);
+
+    // 4. Dedicated /api/me/security/credentials requires currentPassword + >=12 char password, hashes with cost 12, and revokes old JWTs
+    const badCurrentPw = await rawRequest(baseUrl, "POST", "/api/me/security/credentials", {
+      headers: { Authorization: `Bearer ${memberOldToken}` },
+      body: { currentPassword: "wrong", newPassword: "NieuwSterkWachtwoord!2026" },
+    });
+    expect(badCurrentPw.status).toBe(401);
+
+    const shortPw = await rawRequest(baseUrl, "POST", "/api/me/security/credentials", {
+      headers: { Authorization: `Bearer ${memberOldToken}` },
+      body: { currentPassword: initialPassword, newPassword: "short" },
+    });
+    expect(shortPw.status).toBe(400);
+
+    const credOk = await rawRequest(baseUrl, "POST", "/api/me/security/credentials", {
+      headers: { Authorization: `Bearer ${memberOldToken}` },
+      body: {
+        currentPassword: initialPassword,
+        newEmail: "lid1-nieuw@osl.nl",
+        newPassword: "NieuwSterkWachtwoord!2026",
+      },
+    });
+    expect(credOk.status).toBe(200);
+    expect(typeof credOk.json?.token).toBe("string");
+    expect(mockFullMember.email).toBe("lid1-nieuw@osl.nl");
+    expect(mockFullMember.password.startsWith("$2a$12$") || mockFullMember.password.startsWith("$2b$12$")).toBe(true);
+
+    // Old token must be immediately invalidated due to tokenVersion++
+    const oldTokenUse = await rawRequest(baseUrl, "GET", "/api/me", {
+      headers: { Authorization: `Bearer ${memberOldToken}` },
+    });
+    expect(oldTokenUse.status).toBe(401);
+    expect(oldTokenUse.json?.code).toBe("SESSION_REVOKED");
+
+    // 5. Account deletion requires currentPassword and clears HttpOnly session cookie
+    const pendingToken = signSessionToken(mockPendingUser, secret, false);
+    const delNoPw = await rawRequest(baseUrl, "DELETE", "/api/me/account", {
+      headers: { Authorization: `Bearer ${pendingToken}` },
+      body: {},
+    });
+    expect(delNoPw.status).toBe(400);
+
+    const delOk = await rawRequest(baseUrl, "DELETE", "/api/me/account", {
+      headers: { Authorization: `Bearer ${pendingToken}`, "X-Forwarded-Proto": "https" },
+      body: { currentPassword: initialPassword },
+    });
+    expect(delOk.status).toBe(200);
+    const clearCookie = Array.isArray(delOk.headers["set-cookie"])
+      ? delOk.headers["set-cookie"].join("; ")
+      : String(delOk.headers["set-cookie"] || "");
+    expect(clearCookie).toContain(`${SESSION_COOKIE_NAME}=`);
+    expect(clearCookie).toContain("Max-Age=0");
   });
 });

@@ -1153,8 +1153,8 @@ export default function AdminDashboard() {
     if (!resetPwUser || resetPwSaving) return;
 
     const trimmed = resetPwValue.trim();
-    if (trimmed.length < 6) {
-      toast.error("Het nieuwe wachtwoord moet minimaal 6 tekens lang zijn.");
+    if (trimmed.length < 12) {
+      toast.error("Het nieuwe wachtwoord moet minimaal 12 tekens lang zijn.");
       return;
     }
     if (trimmed.length > 128) {
@@ -7106,7 +7106,7 @@ export default function AdminDashboard() {
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label htmlFor="admin-reset-pw-input" className="text-xs font-semibold text-foreground">
-                  Nieuw wachtwoord (minimaal 6 tekens)
+                  Nieuw wachtwoord (minimaal 12 tekens)
                 </label>
                 <div className="flex items-center gap-1.5">
                   <Button

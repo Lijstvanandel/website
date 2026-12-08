@@ -3723,8 +3723,8 @@ export default function Raadspaneel() {
         }
 
         const proxyUrl = resolvedDocUrl
-          ? `/api/council/document-proxy?url=${encodeURIComponent(resolvedDocUrl)}&documentId=${encodeURIComponent(docId)}&title=${encodeURIComponent(docTitle)}${token ? `&token=${encodeURIComponent(token)}` : ""}`
-          : `/api/council/document-proxy?documentId=${encodeURIComponent(docId)}&title=${encodeURIComponent(docTitle)}${token ? `&token=${encodeURIComponent(token)}` : ""}`;
+          ? `/api/council/document-proxy?url=${encodeURIComponent(resolvedDocUrl)}&documentId=${encodeURIComponent(docId)}&title=${encodeURIComponent(docTitle)}`
+          : `/api/council/document-proxy?documentId=${encodeURIComponent(docId)}&title=${encodeURIComponent(docTitle)}`;
 
         const isOriginAvailable = Boolean(resolvedDocUrl && (resolvedDocUrl.startsWith("http://") || resolvedDocUrl.startsWith("https://")));
 

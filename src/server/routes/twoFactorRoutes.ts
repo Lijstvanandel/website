@@ -1,6 +1,6 @@
 import express from "express";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
+import { signSessionToken } from "../middleware/authMiddleware.js";
 import {
   isRoleEligibleForTwoFactor,
   isTwoFactorActiveForUser,
@@ -30,7 +30,7 @@ export interface TwoFactorRouterDeps {
   loginLimiter: express.RequestHandler;
   jwtSecret: string;
   getClientIp: (req: any) => string;
-  setSessionCookie?: (res: any, req: any, token: string, rememberMe: boolean) => void;
+  setSessionCookie?: (res: any, req: any, token: string, rememberMe: boolean, user?: any) => void;
 }
 
 /**
@@ -92,7 +92,7 @@ export function createTwoFactorRouter(deps: TwoFactorRouterDeps): express.Router
 
     const db = getDb();
     const user = db.users.find((u: any) => String(u.id) === String(challenge.userId));
-    if (!user || !isTwoFactorActiveForUser(user)) {
+    if (!user || user.isActive === false || !isTwoFactorActiveForUser(user)) {
       consumeLoginTwoFactorChallenge(challenge.challengeToken);
       return res.status(401).json({
         error: "Tweestapsverificatie is niet actief voor dit account. Log opnieuw in.",
@@ -169,9 +169,8 @@ export function createTwoFactorRouter(deps: TwoFactorRouterDeps): express.Router
     consumeLoginTwoFactorChallenge(challenge.challengeToken);
 
     // Session token + HttpOnly cookie are ONLY issued after 2FA verification succeeds
-    const tokenExpiresIn = challenge.rememberMe ? "365d" : "1d";
-    const token = jwt.sign({ id: user.id, username: user.username }, jwtSecret, { expiresIn: tokenExpiresIn });
-    setSessionCookie?.(res, req, token, Boolean(challenge.rememberMe));
+    const token = signSessionToken(user, jwtSecret, Boolean(challenge.rememberMe));
+    setSessionCookie?.(res, req, token, Boolean(challenge.rememberMe), user);
     const safeUser = getSafeUserWithMembership(user);
     return res.status(200).json({
       message: "Succesvol ingelogd",
@@ -238,7 +237,7 @@ export function createTwoFactorRouter(deps: TwoFactorRouterDeps): express.Router
     }
   });
 
-  router.post("/api/auth/2fa/confirm", requireAuth, async (req: any, res: any) => {
+  router.post("/api/auth/2fa/confirm", loginLimiter, requireAuth, async (req: any, res: any) => {
     const user = req.user;
     if (!isRoleEligibleForTwoFactor(user.role)) {
       return res.status(403).json({
@@ -280,17 +279,23 @@ export function createTwoFactorRouter(deps: TwoFactorRouterDeps): express.Router
     user.twoFactorEnabledAt = new Date().toISOString();
     user.twoFactorLastUsedStep = check.matchedStep;
     user.twoFactorRecoveryCodes = hashedCodes;
+    user.tokenVersion = Number(user.tokenVersion || 1) + 1;
     delete user.twoFactorPendingSecret;
     saveVaultItem("users", user);
+
+    // Rotate active session token so pre-2FA sessions are immediately invalidated
+    const rotatedToken = signSessionToken(user, jwtSecret, false);
+    setSessionCookie?.(res, req, rotatedToken, false, user);
 
     return res.json({
       message: "Tweestapsverificatie met Google Authenticator is ingeschakeld.",
       recoveryCodes: plainCodes,
+      token: rotatedToken,
       user: getSafeUserWithMembership(user),
     });
   });
 
-  router.post("/api/auth/2fa/disable", requireAuth, async (req: any, res: any) => {
+  router.post("/api/auth/2fa/disable", loginLimiter, requireAuth, async (req: any, res: any) => {
     const user = req.user;
     if (!isTwoFactorActiveForUser(user)) {
       return res.status(400).json({ error: "Tweestapsverificatie staat momenteel niet aan." });
@@ -333,6 +338,7 @@ export function createTwoFactorRouter(deps: TwoFactorRouterDeps): express.Router
     }
 
     user.twoFactorEnabled = false;
+    user.tokenVersion = Number(user.tokenVersion || 1) + 1;
     delete user.twoFactorSecret;
     delete user.twoFactorPendingSecret;
     delete user.twoFactorRecoveryCodes;
@@ -340,13 +346,17 @@ export function createTwoFactorRouter(deps: TwoFactorRouterDeps): express.Router
     delete user.twoFactorLastUsedStep;
     saveVaultItem("users", user);
 
+    const rotatedToken = signSessionToken(user, jwtSecret, false);
+    setSessionCookie?.(res, req, rotatedToken, false, user);
+
     return res.json({
       message: "Tweestapsverificatie is uitgeschakeld voor uw account.",
+      token: rotatedToken,
       user: getSafeUserWithMembership(user),
     });
   });
 
-  router.post("/api/auth/2fa/recovery-codes/regenerate", requireAuth, async (req: any, res: any) => {
+  router.post("/api/auth/2fa/recovery-codes/regenerate", loginLimiter, requireAuth, async (req: any, res: any) => {
     const user = req.user;
     if (!isTwoFactorActiveForUser(user)) {
       return res.status(400).json({ error: "Tweestapsverificatie staat niet aan voor dit account." });
@@ -412,6 +422,7 @@ export function createTwoFactorRouter(deps: TwoFactorRouterDeps): express.Router
     }
 
     targetUser.twoFactorEnabled = false;
+    targetUser.tokenVersion = Number(targetUser.tokenVersion || 1) + 1;
     delete targetUser.twoFactorSecret;
     delete targetUser.twoFactorPendingSecret;
     delete targetUser.twoFactorRecoveryCodes;

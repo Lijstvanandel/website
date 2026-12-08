@@ -972,6 +972,7 @@ export function verifySsoOrPortalAccessToken(
   let decoded: any = null;
 
   // 1. Try RS256 SSO token first
+  let isPortalHsToken = false;
   try {
     decoded = jwt.verify(token, pair.publicKeyPem, { algorithms: ["RS256"] });
     if (decoded?.token_use === "refresh") {
@@ -984,6 +985,7 @@ export function verifySsoOrPortalAccessToken(
       if (decoded?.purpose === "2fa_challenge") {
         return { valid: false, error: "Tweestapsverificatie nog niet afgerond." };
       }
+      isPortalHsToken = true;
     } catch (hsErr: any) {
       return { valid: false, error: hsErr?.message || "Token ongeldig of verlopen." };
     }
@@ -993,8 +995,11 @@ export function verifySsoOrPortalAccessToken(
   const user = users.find(
     (u: any) => String(u.id) === lookupId || (decoded?.username && u.username === decoded.username)
   );
-  if (!user) {
-    return { valid: false, error: "Gebruiker niet gevonden." };
+  if (!user || user.isActive === false) {
+    return { valid: false, error: "Gebruiker niet gevonden of account gedeactiveerd." };
+  }
+  if (isPortalHsToken && Number(decoded?.tv || 1) !== Number(user.tokenVersion || 1)) {
+    return { valid: false, error: "Sessie is beëindigd na een beveiligingswijziging." };
   }
 
   const isPrivileged = user.role === "admin" || user.role === "key-user" || user.role === "voorzitter";

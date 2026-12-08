@@ -99,6 +99,8 @@ export default function Dashboard() {
   const [isTogglingNewsletter, setIsTogglingNewsletter] = useState(false);
   const [isEditingEmail, setIsEditingEmail] = useState(false);
   const [emailInput, setEmailInput] = useState(user?.email || (user?.username?.includes("@") ? user?.username : ""));
+  const [emailConfirmPassword, setEmailConfirmPassword] = useState("");
+  const [emailConfirmTotp, setEmailConfirmTotp] = useState("");
 
   // Openstaande Posities State
   const [allPositions, setAllPositions] = useState<PositionItem[]>([]);
@@ -118,6 +120,8 @@ export default function Dashboard() {
   // Account Verwijderen State
   const [isDeleteAccountOpen, setIsDeleteAccountOpen] = useState(false);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [deleteAccountPassword, setDeleteAccountPassword] = useState("");
+  const [deleteAccountTotp, setDeleteAccountTotp] = useState("");
 
   // Afmelden voor Evenement State
   const [unattendEvent, setUnattendEvent] = useState<EventItem | null>(null);
@@ -339,13 +343,26 @@ export default function Dashboard() {
   // Handle Account Deletion
   const handleDeleteAccount = async () => {
     if (!token) return;
+    if (!deleteAccountPassword) {
+      toast.error("Vul uw huidige wachtwoord in ter bevestiging.");
+      return;
+    }
+    if (user?.twoFactorEnabled && !deleteAccountTotp.trim()) {
+      toast.error("Vul uw 6-cijferige Google Authenticator code in ter bevestiging.");
+      return;
+    }
     setIsDeletingAccount(true);
     try {
       const res = await fetch("/api/me/account", {
         method: "DELETE",
         headers: {
+          "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
+        body: JSON.stringify({
+          currentPassword: deleteAccountPassword,
+          totpCode: deleteAccountTotp.trim() || undefined,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -354,6 +371,8 @@ export default function Dashboard() {
       toast.success(data.message || "Uw account is definitief verwijderd.");
       setIsDeleteAccountOpen(false);
       setIsEditProfileOpen(false);
+      setDeleteAccountPassword("");
+      setDeleteAccountTotp("");
       logout();
     } catch (err: unknown) {
       const error = err as Error;
@@ -481,25 +500,39 @@ export default function Dashboard() {
       toast.error("Voer een geldig e-mailadres in");
       return;
     }
+    if (!emailConfirmPassword) {
+      toast.error("Vul uw huidige wachtwoord in om uw e-mailadres te wijzigen");
+      return;
+    }
+    if (user?.twoFactorEnabled && !emailConfirmTotp.trim()) {
+      toast.error("Vul uw 6-cijferige Google Authenticator code in ter bevestiging");
+      return;
+    }
 
     try {
-      const res = await fetchWithAuth("/api/me/newsletter", {
-        method: "PATCH",
+      const res = await fetchWithAuth("/api/me/security/credentials", {
+        method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ email: emailInput.trim() })
+        body: JSON.stringify({
+          currentPassword: emailConfirmPassword,
+          totpCode: emailConfirmTotp.trim() || undefined,
+          newEmail: emailInput.trim(),
+        })
       });
 
       const data = await safeJson(res, {});
       if (!res.ok) {
-        if (res.status === 401) return;
+        if (res.status === 401 && !data.error) return;
         throw new Error(data.error || "Kon e-mailadres niet opslaan");
       }
 
-      updateUser({ email: emailInput.trim() });
+      updateUser(data.user || { email: emailInput.trim() }, data.token);
       setIsEditingEmail(false);
-      toast.success("E-mailadres voor de nieuwsbrief succesvol bijgewerkt!");
+      setEmailConfirmPassword("");
+      setEmailConfirmTotp("");
+      toast.success("E-mailadres veilig bijgewerkt!");
     } catch (err: unknown) {
       const error = err as Error;
       toast.error(error.message || "Er is een fout opgetreden");
@@ -1028,15 +1061,33 @@ export default function Dashboard() {
                             </button>
                           </div>
                         ) : (
-                          <div className="flex items-center gap-2 mt-1">
+                          <div className="flex flex-wrap items-center gap-2 mt-1">
                             <Input
                               type="email"
                               value={emailInput}
                               onChange={(e) => setEmailInput(e.target.value)}
-                              placeholder="uw.email@voorbeeld.nl"
+                              placeholder="nieuw.email@voorbeeld.nl"
                               className="h-9 text-xs sm:text-sm max-w-xs"
                               autoFocus
                             />
+                            <Input
+                              type="password"
+                              value={emailConfirmPassword}
+                              onChange={(e) => setEmailConfirmPassword(e.target.value)}
+                              placeholder="Huidig wachtwoord"
+                              className="h-9 text-xs sm:text-sm max-w-[180px]"
+                            />
+                            {user?.twoFactorEnabled && (
+                              <Input
+                                type="text"
+                                inputMode="numeric"
+                                maxLength={6}
+                                value={emailConfirmTotp}
+                                onChange={(e) => setEmailConfirmTotp(e.target.value.replace(/\D/g, ""))}
+                                placeholder="2FA-code"
+                                className="h-9 text-xs sm:text-sm w-28"
+                              />
+                            )}
                             <Button
                               size="sm"
                               onClick={handleSaveEmail}
@@ -1047,7 +1098,11 @@ export default function Dashboard() {
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() => setIsEditingEmail(false)}
+                              onClick={() => {
+                                setIsEditingEmail(false);
+                                setEmailConfirmPassword("");
+                                setEmailConfirmTotp("");
+                              }}
                               className="h-9 px-3 text-xs"
                             >
                               Annuleren
@@ -1647,13 +1702,41 @@ export default function Dashboard() {
             <p className="text-xs text-muted-foreground">
               U wordt na het verwijderen onmiddellijk uitgelogd en heeft niet langer toegang tot het besloten ledenportaal en exclusieve documenten.
             </p>
+
+            <div className="space-y-2 pt-1">
+              <label className="text-xs font-semibold text-foreground block">
+                Bevestig met uw huidige wachtwoord *
+              </label>
+              <Input
+                type="password"
+                value={deleteAccountPassword}
+                onChange={(e) => setDeleteAccountPassword(e.target.value)}
+                placeholder="Huidig wachtwoord"
+                className="h-9 text-xs"
+              />
+              {user?.twoFactorEnabled && (
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={deleteAccountTotp}
+                  onChange={(e) => setDeleteAccountTotp(e.target.value.replace(/\D/g, ""))}
+                  placeholder="6-cijferige Google Authenticator code"
+                  className="h-9 text-xs"
+                />
+              )}
+            </div>
           </div>
 
           <div className="flex justify-end gap-2.5 pt-3 border-t border-border">
             <Button
               type="button"
               variant="outline"
-              onClick={() => setIsDeleteAccountOpen(false)}
+              onClick={() => {
+                setIsDeleteAccountOpen(false);
+                setDeleteAccountPassword("");
+                setDeleteAccountTotp("");
+              }}
               className="text-xs h-9"
               disabled={isDeletingAccount}
             >

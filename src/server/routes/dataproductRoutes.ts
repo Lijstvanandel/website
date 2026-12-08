@@ -1,9 +1,19 @@
 import express from "express";
 import fs from "fs";
 import path from "path";
+import {
+  PUBLIC_GOVERNANCE_FILENAMES,
+  canAccessConfidentialDocuments,
+  getConfidentialDocumentFilenames,
+  getPrivateDocumentsDir,
+  getPrivateFractiestukkenDir,
+} from "./documentRoutes.js";
 
 export interface DataproductRouterDeps {
   ensureBestuurDocumentPdf: (filename: string) => Promise<string | null>;
+  optionalAuth?: express.RequestHandler;
+  getDb?: () => any;
+  getSafeUserWithMembership?: (user: any) => any;
 }
 
 /**
@@ -41,11 +51,15 @@ export function resolveConfinedFile(allowedDirs: string[], targetSubPath: string
  * official party PDFs, and external party election program PDFs stored in persistent uploads.
  */
 export function createDataproductRouter(deps: DataproductRouterDeps): express.Router {
-  const { ensureBestuurDocumentPdf } = deps;
+  const { ensureBestuurDocumentPdf, optionalAuth, getDb, getSafeUserWithMembership } = deps;
   const router = express.Router();
+  const maybeAuth: express.RequestHandler =
+    optionalAuth || ((_req: any, _res: any, next: any) => next());
 
-  // Guaranteed document streaming endpoint that Nginx static regex will NEVER intercept
-  router.get("/api/document/view", async (req: any, res: any) => {
+  // Guaranteed document streaming endpoint that Nginx static regex will NEVER intercept.
+  // Public governance PDFs, public raadsstukken, stemgedrag & party programs remain public;
+  // confidential member documents and fractiestukken require authenticated authorized membership.
+  router.get("/api/document/view", maybeAuth, async (req: any, res: any) => {
     const rawFile = req.query.file || req.query.path || "";
     if (!rawFile || typeof rawFile !== "string" || rawFile.length > 512) {
       return res.status(400).json({ error: "Geen geldig bestandspad opgegeven" });
@@ -104,8 +118,85 @@ export function createDataproductRouter(deps: DataproductRouterDeps): express.Ro
     const cwd = process.cwd();
     const relClean = cleanPath.replace(/^public\//, "").replace(/^dist\//, "");
     const safeSanitizedName = decodedName.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const lowerCleanPath = cleanPath.toLowerCase();
+    const lowerNames = new Set([
+      baseName.toLowerCase(),
+      decodedName.toLowerCase(),
+      safeSanitizedName.toLowerCase(),
+    ]);
+    const isGovernancePdf = Array.from(lowerNames).some((n) => PUBLIC_GOVERNANCE_FILENAMES.has(n));
 
-    const candidatePairs: Array<{ base: string; target: string }> = [
+    // Check whether the requested file is confidential (fractiestuk, private-upload, or confidential db.documents entry)
+    const privateDirs = [getPrivateDocumentsDir(), getPrivateFractiestukkenDir()];
+    const existsInPrivateStorage =
+      !isGovernancePdf &&
+      Boolean(
+        resolveConfinedFile(privateDirs, baseName) ||
+          resolveConfinedFile(privateDirs, decodedName) ||
+          resolveConfinedFile(privateDirs, safeSanitizedName)
+      );
+    const existsInLegacyFractie =
+      !isGovernancePdf &&
+      Boolean(
+        resolveConfinedFile(
+          [
+            path.join(cwd, "public", "uploads", "fractiestukken"),
+            path.join(cwd, "dist", "uploads", "fractiestukken"),
+          ],
+          baseName
+        ) ||
+          resolveConfinedFile(
+            [
+              path.join(cwd, "public", "uploads", "fractiestukken"),
+              path.join(cwd, "dist", "uploads", "fractiestukken"),
+            ],
+            decodedName
+          )
+      );
+    const confidentialNames = getDb ? getConfidentialDocumentFilenames(getDb()) : new Set<string>();
+    const matchesConfidentialRecord =
+      !isGovernancePdf && Array.from(lowerNames).some((n) => confidentialNames.has(n));
+    const targetsConfidentialPath =
+      !isGovernancePdf &&
+      (lowerCleanPath.includes("fractiestukken/") || lowerCleanPath.includes("private-uploads/"));
+
+    const requiresMemberAuthorization =
+      existsInPrivateStorage ||
+      existsInLegacyFractie ||
+      matchesConfidentialRecord ||
+      targetsConfidentialPath;
+
+    if (requiresMemberAuthorization) {
+      if (!req.user) {
+        return res.status(401).json({
+          error: "Inloggen is vereist om dit vertrouwelijke document te openen.",
+        });
+      }
+      const safeUser = getSafeUserWithMembership ? getSafeUserWithMembership(req.user) : req.user;
+      if (!canAccessConfidentialDocuments(req.user, safeUser)) {
+        return res.status(403).json({
+          error: "Dit vertrouwelijke document is alleen toegankelijk voor bevoegde leden.",
+        });
+      }
+    }
+
+    const candidatePairs: Array<{ base: string; target: string }> = [];
+
+    if (requiresMemberAuthorization) {
+      candidatePairs.push(
+        { base: getPrivateDocumentsDir(), target: baseName },
+        { base: getPrivateDocumentsDir(), target: decodedName },
+        { base: getPrivateDocumentsDir(), target: safeSanitizedName },
+        { base: getPrivateFractiestukkenDir(), target: baseName },
+        { base: getPrivateFractiestukkenDir(), target: decodedName },
+        { base: path.join(cwd, "public", "uploads", "fractiestukken"), target: baseName },
+        { base: path.join(cwd, "dist", "uploads", "fractiestukken"), target: baseName },
+        { base: path.join(cwd, "public", "uploads", "fractiestukken"), target: decodedName },
+        { base: path.join(cwd, "dist", "uploads", "fractiestukken"), target: decodedName }
+      );
+    }
+
+    candidatePairs.push(
       { base: path.join(cwd, "public"), target: relClean },
       { base: path.join(cwd, "dist"), target: relClean },
       { base: path.join(cwd, "public", "uploads", "documents"), target: baseName },
@@ -121,10 +212,8 @@ export function createDataproductRouter(deps: DataproductRouterDeps): express.Ro
       { base: path.join(cwd, "public", "uploads", "documents"), target: safeSanitizedName },
       { base: path.join(cwd, "dist", "uploads", "documents"), target: safeSanitizedName },
       { base: path.join(cwd, "public", "uploads", "stemgedrag"), target: baseName },
-      { base: path.join(cwd, "dist", "uploads", "stemgedrag"), target: baseName },
-      { base: path.join(cwd, "public", "uploads", "fractiestukken"), target: baseName },
-      { base: path.join(cwd, "dist", "uploads", "fractiestukken"), target: baseName },
-    ];
+      { base: path.join(cwd, "dist", "uploads", "stemgedrag"), target: baseName }
+    );
 
     for (const candidate of candidatePairs) {
       const realResolved = resolveConfinedFile([candidate.base], candidate.target);
@@ -132,6 +221,9 @@ export function createDataproductRouter(deps: DataproductRouterDeps): express.Ro
         const ext = path.extname(realResolved).toLowerCase();
         const safeHeaderName = path.basename(realResolved).replace(/["\r\n]/g, "");
         res.setHeader("X-Content-Type-Options", "nosniff");
+        if (requiresMemberAuthorization) {
+          res.setHeader("Cache-Control", "private, no-store");
+        }
         if (ext === ".pdf") {
           res.setHeader("Content-Type", "application/pdf");
           res.setHeader("Content-Disposition", `inline; filename="${safeHeaderName}"`);

@@ -155,6 +155,7 @@ export function TwoFactorSettingsCard({ embedded = false }: TwoFactorSettingsCar
         message?: string;
         recoveryCodes?: string[];
         user?: any;
+        token?: string;
         error?: string;
       }>(res);
 
@@ -164,7 +165,7 @@ export function TwoFactorSettingsCard({ embedded = false }: TwoFactorSettingsCar
       }
 
       if (data?.user) {
-        updateUser(data.user);
+        updateUser(data.user, data.token);
       }
       setStatus({
         eligible: true,
@@ -274,6 +275,7 @@ export function TwoFactorSettingsCard({ embedded = false }: TwoFactorSettingsCar
         message?: string;
         recoveryCodes?: string[];
         user?: any;
+        token?: string;
         error?: string;
       }>(res);
 
@@ -283,7 +285,7 @@ export function TwoFactorSettingsCard({ embedded = false }: TwoFactorSettingsCar
       }
 
       if (data?.user) {
-        updateUser(data.user);
+        updateUser(data.user, data.token);
       }
 
       if (actionDialog === "disable") {

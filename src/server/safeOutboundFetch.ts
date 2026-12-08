@@ -201,7 +201,7 @@ export function isPrivateOrInternalHost(hostname: string): boolean {
 export function isAllowedOfficialUrl(candidateUrl: string): boolean {
   try {
     const parsed = new URL(candidateUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    if (parsed.protocol !== "https:") {
       return false;
     }
     if (parsed.username || parsed.password) {

@@ -1,7 +1,8 @@
 /**
  * Document URL Helper
- * Safely routes document URLs through the /api/document/view endpoint to avoid
- * direct web server / reverse proxy (Nginx) static file interception and 404 errors.
+ * Safely routes document URLs through the /api/document/view or /api/member-documents/file
+ * endpoints to avoid direct web server / reverse proxy (Nginx) static file interception and 404 errors,
+ * while blocking unsafe URL schemes such as javascript: or vbscript:.
  */
 
 export function getSafeDocumentUrl(
@@ -10,7 +11,7 @@ export function getSafeDocumentUrl(
   href?: string | null
 ): string {
   const raw = fileUrl || href || "";
-  
+
   // If no explicit fileUrl/href provided, but fileName is present (e.g. default PDFs)
   if (!raw || raw.trim() === "" || raw === "#") {
     if (fileName && fileName.trim()) {
@@ -21,19 +22,35 @@ export function getSafeDocumentUrl(
   }
 
   const trimmed = raw.trim();
+  const hasControlChars = Array.from(trimmed).some((ch) => ch.charCodeAt(0) < 32);
+  if (hasControlChars) {
+    return "";
+  }
+  const normalizedScheme = trimmed.replace(/\s+/g, "").toLowerCase();
 
-  // If already full web URL or data/blob
+  // Strictly reject executable / unsafe URI schemes
   if (
-    trimmed.startsWith("http://") ||
+    normalizedScheme.startsWith("javascript:") ||
+    normalizedScheme.startsWith("vbscript:") ||
+    normalizedScheme.startsWith("data:")
+  ) {
+    return "";
+  }
+
+  // Allow safe HTTPS / HTTP / Blob URLs
+  if (
     trimmed.startsWith("https://") ||
-    trimmed.startsWith("blob:") ||
-    trimmed.startsWith("data:")
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("blob:")
   ) {
     return trimmed;
   }
 
-  // If already routed through /api/document/view
-  if (trimmed.startsWith("/api/document/view")) {
+  // Pass authenticated member document routes and /api/document/view routes through untouched
+  if (
+    trimmed.startsWith("/api/member-documents/file/") ||
+    trimmed.startsWith("/api/document/view")
+  ) {
     return trimmed;
   }
 

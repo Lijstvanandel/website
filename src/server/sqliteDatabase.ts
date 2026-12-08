@@ -8,8 +8,8 @@ import {
   saveVaultTable,
   loadVaultSingle,
   saveVaultSingle,
-  saveVaultItem,
-  deleteVaultItem,
+  saveVaultItem as saveVaultItemRaw,
+  deleteVaultItem as deleteVaultItemRaw,
   migrateAndSanitizePublicDatabase,
   anonymizeBelafspraakInVault,
   bulkAnonymizeOldBelafsprakenInVault,
@@ -601,12 +601,21 @@ export function savePublicItem(tableName: string, item: any) {
 }
 
 export function saveVaultItemAndInvalidate(tableName: SensitiveTable, item: any) {
-  saveVaultItem(tableName, item);
+  saveVaultItemRaw(tableName, item);
   vaultTableSignatures.delete(tableName);
   cachedFullDb = null;
 }
 
-export { saveVaultItem, deleteVaultItem };
+export function deleteVaultItemAndInvalidate(tableName: SensitiveTable, id: string) {
+  deleteVaultItemRaw(tableName, id);
+  vaultTableSignatures.delete(tableName);
+  cachedFullDb = null;
+}
+
+export {
+  saveVaultItemAndInvalidate as saveVaultItem,
+  deleteVaultItemAndInvalidate as deleteVaultItem,
+};
 
 export function getSqliteFilePath(): string {
   return SQLITE_FILE;

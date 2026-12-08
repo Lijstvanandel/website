@@ -28,12 +28,72 @@ export function isSecureRequestContext(req: any): boolean {
   return forwardedProto.split(",")[0]?.trim() === "https";
 }
 
+const PRIVILEGED_SESSION_ROLES = new Set([
+  "admin",
+  "superadmin",
+  "voorzitter",
+  "secretaris",
+  "penningmeester",
+  "bestuur",
+  "key-user",
+  "raadslid",
+  "fractielid",
+  "vrijwilliger",
+]);
+
+export function isPrivilegedSessionRole(role?: string | null): boolean {
+  const normalized = String(role || "").toLowerCase().trim();
+  return PRIVILEGED_SESSION_ROLES.has(normalized);
+}
+
+/**
+ * Computes bounded session lifetimes:
+ * - Board, council, volunteer & admin roles: maximum 24 hours
+ * - Regular members: 30 days with rememberMe, 24 hours otherwise
+ */
+export function getSessionLifetimeForUser(
+  user?: { role?: string | null } | null,
+  rememberMe = true
+): { expiresIn: "24h" | "30d"; maxAgeSeconds: number } {
+  if (user && isPrivilegedSessionRole(user.role)) {
+    return { expiresIn: "24h", maxAgeSeconds: 24 * 60 * 60 };
+  }
+  if (rememberMe) {
+    return { expiresIn: "30d", maxAgeSeconds: 30 * 24 * 60 * 60 };
+  }
+  return { expiresIn: "24h", maxAgeSeconds: 24 * 60 * 60 };
+}
+
+/**
+ * Signs a standard portal session JWT embedding `tv` (tokenVersion) for instant
+ * session revocation upon password change, 2FA change, role change, or account deactivation.
+ */
+export function signSessionToken(
+  user: { id: string | number; username: string; role?: string | null; tokenVersion?: number },
+  jwtSecret: string,
+  rememberMe = true
+): string {
+  const { expiresIn } = getSessionLifetimeForUser(user, rememberMe);
+  const tv = Number(user.tokenVersion || 1);
+  return jwt.sign(
+    { id: user.id, username: user.username, tv },
+    jwtSecret,
+    { algorithm: "HS256", expiresIn }
+  );
+}
+
 /**
  * Sets an HttpOnly, SameSite=Strict session cookie (with Secure on HTTPS/production).
  * MUST ONLY be called after full authentication (and after 2FA verification when enabled).
  */
-export function setSessionCookie(res: any, req: any, token: string, rememberMe = true): void {
-  const maxAgeSeconds = rememberMe ? 365 * 24 * 60 * 60 : 24 * 60 * 60;
+export function setSessionCookie(
+  res: any,
+  req: any,
+  token: string,
+  rememberMe = true,
+  user?: { role?: string | null } | null
+): void {
+  const { maxAgeSeconds } = getSessionLifetimeForUser(user, rememberMe);
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     "Path=/",
@@ -83,19 +143,20 @@ export interface AuthMiddlewareBundle {
 /**
  * Centralized Authentication & Role-Based Access Control (RBAC) middleware bundle.
  * All protected routes share these single-source-of-truth checks so JWT algorithm pinning,
- * pre-auth 2FA challenge rejection, and role verification cannot drift across modules.
+ * pre-auth 2FA challenge rejection, account active status, tokenVersion revocation,
+ * and role verification cannot drift across modules.
  */
 export function createAuthMiddleware(deps: AuthMiddlewareDeps): AuthMiddlewareBundle {
   const { getDb, jwtSecret } = deps;
 
+  // Strictly extract tokens from Authorization Bearer header or HttpOnly session cookie only
+  // (never from req.query.token, preventing session JWT leakage in server logs, history, or Referer headers).
   const extractToken = (req: any): string | undefined => {
     const authHeader = req.headers?.authorization;
     let token: string | undefined;
 
     if (typeof authHeader === "string" && authHeader.toLowerCase().startsWith("bearer ")) {
       token = authHeader.slice(7).trim();
-    } else if (req.query && typeof req.query.token === "string" && req.query.token.trim()) {
-      token = req.query.token.trim();
     } else {
       const cookies = parseCookieHeader(req.headers?.cookie);
       if (cookies[SESSION_COOKIE_NAME]) {
@@ -132,16 +193,33 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): AuthMiddlewareBu
         });
       }
 
+      if (decoded?.purpose && decoded.purpose !== "session") {
+        return res.status(401).json({
+          error: "Dit beperkte token kan niet worden gebruikt voor algemene API-toegang.",
+          code: "INVALID_TOKEN_PURPOSE",
+        });
+      }
+
       const db = getDb();
       const user = (db.users || []).find(
         (u: any) => String(u.id) === String(decoded.id) || (decoded.username && u.username === decoded.username)
       );
-      if (!user) {
+      if (!user || user.isActive === false) {
         return res.status(401).json({
-          error: "Gebruiker niet gevonden of sessie ongeldig. Log opnieuw in.",
-          code: "USER_NOT_FOUND",
+          error: "Account is gedeactiveerd of sessie ongeldig. Log opnieuw in.",
+          code: "USER_INACTIVE",
         });
       }
+
+      const currentTokenVersion = Number(user.tokenVersion || 1);
+      const tokenVersion = Number(decoded.tv || 1);
+      if (tokenVersion !== currentTokenVersion) {
+        return res.status(401).json({
+          error: "Uw sessie is beëindigd na een beveiligingswijziging. Log opnieuw in.",
+          code: "SESSION_REVOKED",
+        });
+      }
+
       req.user = user;
       next();
     } catch (error: any) {
@@ -248,7 +326,7 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): AuthMiddlewareBu
     }
     try {
       const decoded: any = jwt.verify(token, jwtSecret, { algorithms: ["HS256"] });
-      if (decoded?.purpose === "2fa_challenge") {
+      if (decoded?.purpose === "2fa_challenge" || (decoded?.purpose && decoded.purpose !== "session")) {
         req.user = null;
         return next();
       }
@@ -256,7 +334,17 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): AuthMiddlewareBu
       const user = (db.users || []).find(
         (u: any) => String(u.id) === String(decoded.id) || (decoded.username && u.username === decoded.username)
       );
-      req.user = user || null;
+      if (!user || user.isActive === false) {
+        req.user = null;
+        return next();
+      }
+      const currentTokenVersion = Number(user.tokenVersion || 1);
+      const tokenVersion = Number(decoded.tv || 1);
+      if (tokenVersion !== currentTokenVersion) {
+        req.user = null;
+        return next();
+      }
+      req.user = user;
     } catch {
       req.user = null;
     }

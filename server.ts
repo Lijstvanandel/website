@@ -125,11 +125,18 @@ import {
   createAuthMiddleware,
   setSessionCookie,
   clearSessionCookie,
+  signSessionToken,
 } from "./src/server/middleware/authMiddleware.js";
 import { createDataproductRouter } from "./src/server/routes/dataproductRoutes.js";
 import { createSsoRouter } from "./src/server/routes/ssoRoutes.js";
 import { createAccountRouter } from "./src/server/routes/accountRoutes.js";
-import { createDocumentRouter } from "./src/server/routes/documentRoutes.js";
+import {
+  createDocumentRouter,
+  canAccessConfidentialDocuments,
+  getConfidentialDocumentFilenames,
+  getPrivateDocumentsDir,
+  getPrivateFractiestukkenDir,
+} from "./src/server/routes/documentRoutes.js";
 import {
   initDatabase,
   getDbFromSqlite,
@@ -152,6 +159,7 @@ import {
   bulkAnonymizeOldBelafsprakenInVault,
   getVaultFilePath,
   saveVaultItem,
+  deleteVaultItem,
 } from "./src/server/sqliteDatabase.js";
 import { executeCouncilSearch } from "./src/server/councilSearchService.js";
 import {
@@ -2261,6 +2269,32 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage: storage, fileFilter: safeFileFilter, limits: { fileSize: 600 * 1024 * 1024 } });
 
+// Private storage outside public/ and dist/ for confidential member documents
+const privateDocumentStorage = multer.diskStorage({
+  destination: function (_req, _file, cb) {
+    const fullDir = getPrivateDocumentsDir();
+    if (!fs.existsSync(fullDir)) {
+      try {
+        fs.mkdirSync(fullDir, { recursive: true });
+      } catch (err) {
+        console.error("Error creating private document directory", fullDir, err);
+      }
+    }
+    cb(null, fullDir);
+  },
+  filename: function (_req, file, cb) {
+    const rawExt = path.extname(file.originalname).toLowerCase();
+    const safeExt = DANGEROUS_FILE_EXTENSIONS.test(rawExt) ? ".bin" : rawExt;
+    const uniqueSuffix = Date.now() + "-" + Math.round(Math.random() * 1e9);
+    cb(null, uniqueSuffix + safeExt);
+  },
+});
+const privateDocumentUpload = multer({
+  storage: privateDocumentStorage,
+  fileFilter: safeFileFilter,
+  limits: { fileSize: 600 * 1024 * 1024 },
+});
+
 const dossierDocStorage = multer.diskStorage({
   destination: function (req, file, cb) {
     const fullDir = path.join(process.cwd(), "public/uploads/documents");
@@ -2664,13 +2698,30 @@ async function startServer() {
 
   app.get("/uploads/documents/:filename", async (req, res, next) => {
     const safeFilename = path.basename(req.params.filename.trim());
+    let decodedFilename = safeFilename;
+    try {
+      decodedFilename = path.basename(decodeURIComponent(req.params.filename.trim()));
+    } catch {
+      decodedFilename = safeFilename;
+    }
+
+    // Never serve confidential member documents through unauthenticated static /uploads/documents/:filename
+    const confidentialNames = getConfidentialDocumentFilenames(getDb());
+    if (
+      confidentialNames.has(safeFilename.toLowerCase()) ||
+      confidentialNames.has(decodedFilename.toLowerCase())
+    ) {
+      return res.status(403).json({
+        error: "Toegang geweigerd: Dit vertrouwelijke document is alleen toegankelijk na inloggen via het ledenportaal.",
+      });
+    }
+
     const candidatePaths = [
       path.join(uploadsPath, "documents", safeFilename),
       path.join(distUploadsPath, "documents", safeFilename),
       path.join(uploadsPath, safeFilename),
       path.join(distUploadsPath, safeFilename),
       path.join(uploadsPath, "stemgedrag", safeFilename),
-      path.join(uploadsPath, "fractiestukken", safeFilename),
       path.join(process.cwd(), "public", "uploads", "documents", safeFilename),
       path.join(process.cwd(), "dist", "uploads", "documents", safeFilename),
       path.join(process.cwd(), "public", "uploads", safeFilename)
@@ -2751,38 +2802,48 @@ async function startServer() {
     next();
   });
 
-  // Serve real council documents for fractiestukken links (redirecting missing local files to real iBabs/Notubiz proxy URLs, never fabricating fake PDFs)
-  app.get("/uploads/fractiestukken/:filename", async (req: any, res: any) => {
-    const safeFilename = path.basename(req.params.filename.trim());
-    const candidates = [
-      path.join(uploadsPath, "documents", safeFilename),
-      path.join(distUploadsPath, "documents", safeFilename),
-      path.join(uploadsPath, "stemgedrag", safeFilename),
-      path.join(uploadsPath, safeFilename),
-    ];
-
-    for (const cand of candidates) {
-      if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 0) {
-        if (cand.endsWith(".pdf")) {
-          res.setHeader("Content-Type", "application/pdf");
-          res.setHeader("Content-Disposition", "inline");
-        }
-        return res.sendFile(cand);
+  // Confidential fractiestukken endpoint — strictly requires authenticated authorized membership
+  app.get(
+    "/uploads/fractiestukken/:filename",
+    (req: any, res: any, next: any) => optionalAuth(req, res, next),
+    async (req: any, res: any) => {
+      if (!req.user) {
+        return res.status(401).json({
+          error: "Inloggen is vereist om vertrouwelijke fractiestukken te bekijken.",
+        });
       }
-    }
+      const safeUser = getSafeUserWithMembership(req.user);
+      if (!canAccessConfidentialDocuments(req.user, safeUser)) {
+        return res.status(403).json({
+          error: "Toegang geweigerd: Vertrouwelijke fractiestukken zijn alleen toegankelijk voor bevoegde leden.",
+        });
+      }
 
-    const resolvedCouncil = resolveCouncilDocumentUrlByName(safeFilename);
-    if (resolvedCouncil?.url) {
-      const params = new URLSearchParams({
-        url: resolvedCouncil.url,
-        title: resolvedCouncil.title,
-        filename: resolvedCouncil.filename,
-      });
-      return res.redirect(302, `/api/council/document-proxy?${params.toString()}`);
-    }
+      const safeFilename = path.basename(req.params.filename.trim());
+      const candidates = [
+        path.join(getPrivateFractiestukkenDir(), safeFilename),
+        path.join(getPrivateDocumentsDir(), safeFilename),
+        path.join(uploadsPath, "fractiestukken", safeFilename),
+        path.join(distUploadsPath, "fractiestukken", safeFilename),
+        path.join(uploadsPath, "documents", safeFilename),
+        path.join(distUploadsPath, "documents", safeFilename),
+      ];
 
-    return res.status(404).json({ error: "Origineel raadsdocument kon niet worden gevonden." });
-  });
+      for (const cand of candidates) {
+        if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 0) {
+          res.setHeader("X-Content-Type-Options", "nosniff");
+          res.setHeader("Cache-Control", "private, no-store");
+          if (cand.endsWith(".pdf")) {
+            res.setHeader("Content-Type", "application/pdf");
+            res.setHeader("Content-Disposition", `inline; filename="${safeFilename}"`);
+          }
+          return res.sendFile(cand);
+        }
+      }
+
+      return res.status(404).json({ error: "Fractiestuk kon niet worden gevonden." });
+    }
+  );
 
   // Health and Version Check Endpoints for Platform and Dev Server Watchdog
   app.get("/api/health", (_req: any, res: any) => {
@@ -2809,7 +2870,14 @@ async function startServer() {
   });
 
   // Modular confined document, party program PDF, and interactive HTML dataproduct routes
-  app.use(createDataproductRouter({ ensureBestuurDocumentPdf }));
+  app.use(
+    createDataproductRouter({
+      ensureBestuurDocumentPdf,
+      optionalAuth: (req: any, res: any, next: any) => optionalAuth(req, res, next),
+      getDb,
+      getSafeUserWithMembership: (u: any) => getSafeUserWithMembership(u),
+    })
+  );
 
   const ALLOWED_IMAGE_WIDTHS = [128, 256, 320, 400, 480, 640, 768, 960, 1280, 1600];
   const snapImageWidth = (rawW: unknown): number | null => {
@@ -3127,9 +3195,10 @@ async function startServer() {
     return next();
   };
 
-  // Block internal metadata dumps, SQLite databases, and env/key files from ever being served under /uploads
+  // Block internal metadata dumps, SQLite databases, env/key files, fractiestukken, and confidential member documents from direct static /uploads access
   const blockInternalUploads = (req: any, res: any, next: any) => {
-    const p = (req.path || "").toLowerCase();
+    const rawPath = String(req.path || "");
+    const p = rawPath.toLowerCase();
     if (
       p.includes("metadata_master") ||
       p.includes("raadsstukken_metadata") ||
@@ -3137,6 +3206,26 @@ async function startServer() {
       /\.(sqlite|sqlite-wal|sqlite-shm|db|env|key)$/i.test(p)
     ) {
       return res.status(404).json({ error: "Niet gevonden" });
+    }
+    if (p.includes("/fractiestukken/") || p.startsWith("/fractiestukken")) {
+      return res.status(403).json({
+        error: "Toegang geweigerd: Vertrouwelijke fractiestukken zijn alleen toegankelijk via het ledenportaal.",
+      });
+    }
+    if (p.includes("/documents/")) {
+      const base = path.basename(rawPath).toLowerCase();
+      let decoded = base;
+      try {
+        decoded = path.basename(decodeURIComponent(rawPath)).toLowerCase();
+      } catch {
+        decoded = base;
+      }
+      const confidentialNames = getConfidentialDocumentFilenames(getDb());
+      if (confidentialNames.has(base) || confidentialNames.has(decoded)) {
+        return res.status(403).json({
+          error: "Toegang geweigerd: Dit vertrouwelijke document is alleen toegankelijk na inloggen.",
+        });
+      }
     }
     return next();
   };
@@ -3858,10 +3947,9 @@ async function startServer() {
       });
     }
 
-    const tokenExpiresIn = rememberMe !== false ? "365d" : "1d";
-    const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: tokenExpiresIn });
+    const token = signSessionToken(user, JWT_SECRET, rememberMe !== false);
     const safeUser = getSafeUserWithMembership(user);
-    setSessionCookie(res, req, token, rememberMe !== false);
+    setSessionCookie(res, req, token, rememberMe !== false, user);
     res.status(200).json({ 
       message: "Succesvol ingelogd", 
       user: safeUser,
@@ -4079,8 +4167,11 @@ async function startServer() {
       return res.status(400).json({ error: "Ongeldige gegevens opgegeven." });
     }
 
-    if (typeof newPassword !== "string" || newPassword.length < 6) {
-      return res.status(400).json({ error: "Het nieuwe wachtwoord moet minimaal 6 tekens lang zijn." });
+    if (typeof newPassword !== "string" || newPassword.trim().length < 12) {
+      return res.status(400).json({ error: "Het nieuwe wachtwoord moet minimaal 12 tekens lang zijn." });
+    }
+    if (newPassword.trim().length > 128) {
+      return res.status(400).json({ error: "Het nieuwe wachtwoord mag maximaal 128 tekens lang zijn." });
     }
 
     const db = getDb();
@@ -4104,9 +4195,11 @@ async function startServer() {
       return res.status(404).json({ error: "De bijbehorende gebruiker kon niet worden gevonden." });
     }
 
-    user.password = await bcrypt.hash(newPassword.trim(), 10);
+    user.password = await bcrypt.hash(newPassword.trim(), 12);
+    user.tokenVersion = Number(user.tokenVersion || 1) + 1;
     // Remove used token
     db.passwordResetTokens.splice(tokenRecordIndex, 1);
+    saveVaultItem("users", user);
     saveDb(db);
 
     console.log(`[PASSWORD RESET] Wachtwoord succesvol gewijzigd voor gebruiker ${user.username}`);
@@ -4301,10 +4394,14 @@ async function startServer() {
     createAccountRouter({
       getDb,
       saveDb,
+      saveVaultItem,
+      deleteVaultItem,
       getSafeUserWithMembership,
       requireAuth,
+      loginLimiter,
       jwtSecret: JWT_SECRET,
       setSessionCookie,
+      clearSessionCookie,
     })
   );
   app.get("/api/admin/users", requireAuth, requireBoardOrAdmin, (req: any, res: any) => {
@@ -6016,9 +6113,10 @@ async function startServer() {
       const nextYear = new Date();
       nextYear.setFullYear(nextYear.getFullYear() + 1);
       user.paidUntil = nextYear.toISOString();
-      saveDb(db);
+      saveVaultItem("users", user);
 
-      const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: "30d" });
+      const token = signSessionToken(user, JWT_SECRET, true);
+      setSessionCookie(res, req, token, true, user);
       const safeUser = getSafeUserWithMembership(user);
       return res.json({
         success: true,
@@ -6081,9 +6179,12 @@ async function startServer() {
     const db = getDb();
     const user = db.users.find((u: any) => u.id === req.params.id);
     if (!user) return res.status(404).json({ error: "Gebruiker niet gevonden" });
-    user.isActive = isActive;
+    user.isActive = Boolean(isActive);
+    if (!user.isActive) {
+      user.tokenVersion = Number(user.tokenVersion || 1) + 1;
+    }
     saveVaultItem("users", user);
-    res.json({ message: "Status bijgewerkt", user });
+    res.json({ message: "Status bijgewerkt", user: getSafeUserWithMembership(user) });
   });
 
   app.patch("/api/admin/users/:id/password", requireAuth, requireAdmin, async (req: any, res: any) => {
@@ -6092,8 +6193,8 @@ async function startServer() {
       return res.status(400).json({ error: "Geef een geldig nieuw wachtwoord op." });
     }
     const trimmedPassword = rawPassword.trim();
-    if (trimmedPassword.length < 6) {
-      return res.status(400).json({ error: "Het nieuwe wachtwoord moet minimaal 6 tekens lang zijn." });
+    if (trimmedPassword.length < 12) {
+      return res.status(400).json({ error: "Het nieuwe wachtwoord moet minimaal 12 tekens lang zijn." });
     }
     if (trimmedPassword.length > 128) {
       return res.status(400).json({ error: "Het nieuwe wachtwoord mag maximaal 128 tekens lang zijn." });
@@ -6111,7 +6212,8 @@ async function startServer() {
       return res.status(403).json({ error: "Alleen een hoofdbeheerder mag het wachtwoord van een beheerder resetten." });
     }
 
-    user.password = await bcrypt.hash(trimmedPassword, 10);
+    user.password = await bcrypt.hash(trimmedPassword, 12);
+    user.tokenVersion = Number(user.tokenVersion || 1) + 1;
     user.failedLoginAttempts = 0;
     delete user.lockoutUntil;
     delete user.resetToken;
@@ -6142,8 +6244,9 @@ async function startServer() {
     const db = getDb();
     const user = db.users.find((u: any) => u.id === req.params.id);
     if (!user) return res.status(404).json({ error: "Gebruiker niet gevonden" });
-    if (role !== undefined) {
+    if (role !== undefined && role !== user.role) {
       user.role = role;
+      user.tokenVersion = Number(user.tokenVersion || 1) + 1;
       if (!isRoleEligibleForTwoFactor(role)) {
         user.twoFactorEnabled = false;
         delete user.twoFactorSecret;
@@ -13272,7 +13375,8 @@ async function startServer() {
       saveDb,
       requireAuth,
       requireSecretaryOrAdmin,
-      uploadSingleFile: upload.single("file"),
+      uploadSingleFile: privateDocumentUpload.single("file"),
+      getSafeUserWithMembership,
     })
   );
 

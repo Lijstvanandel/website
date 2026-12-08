@@ -27,8 +27,8 @@ export default function ResetPassword() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (password.length < 6) {
-      toast.error("Wachtwoord moet minimaal 6 tekens bevatten");
+    if (password.trim().length < 12) {
+      toast.error("Het nieuwe wachtwoord moet minimaal 12 tekens bevatten");
       return;
     }
 
