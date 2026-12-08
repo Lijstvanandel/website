@@ -120,6 +120,7 @@ export function TwoFactorSettingsCard({ embedded = false }: TwoFactorSettingsCar
       setFreshRecoveryCodes(null);
       const res = await fetchWithAuth("/api/auth/2fa/setup", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
       });
       const data = await safeJson<SetupPayload & { error?: string }>(res);
       if (!res.ok || !data?.qrCodeDataUrl) {
@@ -147,6 +148,7 @@ export function TwoFactorSettingsCard({ embedded = false }: TwoFactorSettingsCar
       setConfirmingSetup(true);
       const res = await fetchWithAuth("/api/auth/2fa/confirm", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code: cleaned }),
       });
       const data = await safeJson<{
@@ -262,6 +264,7 @@ export function TwoFactorSettingsCard({ embedded = false }: TwoFactorSettingsCar
       setSubmittingAction(true);
       const res = await fetchWithAuth(endpoint, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           password: actionPassword,
           code: actionCode.trim(),

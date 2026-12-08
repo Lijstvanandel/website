@@ -4452,7 +4452,7 @@ async function startServer() {
 
     const passwordOk = await bcrypt.compare(password, user.password);
     if (!passwordOk) {
-      return res.status(401).json({ error: "Onjuist wachtwoord." });
+      return res.status(400).json({ error: "Onjuist wachtwoord." });
     }
 
     const totpCheck = verifyTotpCode(user.twoFactorSecret, code, {
@@ -4465,7 +4465,7 @@ async function startServer() {
     }
 
     if (!codeOk) {
-      return res.status(401).json({
+      return res.status(400).json({
         error: totpCheck.replayed
           ? "Deze code is zojuist al gebruikt. Wacht op de volgende 6-cijferige code."
           : "Ongeldige Google Authenticator code of herstelcode.",
@@ -4501,14 +4501,14 @@ async function startServer() {
 
     const passwordOk = await bcrypt.compare(password, user.password);
     if (!passwordOk) {
-      return res.status(401).json({ error: "Onjuist wachtwoord." });
+      return res.status(400).json({ error: "Onjuist wachtwoord." });
     }
 
     const totpCheck = verifyTotpCode(user.twoFactorSecret, code, {
       lastUsedStep: typeof user.twoFactorLastUsedStep === "number" ? user.twoFactorLastUsedStep : undefined,
     });
     if (!totpCheck.valid || typeof totpCheck.matchedStep !== "number") {
-      return res.status(401).json({
+      return res.status(400).json({
         error: totpCheck.replayed
           ? "Deze code is zojuist al gebruikt. Wacht op de volgende 6-cijferige code."
           : "Ongeldige 6-cijferige Google Authenticator code.",
