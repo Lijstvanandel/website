@@ -941,7 +941,7 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
                   title="Nieuwsbrief Preview"
                   srcDoc={previewHtml}
                   className="w-full h-[750px] border-0"
-                  sandbox="allow-same-origin allow-popups"
+                  sandbox="allow-popups"
                 />
               ) : (
                 <div className="flex items-center justify-center h-64 text-xs text-muted-foreground">

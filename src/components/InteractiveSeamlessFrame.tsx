@@ -358,7 +358,7 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
   // Receive parent scroll metrics via postMessage so iframe stays strictly sandboxed (no allow-same-origin)
   window.addEventListener("message", function(event) {
     var data = event && event.data;
-    if (!data || data.type !== "osl-parent-scroll" || data.frameId !== FRAME_ID) return;
+    if (!data || data.type !== "osl-parent-scroll" || data.frameId !== frameId) return;
     var rectTop = Number(data.rectTop || 0);
     var rectBottom = Number(data.rectBottom || 0);
     var rectHeight = Number(data.rectHeight || 0);

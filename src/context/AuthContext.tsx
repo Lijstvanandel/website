@@ -175,6 +175,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     safeLocalStorage.removeItem("auth_remember");
     safeSessionStorage.removeItem("auth_user");
     safeSessionStorage.removeItem("auth_token");
+    fetch("/api/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
     toast.success("U bent uitgelogd.");
   }, []);
 

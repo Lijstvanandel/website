@@ -284,52 +284,162 @@ export function getJwksResponse(): { keys: SsoPublicJwk[] } {
   };
 }
 
+const EXACT_FIRST_PARTY_SSO_HOSTS = new Set<string>([
+  "onafhankelijksteenwijkerland.nl",
+  "www.onafhankelijksteenwijkerland.nl",
+  "scientiarum.nl",
+  "www.scientiarum.nl",
+  "vliegverkeer.onafhankelijksteenwijkerland.nl",
+  "luchtverkeer.onafhankelijksteenwijkerland.nl",
+  "radar.onafhankelijksteenwijkerland.nl",
+  "bekendmakingen.onafhankelijksteenwijkerland.nl",
+  "fietsveiligheid.onafhankelijksteenwijkerland.nl",
+  "mobiliteit.onafhankelijksteenwijkerland.nl",
+  "landbouw.onafhankelijksteenwijkerland.nl",
+  "verkeersveiligheid.onafhankelijksteenwijkerland.nl",
+  "data.onafhankelijksteenwijkerland.nl",
+  "vliegverkeer.scientiarum.nl",
+  "radar.scientiarum.nl",
+  "bekendmakingen.scientiarum.nl",
+  "fietsveiligheid.scientiarum.nl",
+  "mobiliteit.scientiarum.nl",
+  "landbouw.scientiarum.nl",
+  "verkeersveiligheid.scientiarum.nl",
+  "data.scientiarum.nl",
+]);
+
+function buildExactAllowedOriginSet(): Set<string> {
+  const origins = new Set<string>();
+  for (const host of EXACT_FIRST_PARTY_SSO_HOSTS) {
+    origins.add(`https://${host}`);
+  }
+
+  // Exact primary domain & configured app base URLs (no wildcards)
+  for (const raw of [process.env.PRIMARY_DOMAIN, process.env.PUBLIC_BASE_URL, process.env.APP_URL]) {
+    if (!raw || typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.includes("*")) continue;
+    try {
+      const url = trimmed.includes("://") ? new URL(trimmed) : new URL(`https://${trimmed}`);
+      if (url.protocol === "https:") {
+        origins.add(url.origin.toLowerCase());
+      }
+    } catch {
+      // ignore invalid env entry
+    }
+  }
+
+  // Exact configured SSO_ALLOWED_ORIGINS (wildcards strictly rejected)
+  const extraRaw = (process.env.SSO_ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const entry of extraRaw) {
+    if (entry.includes("*")) {
+      console.warn(`[SSO] Wildcard in SSO_ALLOWED_ORIGINS genegeerd (alleen exacte origins toegestaan): ${entry}`);
+      continue;
+    }
+    try {
+      const parsed = entry.includes("://") ? new URL(entry) : new URL(`https://${entry}`);
+      if (parsed.protocol === "https:") {
+        origins.add(parsed.origin.toLowerCase());
+      }
+    } catch {
+      // ignore invalid entry
+    }
+  }
+
+  return origins;
+}
+
+function buildExactAllowedRedirectUris(): Set<string> {
+  const uris = new Set<string>();
+  const raw = (process.env.SSO_ALLOWED_REDIRECT_URIS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const entry of raw) {
+    if (entry.includes("*")) {
+      console.warn(`[SSO] Wildcard in SSO_ALLOWED_REDIRECT_URIS genegeerd (alleen exacte URI's toegestaan): ${entry}`);
+      continue;
+    }
+    try {
+      const parsed = new URL(entry);
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.hash) continue;
+      uris.add(`${parsed.origin.toLowerCase()}${parsed.pathname}`);
+    } catch {
+      // ignore invalid entry
+    }
+  }
+  return uris;
+}
+
 export function isAllowedSsoOrigin(originOrUrl?: string | null): boolean {
   if (!originOrUrl || typeof originOrUrl !== "string") return false;
+  if (originOrUrl.includes("*")) return false;
   try {
     const parsed = new URL(originOrUrl);
+    if (parsed.username || parsed.password) return false;
     const protocol = parsed.protocol.toLowerCase();
     const hostname = parsed.hostname.toLowerCase();
 
-    if (hostname === "localhost" || hostname === "127.0.0.1") {
-      return protocol === "http:" || protocol === "https:";
+    // Local development loopback only outside production
+    if (
+      process.env.NODE_ENV !== "production" &&
+      (hostname === "localhost" || hostname === "127.0.0.1") &&
+      (protocol === "http:" || protocol === "https:")
+    ) {
+      return true;
     }
 
     if (protocol !== "https:") {
       return false;
     }
 
-    if (
-      hostname === "onafhankelijksteenwijkerland.nl" ||
-      hostname.endsWith(".onafhankelijksteenwijkerland.nl") ||
-      hostname === "scientiarum.nl" ||
-      hostname.endsWith(".scientiarum.nl") ||
-      hostname.endsWith(".run.app") ||
-      hostname.endsWith(".ai-studio.app") ||
-      hostname.endsWith(".web.app")
-    ) {
-      return true;
-    }
-
-    const extraAllowed = (process.env.SSO_ALLOWED_ORIGINS || "")
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-
-    return extraAllowed.some((entry) => {
-      if (entry.startsWith("*.")) {
-        const suffix = entry.slice(1); // e.g. ".example.nl"
-        return hostname.endsWith(suffix) || hostname === entry.slice(2);
-      }
-      return hostname === entry || originOrUrl.toLowerCase().startsWith(entry);
-    });
+    const exactOrigin = parsed.origin.toLowerCase();
+    return buildExactAllowedOriginSet().has(exactOrigin);
   } catch {
     return false;
   }
 }
 
+/**
+ * Validates redirect_uri strictly with NO wildcard support:
+ * - Rejects wildcards, embedded credentials, URL fragments (#), and non-HTTPS schemes (except dev localhost)
+ * - If SSO_ALLOWED_REDIRECT_URIS is set, requires an EXACT origin+pathname match
+ * - Otherwise requires an EXACT match against the explicit first-party origin allowlist (no wildcard subdomains)
+ */
 export function isAllowedRedirectUri(redirectUri?: string | null): boolean {
-  return isAllowedSsoOrigin(redirectUri);
+  if (!redirectUri || typeof redirectUri !== "string") return false;
+  if (redirectUri.includes("*")) return false;
+  try {
+    const parsed = new URL(redirectUri);
+    if (parsed.username || parsed.password || parsed.hash) return false;
+    const protocol = parsed.protocol.toLowerCase();
+    const hostname = parsed.hostname.toLowerCase();
+
+    if (
+      process.env.NODE_ENV !== "production" &&
+      (hostname === "localhost" || hostname === "127.0.0.1") &&
+      (protocol === "http:" || protocol === "https:")
+    ) {
+      return true;
+    }
+
+    if (protocol !== "https:") {
+      return false;
+    }
+
+    const explicitRedirectUris = buildExactAllowedRedirectUris();
+    if (explicitRedirectUris.size > 0) {
+      const normalizedKey = `${parsed.origin.toLowerCase()}${parsed.pathname}`;
+      return explicitRedirectUris.has(normalizedKey);
+    }
+
+    return buildExactAllowedOriginSet().has(parsed.origin.toLowerCase());
+  } catch {
+    return false;
+  }
 }
 
 export function resolveSsoClientInfo(clientId?: string | null, redirectUri?: string | null): SsoClientInfo {
@@ -802,8 +912,9 @@ export function consumeAuthorizationCode(params: {
     return { ok: false, error: "invalid_client: client_id komt niet overeen.", status: 400 };
   }
 
-  if (params.redirectUri && params.redirectUri !== entry.redirectUri) {
-    return { ok: false, error: "invalid_grant: redirect_uri komt niet overeen.", status: 400 };
+  // Exact redirect_uri match is mandatory whenever the authorization request carried a redirect_uri
+  if (!params.redirectUri || params.redirectUri !== entry.redirectUri) {
+    return { ok: false, error: "invalid_grant: exacte redirect_uri komt niet overeen.", status: 400 };
   }
 
   if (!verifyPkce(params.codeVerifier, entry)) {

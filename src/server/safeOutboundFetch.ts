@@ -1,14 +1,21 @@
+import dns from "node:dns";
+import net from "node:net";
+import http from "node:http";
+import https from "node:https";
+
 /**
  * Shared SSRF-safe & DoS-bounded outbound HTTP fetcher for municipal / government
  * scrapers, document repair services, and dossier ZIP exports.
  *
  * Enforces:
  * - Strict http/https protocol check (no file://, data://, gopher://, etc.)
- * - Explicit blocklist on loopback, link-local, metadata, and RFC1918 private hosts
+ * - Explicit blocklist on loopback, link-local, metadata, CGNAT, and RFC1918 private IPs
+ *   covering IPv4, IPv6, AND IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1, ::ffff:7f00:1)
+ * - DNS pre-resolution check on ALL returned A/AAAA records BEFORE connecting
+ * - Pinned custom DNS lookup callback on the TCP socket to prevent DNS rebinding (TOCTOU)
  * - Strict hostname allowlist of official Dutch municipal/provincial/waterboard portals
- * - Manual redirect validation (every 3xx hop re-validated, max 3 hops)
- * - Hard timeout via AbortSignal.timeout
- * - Hard streaming response size cap (aborts immediately when maxBytes is exceeded)
+ * - Manual redirect handling (every 301/302/303/307/308 hop re-validated via both URL & DNS checks, max 3 hops)
+ * - Hard timeout and streaming response size cap (aborts immediately when maxBytes is exceeded)
  */
 
 export const DEFAULT_MAX_PDF_BYTES = 25 * 1024 * 1024; // 25 MB
@@ -31,6 +38,140 @@ export const ALLOWED_OFFICIAL_DOMAINS = [
   "alphenaandenrijn.nl",
 ] as const;
 
+function parseIpv4ToUint32(ip: string): number | null {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const octet = Number(part);
+    if (!Number.isInteger(octet) || octet < 0 || octet > 255) return null;
+    num = ((num << 8) | octet) >>> 0;
+  }
+  return num;
+}
+
+function isBlockedIpv4(ip: string): boolean {
+  const n = parseIpv4ToUint32(ip);
+  if (n === null) return true;
+  const a = (n >>> 24) & 0xff;
+  const b = (n >>> 16) & 0xff;
+
+  if (a === 0) return true; // 0.0.0.0/8 (this network / unspecified)
+  if (a === 10) return true; // 10.0.0.0/8 (RFC1918)
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT / shared address space)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local & cloud metadata 169.254.169.254)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC1918)
+  if (a === 192 && b === 0 && ((n >>> 8) & 0xff) === 0) return true; // 192.0.0.0/24 (IETF protocol assignments)
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC1918)
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmarking)
+  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved/broadcast
+
+  return false;
+}
+
+/**
+ * Expands a valid IPv6 address (including compressed `::` and dotted IPv4-mapped tails)
+ * into eight 16-bit unsigned integer groups for exact CIDR checks.
+ */
+function expandIpv6ToGroups(rawIp: string): number[] | null {
+  let ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const zoneIdx = ip.indexOf("%");
+  if (zoneIdx !== -1) ip = ip.slice(0, zoneIdx);
+
+  // Convert trailing dotted-quad IPv4 (e.g. ::ffff:127.0.0.1) into two hex groups
+  const lastColon = ip.lastIndexOf(":");
+  if (lastColon !== -1 && ip.slice(lastColon + 1).includes(".")) {
+    const v4 = parseIpv4ToUint32(ip.slice(lastColon + 1));
+    if (v4 === null) return null;
+    const hi = ((v4 >>> 16) & 0xffff).toString(16);
+    const lo = (v4 & 0xffff).toString(16);
+    ip = `${ip.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const halves = ip.split("::");
+  if (halves.length > 2) return null;
+
+  const left = halves[0] ? halves[0].split(":").filter((s) => s.length > 0) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter((s) => s.length > 0) : [];
+
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (halves.length === 2 && missing < 0) return null;
+
+  const fullStr = [...left, ...Array(Math.max(0, missing)).fill("0"), ...right];
+  if (fullStr.length !== 8) return null;
+
+  const groups: number[] = [];
+  for (const g of fullStr) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    groups.push(parseInt(g, 16));
+  }
+  return groups;
+}
+
+function ipv4FromTwoGroups(hi: number, lo: number): string {
+  return `${(hi >>> 8) & 0xff}.${hi & 0xff}.${(lo >>> 8) & 0xff}.${lo & 0xff}`;
+}
+
+/**
+ * Returns true if the given IPv4 or IPv6 literal belongs to any loopback, link-local,
+ * cloud metadata, RFC1918 private, CGNAT, multicast, reserved, or IPv4-mapped private range.
+ */
+export function isBlockedIpAddress(rawIp: string): boolean {
+  const cleaned = String(rawIp || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const withoutZone = cleaned.includes("%") ? cleaned.slice(0, cleaned.indexOf("%")) : cleaned;
+  const ipVersion = net.isIP(withoutZone);
+
+  if (ipVersion === 4) {
+    return isBlockedIpv4(withoutZone);
+  }
+  if (ipVersion === 6) {
+    const g = expandIpv6ToGroups(withoutZone);
+    if (!g) return true;
+
+    const allZero = g.every((x) => x === 0);
+    if (allZero) return true; // :: (unspecified)
+
+    const isLoopback = g.slice(0, 7).every((x) => x === 0) && g[7] === 1;
+    if (isLoopback) return true; // ::1
+
+    // IPv4-mapped IPv6 (::ffff:0:0/96) & IPv4-compatible (::/96)
+    const isV4Mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && (g[5] === 0xffff || g[5] === 0);
+    if (isV4Mapped) {
+      return isBlockedIpv4(ipv4FromTwoGroups(g[6], g[7]));
+    }
+
+    // NAT64 well-known prefix 64:ff9b::/96
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      return isBlockedIpv4(ipv4FromTwoGroups(g[6], g[7]));
+    }
+
+    // 6to4 prefix 2002::/16 embeds IPv4 in groups 1 & 2
+    if (g[0] === 0x2002) {
+      return isBlockedIpv4(ipv4FromTwoGroups(g[1], g[2]));
+    }
+
+    // Unique Local Addresses fc00::/7 (fc00..fdff)
+    if ((g[0] & 0xfe00) === 0xfc00) return true;
+
+    // Link-local fe80::/10 (fe80..febf)
+    if ((g[0] & 0xffc0) === 0xfe80) return true;
+
+    // Deprecated site-local fec0::/10
+    if ((g[0] & 0xffc0) === 0xfec0) return true;
+
+    // Multicast ff00::/8
+    if ((g[0] & 0xff00) === 0xff00) return true;
+
+    return false;
+  }
+
+  // Anything that is not a valid IP is treated as unsafe by this IP checker
+  return true;
+}
+
 export function isPrivateOrInternalHost(hostname: string): boolean {
   const host = String(hostname || "")
     .trim()
@@ -40,28 +181,18 @@ export function isPrivateOrInternalHost(hostname: string): boolean {
 
   if (
     host === "localhost" ||
-    host === "127.0.0.1" ||
-    host === "0.0.0.0" ||
-    host === "::1" ||
-    host === "169.254.169.254" ||
+    host === "metadata" ||
     host === "metadata.google.internal" ||
     host.endsWith(".localhost") ||
     host.endsWith(".internal") ||
-    host.endsWith(".local") ||
-    host.startsWith("127.") ||
-    host.startsWith("10.") ||
-    host.startsWith("192.168.") ||
-    host.startsWith("169.254.") ||
-    host.startsWith("fc") ||
-    host.startsWith("fd") ||
-    host.startsWith("fe80:") ||
-    /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host) ||
-    /^::ffff:127\./.test(host) ||
-    /^::ffff:10\./.test(host) ||
-    /^::ffff:192\.168\./.test(host) ||
-    /^::ffff:169\.254\./.test(host)
+    host.endsWith(".local")
   ) {
     return true;
+  }
+
+  const withoutZone = host.includes("%") ? host.slice(0, host.indexOf("%")) : host;
+  if (net.isIP(withoutZone) !== 0) {
+    return isBlockedIpAddress(withoutZone);
   }
 
   return false;
@@ -86,6 +217,71 @@ export function isAllowedOfficialUrl(candidateUrl: string): boolean {
   }
 }
 
+export interface VerifiedDnsResolution {
+  ok: true;
+  address: string;
+  family: 4 | 6;
+}
+
+/**
+ * Resolves DNS for `hostname` and verifies EVERY returned A/AAAA record against
+ * `isBlockedIpAddress` BEFORE any TCP socket is opened.
+ * Rejects immediately if any resolved IP is private, loopback, link-local, metadata,
+ * or IPv4-mapped private IPv6.
+ */
+export async function resolveAndValidateHostIp(
+  hostname: string,
+  options?: { allowPrivate?: boolean }
+): Promise<VerifiedDnsResolution | { ok: false; reason: string }> {
+  const cleanHost = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!cleanHost) {
+    return { ok: false, reason: "Lege hostnaam" };
+  }
+
+  const allowPrivate = Boolean(options?.allowPrivate);
+
+  if (!allowPrivate && isPrivateOrInternalHost(cleanHost)) {
+    return { ok: false, reason: `Interne of privé-host geblokkeerd (${cleanHost})` };
+  }
+
+  const literalFamily = net.isIP(cleanHost);
+  if (literalFamily === 4 || literalFamily === 6) {
+    if (!allowPrivate && isBlockedIpAddress(cleanHost)) {
+      return { ok: false, reason: `Privé- of gereserveerd IP-adres geblokkeerd (${cleanHost})` };
+    }
+    return { ok: true, address: cleanHost, family: literalFamily };
+  }
+
+  let records: dns.LookupAddress[];
+  try {
+    records = await dns.promises.lookup(cleanHost, { all: true, verbatim: true });
+  } catch {
+    return { ok: false, reason: `DNS-resolutie mislukt voor ${cleanHost}` };
+  }
+
+  if (!Array.isArray(records) || records.length === 0) {
+    return { ok: false, reason: `Geen IP-adressen gevonden voor ${cleanHost}` };
+  }
+
+  // Validate EVERY single resolved IP (prevents round-robin / mixed public+private DNS attacks)
+  for (const rec of records) {
+    if (!allowPrivate && isBlockedIpAddress(rec.address)) {
+      return {
+        ok: false,
+        reason: `DNS-record voor ${cleanHost} verwijst naar geblokkeerd intern IP (${rec.address})`,
+      };
+    }
+  }
+
+  // Prefer IPv4 when available for predictable connectivity
+  const chosen = records.find((r) => r.family === 4) || records[0];
+  return {
+    ok: true,
+    address: chosen.address,
+    family: chosen.family === 6 ? 6 : 4,
+  };
+}
+
 export interface SafeFetchOptions {
   maxBytes?: number;
   timeoutMs?: number;
@@ -98,6 +294,119 @@ export interface SafeFetchBufferResult {
   contentType: string;
   finalUrl: string;
   status: number;
+}
+
+interface SingleHopResponse {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  buffer?: Buffer;
+  tooLarge?: boolean;
+}
+
+function requestWithPinnedIp(params: {
+  url: URL;
+  pinnedIp: string;
+  pinnedFamily: 4 | 6;
+  headers: Record<string, string>;
+  timeoutMs: number;
+  maxBytes: number;
+}): Promise<SingleHopResponse | null> {
+  return new Promise((resolve) => {
+    const isHttps = params.url.protocol === "https:";
+    const transport = isHttps ? https : http;
+    let settled = false;
+
+    const finish = (val: SingleHopResponse | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
+    // Pinned custom lookup guarantees the TCP socket connects ONLY to our pre-validated IP
+    // (eliminates DNS rebinding between validation and connect while keeping TLS SNI valid)
+    const pinnedLookup: http.ClientRequestArgs["lookup"] = (_host, opts, callback) => {
+      if (typeof opts === "function") {
+        (opts as any)(null, params.pinnedIp, params.pinnedFamily);
+        return;
+      }
+      if (opts && (opts as dns.LookupAllOptions).all) {
+        (callback as any)(null, [{ address: params.pinnedIp, family: params.pinnedFamily }]);
+        return;
+      }
+      (callback as any)(null, params.pinnedIp, params.pinnedFamily);
+    };
+
+    const reqOptions: https.RequestOptions = {
+      protocol: params.url.protocol,
+      hostname: params.url.hostname,
+      port: params.url.port || (isHttps ? 443 : 80),
+      path: `${params.url.pathname}${params.url.search}`,
+      method: "GET",
+      headers: params.headers,
+      lookup: pinnedLookup,
+      timeout: params.timeoutMs,
+      ...(isHttps ? { servername: params.url.hostname } : {}),
+    };
+
+    const req = transport.request(reqOptions, (res) => {
+      const status = res.statusCode || 0;
+
+      // Redirect response: do not buffer body, let caller re-validate target URL + DNS
+      if (status >= 300 && status < 400) {
+        res.resume();
+        finish({ status, headers: res.headers });
+        return;
+      }
+
+      if (status < 200 || status >= 300) {
+        res.resume();
+        finish({ status, headers: res.headers });
+        return;
+      }
+
+      const contentLengthHeader = res.headers["content-length"];
+      if (contentLengthHeader) {
+        const declared = Number(Array.isArray(contentLengthHeader) ? contentLengthHeader[0] : contentLengthHeader);
+        if (Number.isFinite(declared) && declared > params.maxBytes) {
+          req.destroy();
+          finish({ status, headers: res.headers, tooLarge: true });
+          return;
+        }
+      }
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+
+      res.on("data", (chunk: Buffer | string) => {
+        const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += bufChunk.byteLength;
+        if (totalBytes > params.maxBytes) {
+          req.destroy();
+          finish({ status, headers: res.headers, tooLarge: true });
+          return;
+        }
+        chunks.push(bufChunk);
+      });
+
+      res.on("end", () => {
+        finish({
+          status,
+          headers: res.headers,
+          buffer: Buffer.concat(chunks),
+        });
+      });
+
+      res.on("error", () => finish(null));
+    });
+
+    req.on("timeout", () => {
+      req.destroy();
+      finish(null);
+    });
+
+    req.on("error", () => finish(null));
+    req.end();
+  });
 }
 
 export async function safeFetchBuffer(
@@ -116,112 +425,70 @@ export async function safeFetchBuffer(
   };
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    // 1. Validate URL scheme, credentials, host syntax, and official domain allowlist
     if (!isAllowedOfficialUrl(currentUrl)) {
       console.warn(`[SAFE FETCH] Geblokkeerde uitgaande URL (niet op officiële allowlist): ${currentUrl}`);
       return null;
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
+    let parsedUrl: URL;
     try {
-      const resp = await fetch(currentUrl, {
-        method: "GET",
-        redirect: "manual",
-        signal: controller.signal,
-        headers: baseHeaders,
-      });
-
-      // Validate redirect target before following
-      if (resp.status >= 300 && resp.status < 400) {
-        const location = resp.headers.get("location");
-        // Drain/cancel body to avoid socket leak
-        try {
-          await resp.body?.cancel();
-        } catch {
-          // ignore
-        }
-        clearTimeout(timer);
-        if (!location || hop === maxRedirects) {
-          return null;
-        }
-        try {
-          currentUrl = new URL(location, currentUrl).toString();
-        } catch {
-          return null;
-        }
-        continue;
-      }
-
-      if (!resp.ok) {
-        try {
-          await resp.body?.cancel();
-        } catch {
-          // ignore
-        }
-        clearTimeout(timer);
-        return null;
-      }
-
-      const contentLengthHeader = resp.headers.get("content-length");
-      if (contentLengthHeader) {
-        const declaredLen = Number(contentLengthHeader);
-        if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
-          console.warn(
-            `[SAFE FETCH] Bestand overschrijdt maximale grootte (${declaredLen} > ${maxBytes} bytes): ${currentUrl}`
-          );
-          try {
-            await resp.body?.cancel();
-          } catch {
-            // ignore
-          }
-          clearTimeout(timer);
-          return null;
-        }
-      }
-
-      const contentType = (resp.headers.get("content-type") || "").toLowerCase();
-
-      if (!resp.body) {
-        const buf = Buffer.from(await resp.arrayBuffer());
-        clearTimeout(timer);
-        if (buf.length > maxBytes) return null;
-        return { buffer: buf, contentType, finalUrl: currentUrl, status: resp.status };
-      }
-
-      const reader = resp.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let totalBytes = 0;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          totalBytes += value.byteLength;
-          if (totalBytes > maxBytes) {
-            console.warn(
-              `[SAFE FETCH] Stream afgebroken wegens overschrijding limiet (${maxBytes} bytes): ${currentUrl}`
-            );
-            try {
-              await reader.cancel();
-            } catch {
-              // ignore
-            }
-            controller.abort();
-            clearTimeout(timer);
-            return null;
-          }
-          chunks.push(value);
-        }
-      }
-
-      clearTimeout(timer);
-      const buffer = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
-      return { buffer, contentType, finalUrl: currentUrl, status: resp.status };
+      parsedUrl = new URL(currentUrl);
     } catch {
-      clearTimeout(timer);
       return null;
     }
+
+    // 2. Resolve DNS and validate EVERY returned IP (blocks IPv4/IPv6/IPv4-mapped private IPs & DNS rebinding)
+    const dnsCheck = await resolveAndValidateHostIp(parsedUrl.hostname, { allowPrivate: false });
+    if (!dnsCheck.ok) {
+      console.warn(`[SAFE FETCH] DNS/IP controle geblokkeerd voor ${currentUrl}: ${dnsCheck.reason}`);
+      return null;
+    }
+
+    // 3. Connect strictly using the pinned, validated IP address
+    const hopResp = await requestWithPinnedIp({
+      url: parsedUrl,
+      pinnedIp: dnsCheck.address,
+      pinnedFamily: dnsCheck.family,
+      headers: baseHeaders,
+      timeoutMs,
+      maxBytes,
+    });
+
+    if (!hopResp) return null;
+
+    // 4. Handle 301/302/303/307/308 redirects manually so next hop goes through FULL URL + DNS validation again
+    if (hopResp.status >= 300 && hopResp.status < 400) {
+      const locHeader = hopResp.headers.location;
+      const location = Array.isArray(locHeader) ? locHeader[0] : locHeader;
+      if (!location || hop === maxRedirects) {
+        return null;
+      }
+      try {
+        currentUrl = new URL(location, currentUrl).toString();
+      } catch {
+        return null;
+      }
+      continue;
+    }
+
+    if (hopResp.tooLarge) {
+      console.warn(`[SAFE FETCH] Bestand overschrijdt maximale grootte (${maxBytes} bytes): ${currentUrl}`);
+      return null;
+    }
+
+    if (hopResp.status < 200 || hopResp.status >= 300 || !hopResp.buffer) {
+      return null;
+    }
+
+    const rawCt = hopResp.headers["content-type"];
+    const contentType = String(Array.isArray(rawCt) ? rawCt[0] : rawCt || "").toLowerCase();
+    return {
+      buffer: hopResp.buffer,
+      contentType,
+      finalUrl: currentUrl,
+      status: hopResp.status,
+    };
   }
 
   return null;

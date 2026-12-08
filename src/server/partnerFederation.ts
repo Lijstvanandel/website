@@ -1,5 +1,7 @@
 import crypto from "crypto";
+import net from "node:net";
 import { loadVaultKv, saveVaultKv } from "./vaultDatabase.js";
+import { isBlockedIpAddress, resolveAndValidateHostIp } from "./safeOutboundFetch.js";
 
 const KV_PARTNER_EVENTS = "federation_partner_events";
 const KV_REMOTE_TICKETS = "federation_remote_tickets";
@@ -139,31 +141,39 @@ function isPrivateOrMetadataIp(hostname: string): boolean {
   ) {
     return true;
   }
+  const withoutZone = h.includes("%") ? h.slice(0, h.indexOf("%")) : h;
+  if (net.isIP(withoutZone) !== 0 && isBlockedIpAddress(withoutZone)) {
+    // Distinguish link-local/metadata/unspecified from localhost when allowLocalhost is true
+    if (withoutZone !== "127.0.0.1" && withoutZone !== "::1" && !withoutZone.startsWith("127.")) {
+      return true;
+    }
+  }
   return false;
 }
 
 function isLoopbackOrPrivateNetwork(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (h === "localhost" || h === "::1" || h.endsWith(".localhost")) return true;
-  if (/^127\./.test(h)) return true;
-  if (/^10\./.test(h)) return true;
-  if (/^192\.168\./.test(h)) return true;
-  const m172 = h.match(/^172\.(\d{1,3})\./);
-  if (m172) {
-    const second = parseInt(m172[1], 10);
-    if (second >= 16 && second <= 31) return true;
+  if (h === "localhost" || h === "::1" || h.endsWith(".localhost") || h.endsWith(".internal") || h.endsWith(".local")) {
+    return true;
+  }
+  const withoutZone = h.includes("%") ? h.slice(0, h.indexOf("%")) : h;
+  if (net.isIP(withoutZone) !== 0) {
+    return isBlockedIpAddress(withoutZone);
   }
   return false;
 }
 
 /**
- * Validates configured partner URL against SSRF risks.
- * Always blocks cloud metadata endpoints & non-HTTP(S) schemes.
- * Blocks loopback/private networks in production unless PARTNER_ALLOW_LOCALHOST=1.
+ * Validates configured partner URL against SSRF risks and wildcard patterns.
+ * Always blocks wildcards, fragments, cloud metadata endpoints & non-HTTP(S) schemes.
+ * Blocks loopback/private networks (including IPv4-mapped IPv6) unless PARTNER_ALLOW_LOCALHOST=1.
  */
 export function validatePartnerUrl(rawUrl: string): { valid: boolean; normalizedUrl?: string; reason?: string } {
   if (!rawUrl || typeof rawUrl !== "string") {
     return { valid: false, reason: "Lege URL" };
+  }
+  if (rawUrl.includes("*")) {
+    return { valid: false, reason: "Wildcards in partner-URL zijn niet toegestaan" };
   }
   let parsed: URL;
   try {
@@ -178,8 +188,11 @@ export function validatePartnerUrl(rawUrl: string): { valid: boolean; normalized
   if (parsed.username || parsed.password) {
     return { valid: false, reason: "Inloggegevens in URL zijn niet toegestaan" };
   }
+  if (parsed.hash) {
+    return { valid: false, reason: "URL-fragmenten zijn niet toegestaan" };
+  }
   if (isPrivateOrMetadataIp(parsed.hostname)) {
-    return { valid: false, reason: "Metadata- of link-local adres geblokkeerd" };
+    return { valid: false, reason: "Metadata-, privé- of link-local adres geblokkeerd" };
   }
 
   const allowLocalhost =
@@ -189,6 +202,10 @@ export function validatePartnerUrl(rawUrl: string): { valid: boolean; normalized
 
   if (isLoopbackOrPrivateNetwork(parsed.hostname) && !allowLocalhost) {
     return { valid: false, reason: "Lokale/privé-netwerk URL niet toegestaan zonder PARTNER_ALLOW_LOCALHOST=1" };
+  }
+
+  if (process.env.NODE_ENV === "production" && !allowLocalhost && parsed.protocol !== "https:") {
+    return { valid: false, reason: "Alleen https:// toegestaan voor partnerfederatie in productie" };
   }
 
   return {
@@ -678,12 +695,29 @@ async function callPartnerApi<T = any>(
     secret,
   });
 
+  if (!apiPath.startsWith("/api/federation/")) {
+    return { ok: false, status: 400, error: "Ongeldig federatie-API pad" };
+  }
+
+  const allowLocalhost =
+    process.env.PARTNER_ALLOW_LOCALHOST === "1" ||
+    process.env.PARTNER_ALLOW_LOCALHOST === "true" ||
+    process.env.NODE_ENV !== "production";
+
+  // Pre-resolve DNS and validate all returned IPs against private/metadata ranges before connecting
+  const parsedPartnerUrl = new URL(urlCheck.normalizedUrl);
+  const dnsCheck = await resolveAndValidateHostIp(parsedPartnerUrl.hostname, { allowPrivate: allowLocalhost });
+  if (!dnsCheck.ok) {
+    return { ok: false, status: 403, error: dnsCheck.reason };
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(`${urlCheck.normalizedUrl}${apiPath}`, {
       method,
+      redirect: "manual",
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
@@ -695,6 +729,13 @@ async function callPartnerApi<T = any>(
       },
       ...(method === "POST" ? { body: bodyString } : {}),
     });
+    if (res.status >= 300 && res.status < 400) {
+      return {
+        ok: false,
+        status: 403,
+        error: "Onverwachte redirect bij partnerfederatie geweigerd",
+      };
+    }
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       return {

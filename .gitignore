@@ -75,6 +75,9 @@ patch.cjs
 updateRole.cjs
 import_user_data.py
 update_data.py
+# Build / PWA dev artifacts & large static external PDFs (served from public/uploads/party-programs/)
+dev-dist/
+public/assets/aistudio/*.pdf
 bun.lock
 
 

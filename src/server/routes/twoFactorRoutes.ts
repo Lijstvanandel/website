@@ -30,6 +30,7 @@ export interface TwoFactorRouterDeps {
   loginLimiter: express.RequestHandler;
   jwtSecret: string;
   getClientIp: (req: any) => string;
+  setSessionCookie?: (res: any, req: any, token: string, rememberMe: boolean) => void;
 }
 
 /**
@@ -49,6 +50,7 @@ export function createTwoFactorRouter(deps: TwoFactorRouterDeps): express.Router
     loginLimiter,
     jwtSecret,
     getClientIp,
+    setSessionCookie,
   } = deps;
 
   const router = express.Router();
@@ -166,9 +168,10 @@ export function createTwoFactorRouter(deps: TwoFactorRouterDeps): express.Router
     clearTwoFactorVerifyFailures(challenge.userId, clientIp);
     consumeLoginTwoFactorChallenge(challenge.challengeToken);
 
-    // Session token is ONLY issued after 2FA verification succeeds
+    // Session token + HttpOnly cookie are ONLY issued after 2FA verification succeeds
     const tokenExpiresIn = challenge.rememberMe ? "365d" : "1d";
     const token = jwt.sign({ id: user.id, username: user.username }, jwtSecret, { expiresIn: tokenExpiresIn });
+    setSessionCookie?.(res, req, token, Boolean(challenge.rememberMe));
     const safeUser = getSafeUserWithMembership(user);
     return res.status(200).json({
       message: "Succesvol ingelogd",

@@ -2,17 +2,18 @@ import crypto from "crypto";
 import { getRawSqliteDb, scheduleSqlitePersist } from "./sqliteDatabase.js";
 
 /**
- * AVG / GDPR & Telecommunicatiewet (art. 11.7a) Privacy-by-Design Analytics Service
+ * AVG / GDPR (incl. Art. 9 bijzondere persoonsgegevens) & Telecommunicatiewet (art. 11.7a)
+ * Privacy-by-Design Analytics Service
  *
  * Key privacy guarantees:
  * 1. ZERO cookies, ZERO localStorage, ZERO cross-site or cross-day tracking.
- * 2. IP addresses and User-Agents are NEVER stored on disk, in SQLite, or in logs.
- * 3. Daily unique visitor deduplication uses an ephemeral 256-bit HMAC salt kept
- *    strictly in server RAM and rotated automatically every UTC day at 00:00.
- * 4. Ephemeral session deduplication rows (`contentAnalyticsSessions`) are
- *    automatically purged once their UTC date passes, leaving ONLY anonymous
- *    daily aggregate totals (`contentAnalyticsDaily`) in SQLite.
- * 5. Respects browser Do-Not-Track (`DNT: 1`) and Global Privacy Control (`Sec-GPC: 1`).
+ * 2. ZERO link to member/user accounts (Authorization & Cookie headers are never inspected;
+ *    `memberId` refers strictly to the public fractielid/raadslid who published a video).
+ * 3. IP addresses, User-Agents, and visitor hashes are NEVER stored on disk, in SQLite, or in logs.
+ * 4. Same-day deduplication lives exclusively in ephemeral server RAM using a 256-bit HMAC salt
+ *    that rotates and purges automatically every UTC midnight.
+ * 5. SQLite (`contentAnalyticsDaily`) stores ONLY anonymous aggregated daily counters.
+ * 6. Respects browser Do-Not-Track (`DNT: 1`) and Global Privacy Control (`Sec-GPC: 1`).
  */
 
 export type TrackedContentType = "video" | "article";
@@ -34,13 +35,26 @@ interface DailySaltState {
   salt: Buffer;
 }
 
-// Ephemeral in-memory daily salt — never written to disk or logged
+interface EphemeralSessionState {
+  dwellSeconds: number;
+  watchSeconds: number;
+  durationSeconds: number;
+  maxProgressPct: number;
+  p25Reached: number;
+  p50Reached: number;
+  p75Reached: number;
+  p100Reached: number;
+}
+
+// Ephemeral RAM-only daily salt & deduplication state — NEVER written to disk or SQLite
 let currentDailySalt: DailySaltState = {
   dateKey: getUtcDateKey(),
   salt: crypto.randomBytes(32),
 };
-
-let lastPrunedDateKey = "";
+const MAX_RAM_DEDUP_ENTRIES = 50_000;
+let ramSessionState = new Map<string, EphemeralSessionState>();
+let ramUniqueVisitors = new Set<string>();
+let legacySessionsPurged = false;
 
 export function getUtcDateKey(date: Date = new Date()): string {
   return date.toISOString().slice(0, 10); // YYYY-MM-DD
@@ -52,6 +66,8 @@ function getActiveDailySalt(dateKey: string): Buffer {
       dateKey,
       salt: crypto.randomBytes(32),
     };
+    ramSessionState = new Map();
+    ramUniqueVisitors = new Set();
   }
   return currentDailySalt.salt;
 }
@@ -85,18 +101,14 @@ function ensureAnalyticsTables(sqlite: any): void {
   sqlite.run(
     "CREATE TABLE IF NOT EXISTS contentAnalyticsDaily (id TEXT PRIMARY KEY, dateKey TEXT NOT NULL, contentType TEXT NOT NULL, contentId TEXT NOT NULL, memberId TEXT, title TEXT, uniqueVisitors INTEGER DEFAULT 0, totalVisits INTEGER DEFAULT 0, totalDwellSeconds REAL DEFAULT 0, totalWatchSeconds REAL DEFAULT 0, maxDurationSeconds REAL DEFAULT 0, completedCount INTEGER DEFAULT 0, p25Count INTEGER DEFAULT 0, p50Count INTEGER DEFAULT 0, p75Count INTEGER DEFAULT 0, p100Count INTEGER DEFAULT 0, updatedAt TEXT)"
   );
-  sqlite.run(
-    "CREATE TABLE IF NOT EXISTS contentAnalyticsSessions (sessionKey TEXT PRIMARY KEY, dateKey TEXT NOT NULL, contentType TEXT NOT NULL, contentId TEXT NOT NULL, visitorHash TEXT NOT NULL, dwellSeconds REAL DEFAULT 0, watchSeconds REAL DEFAULT 0, durationSeconds REAL DEFAULT 0, maxProgressPct REAL DEFAULT 0, p25Reached INTEGER DEFAULT 0, p50Reached INTEGER DEFAULT 0, p75Reached INTEGER DEFAULT 0, p100Reached INTEGER DEFAULT 0, updatedAt TEXT)"
-  );
-}
-
-function pruneExpiredSessions(sqlite: any, todayKey: string): void {
-  if (lastPrunedDateKey === todayKey) return;
-  try {
-    sqlite.run("DELETE FROM contentAnalyticsSessions WHERE dateKey < ?", [todayKey]);
-    lastPrunedDateKey = todayKey;
-  } catch {
-    // Ignore transient prune errors
+  // Drop any legacy per-session SQLite table so disk storage contains ONLY anonymous daily aggregates
+  if (!legacySessionsPurged) {
+    try {
+      sqlite.run("DROP TABLE IF EXISTS contentAnalyticsSessions");
+      legacySessionsPurged = true;
+    } catch {
+      // Ignore if table does not exist
+    }
   }
 }
 
@@ -162,11 +174,9 @@ export function recordPrivacySafeEngagement(
     ensureAnalyticsTables(sqlite);
 
     const todayKey = getUtcDateKey();
-    pruneExpiredSessions(sqlite, todayKey);
-
     const dailySalt = getActiveDailySalt(todayKey);
 
-    // Ephemeral anonymous daily visitor hash (cannot be linked across days or reversed to IP)
+    // Ephemeral RAM-only daily visitor hash (never persisted to SQLite, cannot be linked across days or reversed)
     const visitorHash = computeDailyAnonHash(dailySalt, [
       todayKey,
       requestMeta.clientIp || "unknown",
@@ -175,7 +185,7 @@ export function recordPrivacySafeEngagement(
       contentId,
     ]);
 
-    // Ephemeral session key scoped to this single page/video visit
+    // Ephemeral RAM-only session key scoped to this single page/video visit
     const sessionKey = computeDailyAnonHash(dailySalt, [
       "session",
       todayKey,
@@ -190,52 +200,28 @@ export function recordPrivacySafeEngagement(
     const durationSeconds = Math.round(clampNumber(input.durationSeconds ?? 0, 0, 43200) * 10) / 10;
     const progressPct = Math.round(clampNumber(input.progressPct ?? 0, 0, 100) * 10) / 10;
 
+    // Note: memberId identifies the public fractielid/raadslid who published the video — never a visiting member
     const cleanMemberId = sanitizeId(input.memberId || "", 80);
     const cleanTitle = sanitizeLabel(input.title || "", 220);
     const nowIso = new Date().toISOString();
     const dailyRowId = `${todayKey}::${contentType}::${contentId}`;
 
-    // Check existing ephemeral session for delta calculation
-    const existingSessStmt = sqlite.prepare(
-      "SELECT dwellSeconds, watchSeconds, durationSeconds, maxProgressPct, p25Reached, p50Reached, p75Reached, p100Reached FROM contentAnalyticsSessions WHERE sessionKey = ?"
-    );
-    existingSessStmt.bind([sessionKey]);
-    let prevSession: {
-      dwellSeconds: number;
-      watchSeconds: number;
-      durationSeconds: number;
-      maxProgressPct: number;
-      p25Reached: number;
-      p50Reached: number;
-      p75Reached: number;
-      p100Reached: number;
-    } | null = null;
-
-    if (existingSessStmt.step()) {
-      const row = existingSessStmt.getAsObject();
-      prevSession = {
-        dwellSeconds: Number(row.dwellSeconds) || 0,
-        watchSeconds: Number(row.watchSeconds) || 0,
-        durationSeconds: Number(row.durationSeconds) || 0,
-        maxProgressPct: Number(row.maxProgressPct) || 0,
-        p25Reached: Number(row.p25Reached) || 0,
-        p50Reached: Number(row.p50Reached) || 0,
-        p75Reached: Number(row.p75Reached) || 0,
-        p100Reached: Number(row.p100Reached) || 0,
-      };
+    // Bound RAM cache growth under high traffic
+    if (ramSessionState.size >= MAX_RAM_DEDUP_ENTRIES) {
+      ramSessionState.clear();
     }
-    existingSessStmt.free();
+    if (ramUniqueVisitors.size >= MAX_RAM_DEDUP_ENTRIES) {
+      ramUniqueVisitors.clear();
+    }
 
+    const prevSession = ramSessionState.get(sessionKey) || null;
     const isNewVisit = !prevSession;
     let isNewUniqueVisitorToday = false;
 
-    if (isNewVisit) {
-      const uniqStmt = sqlite.prepare(
-        "SELECT 1 FROM contentAnalyticsSessions WHERE dateKey = ? AND contentType = ? AND contentId = ? AND visitorHash = ? LIMIT 1"
-      );
-      uniqStmt.bind([todayKey, contentType, contentId, visitorHash]);
-      isNewUniqueVisitorToday = !uniqStmt.step();
-      uniqStmt.free();
+    const visitorDedupKey = `${todayKey}::${contentType}::${contentId}::${visitorHash}`;
+    if (isNewVisit && !ramUniqueVisitors.has(visitorDedupKey)) {
+      ramUniqueVisitors.add(visitorDedupKey);
+      isNewUniqueVisitorToday = true;
     }
 
     const nextDwell = Math.max(prevSession?.dwellSeconds || 0, dwellSeconds);
@@ -256,28 +242,16 @@ export function recordPrivacySafeEngagement(
     const deltaP75 = nextP75 - (prevSession?.p75Reached || 0);
     const deltaP100 = nextP100 - (prevSession?.p100Reached || 0);
 
-    // Upsert ephemeral session (purged automatically the next UTC day)
-    sqlite.run(
-      `INSERT OR REPLACE INTO contentAnalyticsSessions
-        (sessionKey, dateKey, contentType, contentId, visitorHash, dwellSeconds, watchSeconds, durationSeconds, maxProgressPct, p25Reached, p50Reached, p75Reached, p100Reached, updatedAt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        sessionKey,
-        todayKey,
-        contentType,
-        contentId,
-        visitorHash,
-        nextDwell,
-        nextWatch,
-        nextDuration,
-        nextProgress,
-        nextP25,
-        nextP50,
-        nextP75,
-        nextP100,
-        nowIso,
-      ]
-    );
+    ramSessionState.set(sessionKey, {
+      dwellSeconds: nextDwell,
+      watchSeconds: nextWatch,
+      durationSeconds: nextDuration,
+      maxProgressPct: nextProgress,
+      p25Reached: nextP25,
+      p50Reached: nextP50,
+      p75Reached: nextP75,
+      p100Reached: nextP100,
+    });
 
     // Upsert anonymous daily aggregate row
     const dailyCheck = sqlite.prepare("SELECT id, memberId, title, maxDurationSeconds FROM contentAnalyticsDaily WHERE id = ?");
@@ -971,12 +945,14 @@ export function exportAdminContentAnalyticsCsv(db: any, rangeDays: number | "all
 }
 
 export function clearAllContentAnalytics(): boolean {
+  ramSessionState.clear();
+  ramUniqueVisitors.clear();
   const sqlite = getRawSqliteDb();
   if (!sqlite) return false;
   try {
     ensureAnalyticsTables(sqlite);
     sqlite.run("DELETE FROM contentAnalyticsDaily");
-    sqlite.run("DELETE FROM contentAnalyticsSessions");
+    sqlite.run("DROP TABLE IF EXISTS contentAnalyticsSessions");
     scheduleSqlitePersist();
     return true;
   } catch (err) {
