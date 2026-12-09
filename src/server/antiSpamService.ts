@@ -337,12 +337,88 @@ function verifyBuiltinPowToken(
   return { ok: true };
 }
 
+function normalizeHostname(raw: string): string {
+  const trimmed = String(raw || "").trim().toLowerCase();
+  if (!trimmed) return "";
+  if (trimmed.includes("://")) {
+    try {
+      return new URL(trimmed).hostname.toLowerCase();
+    } catch {
+      return "";
+    }
+  }
+  return trimmed.replace(/^\[|\]$/g, "").split(":")[0].replace(/\.+$/, "");
+}
+
+export function isAllowedCaptchaHostname(returnedHostname: unknown, requestHost?: string): boolean {
+  if (typeof returnedHostname !== "string") return false;
+  const host = normalizeHostname(returnedHostname);
+  if (!host || host.includes("*") || host.includes("/") || host.includes("\\")) {
+    return false;
+  }
+
+  const allowed = new Set<string>([
+    "onafhankelijksteenwijkerland.nl",
+    "www.onafhankelijksteenwijkerland.nl",
+    "lijstvanandel.nl",
+    "www.lijstvanandel.nl",
+  ]);
+
+  const primaryDomain = normalizeHostname(process.env.PRIMARY_DOMAIN || "onafhankelijksteenwijkerland.nl");
+  if (primaryDomain) {
+    allowed.add(primaryDomain);
+    if (!primaryDomain.startsWith("www.")) {
+      allowed.add(`www.${primaryDomain}`);
+    }
+  }
+
+  for (const envUrl of [process.env.PUBLIC_BASE_URL, process.env.APP_URL, process.env.SITE_URL]) {
+    const h = normalizeHostname(envUrl || "");
+    if (h) allowed.add(h);
+  }
+
+  const extraHosts = [
+    process.env.TURNSTILE_ALLOWED_HOSTNAMES || "",
+    process.env.CAPTCHA_ALLOWED_HOSTNAMES || "",
+  ]
+    .join(",")
+    .split(",")
+    .map((h) => normalizeHostname(h))
+    .filter(Boolean);
+  for (const h of extraHosts) {
+    allowed.add(h);
+  }
+
+  if (process.env.NODE_ENV !== "production") {
+    allowed.add("localhost");
+    allowed.add("127.0.0.1");
+    allowed.add("::1");
+    // Cloudflare Turnstile official dummy test keys return hostname "example.com"
+    allowed.add("example.com");
+  }
+
+  const normalizedReqHost = normalizeHostname(requestHost || "");
+  if (
+    normalizedReqHost &&
+    (allowed.has(normalizedReqHost) ||
+      (primaryDomain && normalizedReqHost.endsWith(`.${primaryDomain}`)))
+  ) {
+    allowed.add(normalizedReqHost);
+  }
+
+  if (allowed.has(host)) return true;
+  if (primaryDomain && host.endsWith(`.${primaryDomain}`)) return true;
+
+  return false;
+}
+
 async function verifyExternalSiteverify(
   endpointUrl: "https://challenges.cloudflare.com/turnstile/v0/siteverify" | "https://www.google.com/recaptcha/api/siteverify",
   secret: string,
   token: string,
   clientIp: string,
-  minScore?: number
+  minScore?: number,
+  requestHost?: string
 ): Promise<{ ok: true } | { ok: false; error: string; code: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SITEVERIFY_TIMEOUT_MS);
@@ -376,6 +452,15 @@ async function verifyExternalSiteverify(
         ok: false,
         code: "CAPTCHA_FAILED",
         error: "Beveiligingscontrole mislukt. Bevestig opnieuw dat u geen robot bent.",
+      };
+    }
+
+    // Verify hostname returned by Turnstile / reCAPTCHA to prevent cross-domain token replay
+    if (result.hostname !== undefined && !isAllowedCaptchaHostname(result.hostname, requestHost)) {
+      return {
+        ok: false,
+        code: "CAPTCHA_HOSTNAME_MISMATCH",
+        error: "Beveiligingstoken hoort niet bij dit domein. Herlaad de pagina en probeer het opnieuw.",
       };
     }
 
@@ -464,6 +549,7 @@ export async function verifyAntiSpamSubmission(
     "";
 
   const clientIp = getClientIp(req);
+  const requestHost = String(req.headers.host || "");
 
   if (resolved.provider === "turnstile" && resolved.secretKey) {
     if (!rawToken || rawToken.length > 4096) {
@@ -478,7 +564,9 @@ export async function verifyAntiSpamSubmission(
       "https://challenges.cloudflare.com/turnstile/v0/siteverify",
       resolved.secretKey,
       rawToken,
-      clientIp
+      clientIp,
+      undefined,
+      requestHost
     );
     if (!verify.ok) {
       return { ok: false, status: 403, code: verify.code, error: verify.error };
@@ -500,7 +588,8 @@ export async function verifyAntiSpamSubmission(
       resolved.secretKey,
       rawToken,
       clientIp,
-      resolved.minScore
+      resolved.minScore,
+      requestHost
     );
     if (!verify.ok) {
       return { ok: false, status: 403, code: verify.code, error: verify.error };

@@ -817,9 +817,11 @@ export function issueTokensForUser(params: {
   const effectiveScope = params.scope || baseClaims.scope;
   const accessJti = crypto.randomUUID();
   const refreshJti = crypto.randomUUID();
+  const tokenVersion = Number(params.user?.tokenVersion || 1);
 
   const accessTokenPayload = {
     ...baseClaims,
+    tv: tokenVersion,
     scope: effectiveScope,
     client_id: params.clientId,
     token_use: "access",
@@ -836,6 +838,7 @@ export function issueTokensForUser(params: {
 
   const idTokenPayload: Record<string, any> = {
     ...baseClaims,
+    tv: tokenVersion,
     token_use: "id",
   };
   if (params.nonce) {
@@ -853,6 +856,7 @@ export function issueTokensForUser(params: {
   const refresh_token = jwt.sign(
     {
       sub: String(params.user.id),
+      tv: tokenVersion,
       client_id: params.clientId,
       scope: effectiveScope,
       token_use: "refresh",
@@ -998,7 +1002,7 @@ export function verifySsoOrPortalAccessToken(
   if (!user || user.isActive === false) {
     return { valid: false, error: "Gebruiker niet gevonden of account gedeactiveerd." };
   }
-  if (isPortalHsToken && Number(decoded?.tv || 1) !== Number(user.tokenVersion || 1)) {
+  if (Number(decoded?.tv || 1) !== Number(user.tokenVersion || 1)) {
     return { valid: false, error: "Sessie is beëindigd na een beveiligingswijziging." };
   }
 

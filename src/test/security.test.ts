@@ -42,6 +42,7 @@ import {
   isAllowedSsoOrigin,
   createAuthorizationCode,
   consumeAuthorizationCode,
+  issueTokensForUser,
   verifySsoOrPortalAccessToken,
 } from "../server/ssoService.js";
 import { createSsoRouter } from "../server/routes/ssoRoutes.js";
@@ -51,6 +52,9 @@ import {
   getPrivateDocumentsDir,
   isSafeDocumentFileUrl,
 } from "../server/routes/documentRoutes.js";
+import { createBelafspraakRouter } from "../server/routes/belafspraakRoutes.js";
+import { createDonationRouter } from "../server/routes/donationRoutes.js";
+import { isAllowedCaptchaHostname } from "../server/antiSpamService.js";
 import {
   getAvgRetentionConfig,
   shouldRunAvgRetentionOnThisWorker,
@@ -975,3 +979,279 @@ describe("Security: confidential document isolation, re-authenticated credential
     expect(clearCookie).toContain("Max-Age=0");
   });
 });
+
+describe("Security: Turnstile hostname validation, SSO revocation & CORS, Belafspraken IDOR, and Donations", () => {
+  const secret = crypto.randomBytes(32).toString("hex");
+
+  const ssoUser: any = {
+    id: "sso-user-1",
+    username: "sso_lid",
+    email: "sso@osl.nl",
+    fullName: "SSO Lid",
+    role: "member",
+    billingStatus: "paid",
+    isActive: true,
+    portalApproved: true,
+    tokenVersion: 1,
+  };
+
+  const raadslidUser: any = {
+    id: "u-raadslid",
+    username: "raadslid1",
+    email: "raadslid@osl.nl",
+    fullName: "Raadslid Een",
+    role: "raadslid",
+    isActive: true,
+    tokenVersion: 1,
+  };
+
+  const otherMemberUser: any = {
+    id: "u-other-member",
+    username: "ander_lid",
+    email: "ander@osl.nl",
+    fullName: "Ander Lid",
+    role: "member",
+    isActive: true,
+    tokenVersion: 1,
+  };
+
+  const mockDb: any = {
+    users: [ssoUser, raadslidUser, otherMemberUser],
+    fractieleden: [
+      {
+        id: "fl-1",
+        name: "Raadslid Een",
+        role: "Raadslid",
+        type: "Raadslid",
+        imgUrl: "",
+        linkedUserId: "u-raadslid",
+        linkedUsername: "raadslid1",
+      },
+    ],
+    belafspraken: [
+      {
+        id: "bel-secret-1",
+        name: "Inwoner Privé",
+        phone: "0612345678",
+        email: "inwoner@example.nl",
+        fractielidId: "fl-1",
+        linkedUserId: "u-raadslid",
+        linkedUsername: "raadslid1",
+        status: "ingepland",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    donations: [
+      {
+        id: "don_known_123",
+        amount: 25,
+        donorName: "Geheime Donateur",
+        donorEmail: "donateur@example.nl",
+        message: "Succes!",
+        status: "pending",
+        stripeSessionId: "cs_live_real_exact_session_id_999999",
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  };
+
+  let baseUrl = "";
+  let closeServer: (() => Promise<void>) | null = null;
+
+  beforeAll(async () => {
+    const app = express();
+    app.use(express.json());
+    const auth = createAuthMiddleware({
+      getDb: () => mockDb,
+      jwtSecret: secret,
+    });
+
+    app.use(
+      createSsoRouter({
+        getDb: () => mockDb,
+        getSafeUserWithMembership: (u) => ({ ...u, isLid: true, membershipState: "active" }),
+        requireSsoEnabled: (_req, _res, next) => next(),
+        requireAuth: auth.requireAuth,
+        requireAdmin: auth.requireAdmin,
+        loginLimiter: (_req, _res, next) => next(),
+        jwtSecret: secret,
+        clearSessionCookie,
+      })
+    );
+
+    app.use(
+      createBelafspraakRouter({
+        getDb: () => mockDb,
+        saveDb: () => {},
+        requireAuth: auth.requireAuth,
+        requireSecretaryOrAdmin: auth.requireSecretaryOrAdmin,
+        belafspraakLimiter: (_req, _res, next) => next(),
+        checkAndUpdateExpiredBelafspraken: () => false,
+        notifyRaadslidForBelafspraak: async () => {},
+        anonymizeBelafspraakInVault: () => ({ success: true }),
+        bulkAnonymizeOldBelafsprakenInVault: () => ({ anonymizedCount: 0 }),
+      })
+    );
+
+    app.use(
+      createDonationRouter({
+        getDb: () => mockDb,
+        saveDb: () => {},
+        getStripe: () => null,
+        resolveRequestOrigin: () => "http://127.0.0.1",
+      })
+    );
+
+    const started = await startTestApp(app);
+    baseUrl = started.baseUrl;
+    closeServer = started.close;
+  });
+
+  afterAll(async () => {
+    if (closeServer) await closeServer();
+  });
+
+  it("enforces strict domain allowlist on Turnstile/reCAPTCHA returned hostnames", () => {
+    expect(isAllowedCaptchaHostname("onafhankelijksteenwijkerland.nl")).toBe(true);
+    expect(isAllowedCaptchaHostname("www.onafhankelijksteenwijkerland.nl")).toBe(true);
+    expect(isAllowedCaptchaHostname("radar.onafhankelijksteenwijkerland.nl")).toBe(true);
+    expect(isAllowedCaptchaHostname("evil.com")).toBe(false);
+    expect(isAllowedCaptchaHostname("onafhankelijksteenwijkerland.nl.evil.com")).toBe(false);
+    expect(isAllowedCaptchaHostname("*.onafhankelijksteenwijkerland.nl")).toBe(false);
+    expect(isAllowedCaptchaHostname("")).toBe(false);
+  });
+
+  it("revokes RS256 SSO access and refresh tokens on tokenVersion bump or account deactivation and blocks wildcard CORS on authenticated SSO routes", async () => {
+    const issued = issueTokensForUser({
+      user: ssoUser,
+      safeUser: { ...ssoUser, isLid: true },
+      clientId: "vliegverkeer-radar",
+    });
+
+    // Valid initially
+    const validCheck = verifySsoOrPortalAccessToken(
+      issued.access_token,
+      secret,
+      mockDb.users,
+      (u) => u
+    );
+    expect(validCheck.valid).toBe(true);
+
+    // CORS on /api/auth/userinfo must NOT return * or reflect untrusted origins
+    const evilCors = await rawRequest(baseUrl, "GET", "/api/auth/userinfo", {
+      headers: {
+        Origin: "https://evil.example",
+        Authorization: `Bearer ${issued.access_token}`,
+      },
+    });
+    expect(evilCors.headers["access-control-allow-origin"]).toBeUndefined();
+
+    // Allowlisted first-party SSO origin IS reflected
+    const goodCors = await rawRequest(baseUrl, "GET", "/api/auth/userinfo", {
+      headers: {
+        Origin: "https://radar.onafhankelijksteenwijkerland.nl",
+        Authorization: `Bearer ${issued.access_token}`,
+      },
+    });
+    expect(goodCors.status).toBe(200);
+    expect(goodCors.headers["access-control-allow-origin"]).toBe(
+      "https://radar.onafhankelijksteenwijkerland.nl"
+    );
+
+    // Public JWKS still permits wildcard CORS
+    const jwksRes = await rawRequest(baseUrl, "GET", "/.well-known/jwks.json", {
+      headers: { Origin: "https://any.example" },
+    });
+    expect(jwksRes.status).toBe(200);
+    expect(jwksRes.headers["access-control-allow-origin"]).toBe("*");
+
+    // Bumping tokenVersion immediately invalidates BOTH RS256 access token and refresh_token grant
+    ssoUser.tokenVersion = 2;
+    const revokedAccess = verifySsoOrPortalAccessToken(
+      issued.access_token,
+      secret,
+      mockDb.users,
+      (u) => u
+    );
+    expect(revokedAccess.valid).toBe(false);
+
+    const revokedRefresh = await rawRequest(baseUrl, "POST", "/api/auth/token", {
+      body: { grant_type: "refresh_token", refresh_token: issued.refresh_token },
+    });
+    expect(revokedRefresh.status).toBe(401);
+
+    // Issuing a fresh token at tv=2 works, then deactivating user immediately revokes refresh_token
+    const freshIssued = issueTokensForUser({
+      user: ssoUser,
+      safeUser: { ...ssoUser, isLid: true },
+      clientId: "vliegverkeer-radar",
+    });
+    ssoUser.isActive = false;
+    const inactiveRefresh = await rawRequest(baseUrl, "POST", "/api/auth/token", {
+      body: { grant_type: "refresh_token", refresh_token: freshIssued.refresh_token },
+    });
+    expect(inactiveRefresh.status).toBe(401);
+
+    // Restore state
+    ssoUser.isActive = true;
+    ssoUser.tokenVersion = 1;
+  });
+
+  it("blocks IDOR on PATCH /api/belafspraken/:id/status and hides internal linkedUsername on /api/belafspraken/personen", async () => {
+    const personenRes = await rawRequest(baseUrl, "GET", "/api/belafspraken/personen");
+    expect(personenRes.status).toBe(200);
+    expect(personenRes.json[0].linkedUsername).toBeUndefined();
+    expect(personenRes.json[0].linkedUserId).toBeUndefined();
+
+    // Unrelated authenticated member must receive 403 (IDOR blocked)
+    const otherToken = signSessionToken(otherMemberUser, secret, false);
+    const idorRes = await rawRequest(baseUrl, "PATCH", "/api/belafspraken/bel-secret-1/status", {
+      headers: { Authorization: `Bearer ${otherToken}` },
+      body: { status: "afgehandeld", notitie: "Gehackt" },
+    });
+    expect(idorRes.status).toBe(403);
+    expect(mockDb.belafspraken[0].status).toBe("ingepland");
+
+    // Assigned raadslid CAN update own appointment status
+    const raadslidToken = signSessionToken(raadslidUser, secret, false);
+    const ownerRes = await rawRequest(baseUrl, "PATCH", "/api/belafspraken/bel-secret-1/status", {
+      headers: { Authorization: `Bearer ${raadslidToken}` },
+      body: { status: "afgehandeld" },
+    });
+    expect(ownerRes.status).toBe(200);
+    expect(mockDb.belafspraken[0].status).toBe("afgehandeld");
+  });
+
+  it("blocks substring sessionId spoofing on /api/donations/verify-session and never leaks donorEmail", async () => {
+    // Substring attack trying to match donation ID via sim_don_session_<id> must return 404
+    const spoofRes = await rawRequest(
+      baseUrl,
+      "GET",
+      "/api/donations/verify-session?sessionId=sim_don_session_don_known_123"
+    );
+    expect(spoofRes.status).toBe(404);
+    expect(mockDb.donations[0].status).toBe("pending");
+
+    // Legitimate dev checkout creates an unguessable sim_don_ token and strips donorEmail in verify response
+    const createRes = await rawRequest(baseUrl, "POST", "/api/donations/create-checkout-session", {
+      body: {
+        amount: 15,
+        donorName: "Test Gever",
+        donorEmail: "privemail@example.nl",
+        agreedToTerms: true,
+      },
+    });
+    expect(createRes.status).toBe(200);
+    expect(String(createRes.json?.sessionId)).toMatch(/^sim_don_[a-f0-9]{32}$/);
+
+    const verifyRes = await rawRequest(
+      baseUrl,
+      "GET",
+      `/api/donations/verify-session?sessionId=${encodeURIComponent(createRes.json.sessionId)}`
+    );
+    expect(verifyRes.status).toBe(200);
+    expect(verifyRes.json?.success).toBe(true);
+    expect(verifyRes.json?.donation?.donorEmail).toBeUndefined();
+  });
+});
+

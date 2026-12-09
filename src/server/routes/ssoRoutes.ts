@@ -74,9 +74,15 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
   };
 
   router.options(
+    ["/.well-known/jwks.json", "/.well-known/openid-configuration"],
+    (req: any, res: any) => {
+      applySsoCors(req, res, true);
+      return res.status(204).end();
+    }
+  );
+
+  router.options(
     [
-      "/.well-known/jwks.json",
-      "/.well-known/openid-configuration",
       "/api/auth/token",
       "/api/auth/verify",
       "/api/auth/userinfo",
@@ -84,7 +90,7 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
       "/api/sso/telemetry",
     ],
     (req: any, res: any) => {
-      applySsoCors(req, res, true);
+      applySsoCors(req, res, false);
       return res.status(204).end();
     }
   );
@@ -153,6 +159,9 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
     }
 
     const user = req.user;
+    if (!user || user.isActive === false) {
+      return res.status(403).json({ error: "Account is gedeactiveerd." });
+    }
     const isPrivileged = user.role === "admin" || user.role === "key-user" || user.role === "voorzitter";
     if (user.portalApproved === false && !isPrivileged) {
       return res.status(403).json({ error: "Account wacht nog op goedkeuring van een beheerder." });
@@ -190,7 +199,7 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
     express.urlencoded({ extended: false }),
     loginLimiter,
     (req: any, res: any) => {
-      applySsoCors(req, res, true);
+      applySsoCors(req, res, false);
       const body = req.body || {};
       const grantType = String(body.grant_type || (body.refresh_token ? "refresh_token" : "authorization_code"));
       const db = getDb();
@@ -205,8 +214,24 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
           return res.status(401).json({ error: "invalid_grant", error_description: verified.error });
         }
         const user = db.users.find((u: any) => String(u.id) === String(verified.payload.sub));
-        if (!user) {
-          return res.status(401).json({ error: "invalid_grant", error_description: "Gebruiker niet gevonden." });
+        if (!user || user.isActive === false) {
+          return res.status(401).json({
+            error: "invalid_grant",
+            error_description: "Gebruiker niet gevonden of account gedeactiveerd.",
+          });
+        }
+        if (Number(verified.payload?.tv || 1) !== Number(user.tokenVersion || 1)) {
+          return res.status(401).json({
+            error: "invalid_grant",
+            error_description: "Sessie is beëindigd na een beveiligingswijziging.",
+          });
+        }
+        const isPrivileged = user.role === "admin" || user.role === "key-user" || user.role === "voorzitter";
+        if (user.portalApproved === false && !isPrivileged) {
+          return res.status(403).json({
+            error: "access_denied",
+            error_description: "Account wacht nog op goedkeuring.",
+          });
         }
         const safeUser = getSafeUserWithMembership(user);
         const tokens = issueTokensForUser({
@@ -245,8 +270,18 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
       }
 
       const user = db.users.find((u: any) => String(u.id) === String(consumed.entry.userId));
-      if (!user) {
-        return res.status(401).json({ error: "invalid_grant", error_description: "Gebruiker niet gevonden." });
+      if (!user || user.isActive === false) {
+        return res.status(401).json({
+          error: "invalid_grant",
+          error_description: "Gebruiker niet gevonden of account gedeactiveerd.",
+        });
+      }
+      const isPrivileged = user.role === "admin" || user.role === "key-user" || user.role === "voorzitter";
+      if (user.portalApproved === false && !isPrivileged) {
+        return res.status(403).json({
+          error: "access_denied",
+          error_description: "Account wacht nog op goedkeuring.",
+        });
       }
 
       const safeUser = getSafeUserWithMembership(user);
@@ -279,7 +314,7 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
     express.text({ type: "text/plain", limit: "32kb" }),
     ssoTelemetryLimiter,
     (req: any, res: any) => {
-      applySsoCors(req, res, true);
+      applySsoCors(req, res, false);
       let body: Record<string, any> = {};
       if (typeof req.body === "string") {
         try {
@@ -432,7 +467,7 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
   });
 
   const handleSsoVerify = (req: any, res: any) => {
-    applySsoCors(req, res, true);
+    applySsoCors(req, res, false);
     const authHeader = String(req.headers.authorization || "");
     const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
     const token = bearerToken || (typeof req.body?.token === "string" ? req.body.token.trim() : "");
@@ -529,7 +564,7 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
   router.post("/api/auth/verify", requireSsoEnabled, handleSsoVerify);
 
   router.get("/api/auth/userinfo", requireSsoEnabled, (req: any, res: any) => {
-    applySsoCors(req, res, true);
+    applySsoCors(req, res, false);
     const authHeader = String(req.headers.authorization || "");
     const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
     if (!token) {
@@ -544,7 +579,7 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
   });
 
   router.post("/api/auth/logout", requireSsoEnabled, (req: any, res: any) => {
-    applySsoCors(req, res, true);
+    applySsoCors(req, res, false);
     clearSessionCookie(res, req);
     const refreshToken = req.body?.refresh_token;
     const revoked = revokeRefreshToken(typeof refreshToken === "string" ? refreshToken : null);

@@ -10,6 +10,7 @@ import {
   saveVaultSingle,
   saveVaultItem as saveVaultItemRaw,
   deleteVaultItem as deleteVaultItemRaw,
+  mergeAuthoritativeVaultUsers,
   migrateAndSanitizePublicDatabase,
   anonymizeBelafspraakInVault,
   bulkAnonymizeOldBelafsprakenInVault,
@@ -33,6 +34,8 @@ const SENSITIVE_TABLE_SET = new Set<string>(SENSITIVE_TABLE_NAMES);
 let sqlInstance: any = null;
 let sqliteDb: any = null;
 let saveTimeout: NodeJS.Timeout | null = null;
+let isPersistingSqlite = false;
+let pendingSqlitePersist = false;
 
 // Tables and their keys in the JSON structure
 const TABLE_DEFINITIONS: { [table: string]: string } = {
@@ -238,6 +241,12 @@ export async function initDatabase() {
  */
 export function persistSqlite() {
   if (!sqliteDb) return;
+  if (isPersistingSqlite) {
+    pendingSqlitePersist = true;
+    return;
+  }
+  isPersistingSqlite = true;
+  let tempFile = "";
   try {
     const parentDir = path.dirname(SQLITE_FILE);
     if (!fs.existsSync(parentDir)) {
@@ -245,11 +254,24 @@ export function persistSqlite() {
     }
     const data = sqliteDb.export();
     const buffer = Buffer.from(data);
-    const tempFile = `${SQLITE_FILE}.tmp`;
+    tempFile = `${SQLITE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
     fs.writeFileSync(tempFile, buffer);
     fs.renameSync(tempFile, SQLITE_FILE);
   } catch (err: any) {
     console.error("[SQLITE PERSIST FOUT]:", err);
+    if (tempFile) {
+      try {
+        if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  } finally {
+    isPersistingSqlite = false;
+    if (pendingSqlitePersist) {
+      pendingSqlitePersist = false;
+      schedulePersist();
+    }
   }
 }
 
@@ -454,14 +476,19 @@ export function saveDbToSqlite(data: any) {
     // 1. Route sensitive data to isolated encrypted CRM Vault ONLY when changed
     for (const [key, val] of Object.entries(data)) {
       if (SENSITIVE_TABLE_SET.has(key)) {
-        const currentVaultSig = computePublicSignature(val);
+        const effectiveVal =
+          key === "users" && Array.isArray(val) ? mergeAuthoritativeVaultUsers(val) : val;
+        if (key === "users" && Array.isArray(effectiveVal)) {
+          data.users = effectiveVal;
+        }
+        const currentVaultSig = computePublicSignature(effectiveVal);
         if (vaultTableSignatures.get(key) === currentVaultSig) {
           continue; // Unchanged sensitive table: skip expensive AES-256-GCM re-encryption & disk write
         }
         if (key === "treasurerKascommissie" || key === "treasurerSettings") {
-          saveVaultSingle(key as SensitiveTable, val);
-        } else if (Array.isArray(val)) {
-          saveVaultTable(key as SensitiveTable, val);
+          saveVaultSingle(key as SensitiveTable, effectiveVal);
+        } else if (Array.isArray(effectiveVal)) {
+          saveVaultTable(key as SensitiveTable, effectiveVal);
         }
         vaultTableSignatures.set(key, currentVaultSig);
       }

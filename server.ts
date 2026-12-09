@@ -248,6 +248,8 @@ import {
   createLoginTwoFactorChallenge,
 } from "./src/server/twoFactorService.js";
 import { createTwoFactorRouter } from "./src/server/routes/twoFactorRoutes.js";
+import { createBelafspraakRouter } from "./src/server/routes/belafspraakRoutes.js";
+import { createDonationRouter } from "./src/server/routes/donationRoutes.js";
 import {
   startOverijsselNotubizSync,
   cancelOverijsselSync,
@@ -3820,15 +3822,14 @@ async function startServer() {
           sessionId = session.id;
           newUser.stripeSessionId = session.id;
         } catch (stripeErr: any) {
-          console.error("Fout bij aanmaken Stripe checkout sessie:", stripeErr.message);
-          // Fallback to simulated test session
-          sessionId = `sim_session_${newUser.id}_${Date.now()}`;
-          newUser.stripeSessionId = sessionId;
-          checkoutUrl = `/registreren?payment_success=true&session_id=${sessionId}&simulated=true`;
+          console.error("Fout bij aanmaken Stripe checkout sessie:", stripeErr?.message || stripeErr);
+          // Never auto-approve unpaid registrations on Stripe failure; account remains pending_payment
+          checkoutUrl = null;
+          sessionId = null;
         }
-      } else {
-        // Stripe secret key is not yet set in .env on server
-        sessionId = `sim_session_${newUser.id}_${Date.now()}`;
+      } else if (process.env.NODE_ENV !== "production") {
+        // Development-only simulation fallback with unguessable random token when STRIPE_SECRET_KEY is not set
+        sessionId = `sim_session_${crypto.randomBytes(16).toString("hex")}`;
         newUser.stripeSessionId = sessionId;
         checkoutUrl = `/registreren?payment_success=true&session_id=${sessionId}&simulated=true`;
       }
@@ -4209,185 +4210,15 @@ async function startServer() {
     });
   });
 
-  // Donations Endpoints (Stripe checkout + verification)
-  app.post("/api/donations/create-checkout-session", async (req: any, res: any) => {
-    const { amount, donorName, donorEmail, message, agreedToTerms } = req.body;
-    const numAmount = parseFloat(amount);
-
-    if (isNaN(numAmount) || numAmount < 1) {
-      return res.status(400).json({ error: "Donatiebedrag moet minimaal € 1,00 zijn." });
-    }
-
-    if (numAmount > 4500) {
-      return res.status(400).json({
-        error: "Giften boven € 4.500,- vereisen voorafgaande schriftelijke instemming van het bestuur conform artikel 3 van het Giftenreglement."
-      });
-    }
-
-    if (!agreedToTerms) {
-      return res.status(400).json({ error: "U dient akkoord te gaan met de bepalingen uit het Giftenreglement." });
-    }
-
-    const db = getDb();
-    if (!Array.isArray(db.donations)) {
-      db.donations = [];
-    }
-
-    const donationId = `don_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const origin = resolveRequestOrigin(req);
-    const stripe = getStripe();
-
-    if (stripe) {
-      try {
-        const session = await stripe.checkout.sessions.create({
-          line_items: [
-            {
-              price_data: {
-                currency: "eur",
-                product_data: {
-                  name: "Vrijwillige Gift aan Onafhankelijk Steenwijkerland",
-                  description: `Steun aan politieke partij Onafhankelijk Steenwijkerland (OSL) (Giftenreglement conform)`,
-                },
-                unit_amount: Math.round(numAmount * 100),
-              },
-              quantity: 1,
-            },
-          ],
-          mode: "payment",
-          customer_email: donorEmail && donorEmail.includes("@") ? donorEmail.trim() : undefined,
-          client_reference_id: donationId,
-          metadata: {
-            donationId,
-            donorName: donorName || "Anoniem",
-            donorEmail: donorEmail || "",
-            message: message || "",
-            type: "party_donation",
-          },
-          success_url: `${origin}/doneren?donation_success=true&session_id={CHECKOUT_SESSION_ID}`,
-          cancel_url: `${origin}/doneren?donation_cancelled=true`,
-        });
-
-        db.donations.push({
-          id: donationId,
-          amount: numAmount,
-          donorName: donorName || "Anoniem",
-          donorEmail: donorEmail || "",
-          message: message || "",
-          status: "pending",
-          stripeSessionId: session.id,
-          createdAt: new Date().toISOString(),
-        });
-        saveDb(db);
-
-        return res.json({ checkoutUrl: session.url, sessionId: session.id, donationId });
-      } catch (err: any) {
-        console.error("Fout bij aanmaken Stripe checkout sessie voor donatie:", err.message);
-        return res.status(500).json({ error: "Fout bij initialiseren van Stripe betaalomgeving: " + err.message });
-      }
-    } else {
-      // Graceful simulation fallback when STRIPE_SECRET_KEY is not configured
-      const simSessionId = `sim_don_session_${donationId}`;
-      db.donations.push({
-        id: donationId,
-        amount: numAmount,
-        donorName: donorName || "Anoniem",
-        donorEmail: donorEmail || "",
-        message: message || "",
-        status: "pending",
-        stripeSessionId: simSessionId,
-        createdAt: new Date().toISOString(),
-      });
-      saveDb(db);
-
-      return res.json({
-        checkoutUrl: `${origin}/doneren?donation_success=true&session_id=${simSessionId}&simulated=true`,
-        sessionId: simSessionId,
-        donationId
-      });
-    }
-  });
-
-  // Verify Donation Session (Called from Frontend or Polling)
-  app.get("/api/donations/verify-session", async (req: any, res: any) => {
-    const sessionId = (req.query.sessionId as string || "").trim();
-    if (!sessionId) {
-      return res.status(400).json({ error: "Geen sessie ID opgegeven" });
-    }
-
-    const db = getDb();
-    if (!Array.isArray(db.donations)) {
-      db.donations = [];
-    }
-
-    const donation = db.donations.find((d: any) => d.stripeSessionId === sessionId || sessionId.includes(d.id));
-    if (!donation) {
-      return res.status(404).json({ error: "Donatie bij deze sessie niet gevonden" });
-    }
-
-    if (donation.status === "completed") {
-      return res.json({ success: true, donation });
-    }
-
-    let isPaid = false;
-    const stripe = getStripe();
-
-    if (sessionId.startsWith("sim_don_session_")) {
-      isPaid = true;
-    } else if (stripe) {
-      try {
-        const session = await stripe.checkout.sessions.retrieve(sessionId);
-        if (session.payment_status === "paid") {
-          isPaid = true;
-          if (session.amount_total) {
-            donation.amount = session.amount_total / 100;
-          }
-        }
-      } catch (err: any) {
-        console.error("Fout bij ophalen Stripe donatiesessie:", err.message);
-      }
-    }
-
-    if (isPaid) {
-      donation.status = "completed";
-      donation.completedAt = new Date().toISOString();
-      saveDb(db);
-
-      return res.json({
-        success: true,
-        message: "Donatie succesvol ontvangen!",
-        donation
-      });
-    }
-
-    return res.json({
-      success: false,
-      status: donation.status,
-      message: "Betaling is nog niet afgerond bij Stripe."
-    });
-  });
-
-  // List Donations (Publicly visible totals and verified donations for ANBI transparency)
-  app.get("/api/donations", (req: any, res: any) => {
-    const db = getDb();
-    const donations = Array.isArray(db.donations) ? db.donations : [];
-    const completed = donations.filter((d: any) => d.status === "completed");
-    const totalRaised = completed.reduce((sum: number, d: any) => sum + (Number(d.amount) || 0), 0);
-
-    // Return sanitized donation records (respecting privacy if requested)
-    const publicDonations = completed.map((d: any) => ({
-      id: d.id,
-      amount: d.amount,
-      donorName: d.donorName ? (d.donorName.length > 25 ? d.donorName.substring(0, 25) + '...' : d.donorName) : 'Anoniem',
-      message: d.message || null,
-      createdAt: d.completedAt || d.createdAt,
-    }));
-
-    res.json({
-      totalRaised,
-      donationCount: completed.length,
-      donations: publicDonations
-    });
-  });
+  // Modular Donations & ANBI Transparency Routes (src/server/routes/donationRoutes.ts)
+  app.use(
+    createDonationRouter({
+      getDb,
+      saveDb,
+      getStripe,
+      resolveRequestOrigin,
+    })
+  );
 
   // Modular Authenticated Account Profile & AVG/GDPR Self-Service Routes (src/server/routes/accountRoutes.ts)
   app.use(
@@ -6060,26 +5891,34 @@ async function startServer() {
         return res.status(500).json({ error: "Fout bij initialiseren van Stripe: " + err.message });
       }
     } else {
-      const simSessionId = `sim_session_${user.id}_${Date.now()}`;
+      if (process.env.NODE_ENV === "production") {
+        return res.status(503).json({
+          error: "Online contributiebetaling is tijdelijk niet beschikbaar. Neem contact op met de penningmeester.",
+        });
+      }
+      const simSessionId = `sim_session_${crypto.randomBytes(16).toString("hex")}`;
       user.stripeSessionId = simSessionId;
-      saveDb(db);
-      return res.json({ 
+      saveVaultItem("users", user);
+      return res.json({
         checkoutUrl: `/dashboard?payment_success=true&session_id=${simSessionId}&simulated=true`,
-        sessionId: simSessionId
+        sessionId: simSessionId,
       });
     }
   });
 
-  // Verify Checkout Session (Called from Frontend when redirected back from Stripe)
-  app.get("/api/checkout/verify-session", async (req: any, res: any) => {
-    const sessionId = req.query.sessionId as string;
-    if (!sessionId) {
-      return res.status(400).json({ error: "Geen sessie ID opgegeven" });
+  // Verify Checkout Session (strict exact sessionId binding, single-use, no production simulation or 2FA bypass)
+  app.get("/api/checkout/verify-session", optionalAuth, async (req: any, res: any) => {
+    const sessionId = String(req.query.sessionId || "").trim();
+    if (!sessionId || sessionId.length < 12 || sessionId.length > 200) {
+      return res.status(400).json({ error: "Geen geldig sessie ID opgegeven" });
     }
 
     const db = getDb();
-    const user = db.users.find((u: any) => u.stripeSessionId === sessionId || (sessionId.startsWith("sim_session_") && sessionId.includes(u.id)));
-    if (!user) {
+    // Strictly exact match on stored stripeSessionId — never substring/user-id matching
+    const user = (db.users || []).find(
+      (u: any) => typeof u.stripeSessionId === "string" && u.stripeSessionId === sessionId
+    );
+    if (!user || user.isActive === false) {
       return res.status(404).json({ error: "Gebruiker bij deze sessie niet gevonden" });
     }
 
@@ -6088,11 +5927,17 @@ async function startServer() {
     let paymentAmount = db.membershipSettings?.amount || 12;
 
     if (sessionId.startsWith("sim_session_")) {
-      isPaymentValid = true;
+      // Simulation only permitted in non-production when Stripe is not configured
+      if (process.env.NODE_ENV !== "production" && !stripe) {
+        isPaymentValid = true;
+      }
     } else if (stripe) {
       try {
         const session = await stripe.checkout.sessions.retrieve(sessionId);
-        if (session.payment_status === "paid") {
+        const matchesUser =
+          String(session.client_reference_id || "") === String(user.id) ||
+          String(session.metadata?.userId || "") === String(user.id);
+        if (session.payment_status === "paid" && matchesUser) {
           isPaymentValid = true;
           if (session.amount_total) {
             paymentAmount = session.amount_total / 100;
@@ -6102,53 +5947,68 @@ async function startServer() {
           }
         }
       } catch (err: any) {
-        console.error("Fout bij ophalen Stripe sessie:", err.message);
+        console.error("Fout bij ophalen Stripe sessie:", err?.message || err);
       }
     }
 
     if (isPaymentValid) {
+      const wasAlreadyPaid = user.billingStatus === "paid";
       user.billingStatus = "paid";
       user.paidAmount = paymentAmount;
       user.paidAt = new Date().toISOString();
       const nextYear = new Date();
       nextYear.setFullYear(nextYear.getFullYear() + 1);
       user.paidUntil = nextYear.toISOString();
+      // Single-use: clear stripeSessionId immediately so checkout URLs can never be replayed
+      user.stripeSessionId = null;
       saveVaultItem("users", user);
 
-      const token = signSessionToken(user, JWT_SECRET, true);
-      setSessionCookie(res, req, token, true, user);
       const safeUser = getSafeUserWithMembership(user);
+      const isAlreadyAuthenticatedAsOwner = Boolean(req.user && String(req.user.id) === String(user.id));
+      const canIssueInitialPostRegisterSession = !wasAlreadyPaid && !isTwoFactorActiveForUser(user);
+
+      if (isAlreadyAuthenticatedAsOwner || canIssueInitialPostRegisterSession) {
+        const token = signSessionToken(user, JWT_SECRET, true);
+        setSessionCookie(res, req, token, true, user);
+        return res.json({
+          success: true,
+          message:
+            "Betaling succesvol geverifieerd! Uw account wordt conform ons partijreglement 24 uur na registratie geactiveerd als volwaardig lid.",
+          user: safeUser,
+          token,
+        });
+      }
+
       return res.json({
         success: true,
-        message: "Betaling succesvol geverifieerd! Uw account wordt conform ons partijreglement 24 uur na registratie geactiveerd als volwaardig lid.",
-        user: safeUser,
-        token
+        requiresLogin: true,
+        message: "Betaling succesvol geverifieerd! Log in om uw account te openen.",
       });
     }
 
     return res.status(400).json({ error: "Betaling is nog niet voltooid of niet geldig." });
   });
 
-  // Stripe Webhook Handler for asynchronous events
+  // Stripe Webhook Handler for asynchronous events (strict HMAC signature verification required)
   app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), async (req: any, res: any) => {
     const stripe = getStripe();
-    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
-    let event: any;
+    const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || "").trim();
 
-    if (stripe && webhookSecret) {
-      const sig = req.headers["stripe-signature"];
-      try {
-        event = stripe.webhooks.constructEvent(req.body, sig, webhookSecret);
-      } catch (err: any) {
-        console.error("Webhook signature verification failed:", err.message);
-        return res.status(400).send(`Webhook Error: ${err.message}`);
-      }
-    } else {
-      try {
-        event = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
-      } catch (e) {
-        event = {};
-      }
+    if (!stripe || !webhookSecret) {
+      return res.status(503).json({ error: "Stripe webhook verificatie is niet geconfigureerd op deze server." });
+    }
+
+    const sig = req.headers["stripe-signature"];
+    if (!sig || typeof sig !== "string") {
+      return res.status(400).send("Webhook Error: Ontbrekende Stripe handtekening.");
+    }
+
+    let event: any;
+    try {
+      event = stripe.webhooks.constructEvent(req.body, sig, webhookSecret);
+    } catch (err: any) {
+      console.error("Webhook signature verification failed:", err.message);
+      return res.status(400).send(`Webhook Error: ${err.message}`);
     }
 
     if (event?.type === "checkout.session.completed") {
@@ -6156,8 +6016,8 @@ async function startServer() {
       const userId = session?.client_reference_id || session?.metadata?.userId;
       if (userId) {
         const db = getDb();
-        const user = db.users.find((u: any) => u.id === userId);
-        if (user) {
+        const user = db.users.find((u: any) => String(u.id) === String(userId));
+        if (user && user.isActive !== false) {
           user.billingStatus = "paid";
           user.paidAmount = session.amount_total ? session.amount_total / 100 : (db.membershipSettings?.amount || 12);
           user.paidAt = new Date().toISOString();
@@ -6165,7 +6025,8 @@ async function startServer() {
           nextYear.setFullYear(nextYear.getFullYear() + 1);
           user.paidUntil = nextYear.toISOString();
           if (session.customer) user.stripeCustomerId = session.customer;
-          saveDb(db);
+          user.stripeSessionId = null;
+          saveVaultItem("users", user);
           console.log(`Lidmaatschap succesvol geactiveerd voor ${user.username} via webhook.`);
         }
       }
@@ -8322,10 +8183,15 @@ async function startServer() {
   });
 
   // News Routes (Served from In-Memory Snapshot for Public Lists & O(1) Article Cache)
-  app.get("/api/news", (req, res) => {
+  app.get("/api/news", optionalAuth, (req: any, res: any) => {
     const { wijkSlug, category, includeAll, includeHidden, memberId, authorId, summary } = req.query;
     const snap = getPublicSiteSnapshot(getDb);
-    const wantsHiddenOrFullAdmin = includeHidden === "true" || includeAll === "true";
+    const userRole = String(req.user?.role || "").toLowerCase();
+    const isAuthorizedEditor = Boolean(
+      req.user && ["admin", "bestuur", "secretaris", "voorzitter", "raadslid"].includes(userRole)
+    );
+    const wantsHiddenOrFullAdmin =
+      isAuthorizedEditor && (includeHidden === "true" || includeAll === "true");
 
     let newsList: any[] = wantsHiddenOrFullAdmin
       ? [...(getDb().news || [])]
@@ -8407,7 +8273,7 @@ async function startServer() {
     res.json(newsList);
   });
 
-  app.get("/api/news/:id", (req, res) => {
+  app.get("/api/news/:id", optionalAuth, (req: any, res: any) => {
     const snap = getPublicSiteSnapshot(getDb);
     const paramLower = String(req.params.id || "").toLowerCase();
     const article =
@@ -8419,7 +8285,14 @@ async function startServer() {
           slugify(n.title || "") === paramLower
       );
     if (!article) return res.status(404).json({ error: "Nieuws niet gevonden" });
-    if ((article.isHidden || article.isHidden === "true") && req.query.includeHidden !== "true") {
+    const userRole = String(req.user?.role || "").toLowerCase();
+    const isAuthorizedEditor = Boolean(
+      req.user && ["admin", "bestuur", "secretaris", "voorzitter", "raadslid"].includes(userRole)
+    );
+    if (
+      (article.isHidden || article.isHidden === "true") &&
+      !(isAuthorizedEditor && req.query.includeHidden === "true")
+    ) {
       return res.status(404).json({ error: "Nieuwsbericht is onzichtbaar of niet gevonden" });
     }
     const {
@@ -9016,7 +8889,7 @@ async function startServer() {
   });
 
   // Generate & download spoken accessibility audio (.mp3) for a news article (strictly 'admin' role only)
-  app.post("/api/admin/news/:id/speech-audio", requireAuth, async (req: any, res: any) => {
+  app.post("/api/admin/news/:id/speech-audio", requireAuth, requireAdmin, async (req: any, res: any) => {
     try {
       const role = String(req.user?.role || "").toLowerCase().trim();
       if (role !== "admin") {
@@ -10217,25 +10090,11 @@ async function startServer() {
   });
 
   // Events/Agenda Routes
-  app.get("/api/events", (req: any, res: any) => {
+  app.get("/api/events", optionalAuth, (req: any, res: any) => {
     const db = getDb();
-    // Parse token optionally to see if user is member or admin
-    let isMember = false;
-    let currentUserId: string | null = null;
-    let isAdmin = false;
-
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-      try {
-        const token = authHeader.split(" ")[1];
-        const decoded: any = jwt.verify(token, JWT_SECRET);
-        isMember = true;
-        currentUserId = decoded.id;
-        isAdmin = decoded.role === "admin";
-      } catch (e) {
-        // Token verification failed or expired, treat as guest
-      }
-    }
+    const isMember = Boolean(req.user);
+    const currentUserId: string | null = req.user ? String(req.user.id) : null;
+    const isAdmin = req.user?.role === "admin";
 
     let events = getMergedEvents(db).filter((e: any) => e && e.isPublished);
     if (!isMember) {
@@ -10449,24 +10308,11 @@ async function startServer() {
     }
   });
 
-  app.get("/api/events/:id", (req: any, res: any) => {
+  app.get("/api/events/:id", optionalAuth, (req: any, res: any) => {
     const db = getDb();
-    let isMember = false;
-    let currentUserId: string | null = null;
-    let isAdmin = false;
-
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-      try {
-        const token = authHeader.split(" ")[1];
-        const decoded: any = jwt.verify(token, JWT_SECRET);
-        isMember = true;
-        currentUserId = decoded.id;
-        isAdmin = decoded.role === "admin";
-      } catch (e) {
-        // Token verification failed or expired, treat as guest
-      }
-    }
+    const isMember = Boolean(req.user);
+    const currentUserId: string | null = req.user ? String(req.user.id) : null;
+    const isAdmin = req.user?.role === "admin";
 
     const ev = findMergedEventById(db, req.params.id);
     if (!ev) {
@@ -11738,8 +11584,13 @@ async function startServer() {
       const stripe = getStripe();
       if (stripe) {
         try {
-          const session = await stripe.checkout.sessions.retrieve(req.query.session_id as string);
-          if (session.payment_status === "paid") {
+          const session = await stripe.checkout.sessions.retrieve(String(req.query.session_id));
+          const sessionMatchesTicket =
+            (ticket.stripeSessionId && session.id === ticket.stripeSessionId) ||
+            String(session.client_reference_id || "") === String(ticket.id) ||
+            String(session.metadata?.ticketId || "") === String(ticket.id) ||
+            String(session.metadata?.ticketCode || "").toLowerCase() === String(ticket.ticketCode || "").toLowerCase();
+          if (session.payment_status === "paid" && sessionMatchesTicket) {
             ticket.paid = true;
             ticket.status = "active";
             ticket.paymentMethod = "stripe";
@@ -11918,13 +11769,24 @@ async function startServer() {
     }
 
     try {
+      const escEmailHtml = (s: unknown) =>
+        String(s ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      const safeFullName = escEmailHtml(ticket.fullName);
+      const safeEventTitle = escEmailHtml(ev ? ev.title : ticket.eventTitle);
+      const safeTicketCode = escEmailHtml(ticket.ticketCode);
+      const safeCancelReason = escEmailHtml(cancelReason);
       const cancelHtml = `
         <div style="font-family: verdana, sans-serif; max-width: 500px; margin: 0 auto; background: #ffffff; padding: 24px; border-radius: 8px; border: 1px solid #e2e8f0; color: #0f172a;">
           <h2 style="color: #0f172a; margin-top: 0;">Afmelding Bevestigd</h2>
-          <p>Beste ${ticket.fullName},</p>
-          <p>Uw afmelding voor de bijeenkomst <strong>${ev ? ev.title : ticket.eventTitle}</strong> (Ticket #${ticket.ticketCode}) is succesvol verwerkt.</p>
+          <p>Beste ${safeFullName},</p>
+          <p>Uw afmelding voor de bijeenkomst <strong>${safeEventTitle}</strong> (Ticket #${safeTicketCode}) is succesvol verwerkt.</p>
           <p><strong>Tijdstip van afmelding:</strong> ${new Date(cancelledAt).toLocaleString("nl-NL")}</p>
-          ${cancelReason && cancelReason !== "Niet opgegeven" ? `<p><strong>Opgegeven reden:</strong> ${cancelReason}</p>` : ""}
+          ${cancelReason && cancelReason !== "Niet opgegeven" ? `<p><strong>Opgegeven reden:</strong> ${safeCancelReason}</p>` : ""}
           ${ticket.price > 0 ? `<p style="color: #64748b; font-size: 12px; margin-top: 10px;"><em>Let op: conform de reserveringsvoorwaarden voor niet-leden geldt er geen cashback of restitutie.</em></p>` : ""}
           <p style="margin-top: 20px;">Dank voor het tijdig doorgeven. Wij hopen u bij een volgende bijeenkomst te mogen ontmoeten!</p>
           <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
@@ -12625,141 +12487,20 @@ async function startServer() {
     return changed;
   }
 
-  // Public: Get list of raadsleden & burgerraadsleden for booking a call
-  app.get("/api/belafspraken/personen", (req, res) => {
-    const db = getDb();
-    const personen = (db.fractieleden || []).map((f: any) => ({
-      id: f.id,
-      name: f.name,
-      role: f.role,
-      type: f.type || "Raadslid",
-      imgUrl: f.imgUrl || "",
-      linkedUserId: f.linkedUserId || null,
-      linkedUsername: f.linkedUsername || null
-    }));
-    res.json(personen);
-  });
-
-  // Public: Book a new call appointment (met rate limiter & anti-spam tegen spam/abuse)
-  app.post("/api/belafspraken", belafspraakLimiter, async (req, res) => {
-    const spamCheck = await verifyAntiSpamSubmission(req);
-    if (!spamCheck.ok) {
-      return res.status(spamCheck.status).json({ error: spamCheck.error, code: spamCheck.code });
-    }
-
-    const body = req.body || {};
-    const { email, fractielidId, fractielidNaam, datum, startTijd, eindTijd, onderwerp } = body;
-    const rawName = body.name ?? body.naam;
-    const rawPhone = body.phone ?? body.telefoon;
-
-    if (typeof rawName !== "string" || rawName.trim().length < 2 || rawName.trim().length > 120) {
-      return res.status(400).json({ error: "Vul een geldige naam in (2 tot 120 tekens)." });
-    }
-    if (typeof rawPhone !== "string" || !isValidPhoneStrict(rawPhone)) {
-      return res.status(400).json({ error: "Vul een geldig telefoonnummer in." });
-    }
-
-    const cleanEmail = typeof email === "string" ? email.trim() : "";
-    if (cleanEmail && !isValidEmailStrict(cleanEmail)) {
-      return res.status(400).json({ error: "Vul een geldig e-mailadres in." });
-    }
-
-    const cleanOnderwerp = typeof onderwerp === "string" ? onderwerp.trim() : "";
-    if (cleanOnderwerp.length > 1000) {
-      return res.status(400).json({ error: "Onderwerp mag maximaal 1000 tekens bevatten." });
-    }
-    if (countUrlsInText(cleanOnderwerp) > 2) {
-      return res.status(400).json({ error: "Toelichting mag maximaal 2 weblinks bevatten." });
-    }
-
-    const resolvedDate = typeof datum === "string" && /^\d{4}-\d{2}-\d{2}$/.test(datum.trim())
-      ? datum.trim()
-      : new Date().toISOString().split("T")[0];
-    const resolvedStart = typeof startTijd === "string" && /^\d{2}:\d{2}$/.test(startTijd.trim())
-      ? startTijd.trim()
-      : "19:00";
-    const resolvedEnd = typeof eindTijd === "string" && /^\d{2}:\d{2}$/.test(eindTijd.trim())
-      ? eindTijd.trim()
-      : "19:30";
-
-    const parsedStart = new Date(`${resolvedDate}T${resolvedStart}:00`);
-    const parsedEnd = new Date(`${resolvedDate}T${resolvedEnd}:00`);
-    if (Number.isNaN(parsedStart.getTime()) || Number.isNaN(parsedEnd.getTime())) {
-      return res.status(400).json({ error: "Ongeldige datum of tijdslot." });
-    }
-
-    const dupGuard = checkDuplicateSubmissionFlood(
-      "belafspraak",
-      `${getClientIp(req)}:${rawPhone.replace(/\D/g, "")}:${resolvedDate}`,
-      15 * 60 * 1000,
-      2
-    );
-    if (!dupGuard.ok) {
-      return res.status(429).json({ error: dupGuard.error, code: "DUPLICATE_FLOOD" });
-    }
-
-    const db = getDb();
-    if (!db.belafspraken) db.belafspraken = [];
-
-    // Resolve fractielid
-    let chosenFractielid = null;
-    if (fractielidId) {
-      chosenFractielid = (db.fractieleden || []).find((f: any) => f.id === String(fractielidId));
-    }
-    if (!chosenFractielid && fractielidNaam) {
-      const q = String(fractielidNaam).toLowerCase();
-      chosenFractielid = (db.fractieleden || []).find((f: any) => 
-        q.includes(f.name.toLowerCase()) || f.name.toLowerCase().includes(q)
-      );
-    }
-    if (!chosenFractielid && db.fractieleden && db.fractieleden.length > 0) {
-      chosenFractielid = db.fractieleden[0];
-    }
-
-    // Create ISO timestamps with timezone preservation
-    const startDateTime = parsedStart.toISOString();
-    const endDateTime = parsedEnd.toISOString();
-
-    const newBelafspraak = {
-      id: "bel-" + Date.now().toString(),
-      name: rawName.trim(),
-      email: cleanEmail,
-      phone: rawPhone.trim(),
-      fractielidId: chosenFractielid?.id || "1",
-      fractielidNaam: chosenFractielid ? `${chosenFractielid.name} — ${chosenFractielid.role}` : "Raadslid",
-      linkedUserId: chosenFractielid?.linkedUserId || null,
-      linkedUsername: chosenFractielid?.linkedUsername || null,
-      datum: resolvedDate,
-      startTijd: resolvedStart,
-      eindTijd: resolvedEnd,
-      startDateTime,
-      endDateTime,
-      onderwerp: cleanOnderwerp,
-      status: "ingepland", // 'ingepland' | 'afgehandeld' | 'nam niet op' | 'niet afgehandeld'
-      notitie: "",
-      handledAt: null,
-      handledBy: null,
-      createdAt: new Date().toISOString()
-    };
-
-    db.belafspraken.unshift(newBelafspraak);
-    saveDb(db);
-
-    // Asynchronously dispatch push notification to linked raadslid / council members
-    try {
-      notifyRaadslidForBelafspraak(db, newBelafspraak, saveDb).catch((err: any) => {
-        console.warn("Fout bij versturen push notificatie voor belafspraak:", err);
-      });
-    } catch (err: any) {
-      console.warn("Fout bij triggeren push notificatie:", err);
-    }
-
-    res.status(201).json({
-      success: true,
-      message: "Belafspraak succesvol ingepland! We nemen contact met u op.",
-      data: newBelafspraak
-    });
-  });
+  // Modular Belafspraken & AVG Art. 17 Routes (src/server/routes/belafspraakRoutes.ts)
+  app.use(
+    createBelafspraakRouter({
+      getDb,
+      saveDb,
+      requireAuth,
+      requireSecretaryOrAdmin,
+      belafspraakLimiter,
+      checkAndUpdateExpiredBelafspraken,
+      notifyRaadslidForBelafspraak,
+      anonymizeBelafspraakInVault,
+      bulkAnonymizeOldBelafsprakenInVault,
+    })
+  );
 
   // Push Notifications API endpoints
   app.get("/api/push/vapid-public-key", (req, res) => {
@@ -12824,179 +12565,7 @@ async function startServer() {
     }
   });
 
-  // Authenticated: Get belafspraken for current logged-in user (or all if admin)
-  app.get("/api/belafspraken", requireAuth, (req: any, res: any) => {
-    try {
-      const db = getDb();
-      checkAndUpdateExpiredBelafspraken(db);
-
-      const currentUser = req.user;
-      const all = db.belafspraken || [];
-
-      if (currentUser.role === "admin") {
-        return res.json(all);
-      }
-
-      // Check if user is linked to any fractielid
-      const linkedFractielid = (db.fractieleden || []).find((f: any) => 
-        f.linkedUserId === currentUser.id || 
-        (f.linkedUsername && f.linkedUsername.toLowerCase() === currentUser.username.toLowerCase())
-      );
-
-      const myAppointments = all.filter((b: any) => {
-        if (b.linkedUserId && b.linkedUserId === currentUser.id) return true;
-        if (b.linkedUsername && b.linkedUsername.toLowerCase() === currentUser.username.toLowerCase()) return true;
-        if (linkedFractielid && b.fractielidId === linkedFractielid.id) return true;
-        return false;
-      });
-
-      res.json(myAppointments);
-    } catch (err: any) {
-      console.error("[API BELAFSPRAKEN ERROR]", err);
-      res.status(500).json({ error: "Fout bij ophalen van belafspraken: " + (err?.message || err) });
-    }
-  });
-
-  // Authenticated: Update appointment status ('afgehandeld', 'nam niet op', 'niet afgehandeld')
-  app.patch("/api/belafspraken/:id/status", requireAuth, (req: any, res: any) => {
-    const db = getDb();
-    const appt = (db.belafspraken || []).find((b: any) => b.id === req.params.id);
-    if (!appt) return res.status(404).json({ error: "Belafspraak niet gevonden" });
-
-    const { status, notitie } = req.body;
-    const validStatuses = ["ingepland", "afgehandeld", "nam niet op", "niet afgehandeld"];
-    if (!validStatuses.includes(status)) {
-      return res.status(400).json({ error: "Ongeldige status. Kies uit: afgehandeld, nam niet op, niet afgehandeld of ingepland" });
-    }
-
-    appt.status = status;
-    appt.handledAt = new Date().toISOString();
-    appt.handledBy = req.user.fullName || req.user.username || "Raadslid";
-
-    if (notitie !== undefined) {
-      appt.notitie = String(notitie);
-    }
-
-    saveDb(db);
-    res.json({
-      success: true,
-      message: `Status bijgewerkt naar '${status}'`,
-      data: appt
-    });
-  });
-
-  // Admin & Secretaris: Get all belafspraken with vertical column counts
-  app.get("/api/admin/belafspraken", requireAuth, requireSecretaryOrAdmin, (req: any, res: any) => {
-    const db = getDb();
-    checkAndUpdateExpiredBelafspraken(db);
-
-    const all = (db.belafspraken || []).slice().sort((a: any, b: any) => {
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-    });
-
-    const counts = {
-      total: all.length,
-      ingepland: all.filter((b: any) => b.status === "ingepland").length,
-      afgehandeld: all.filter((b: any) => b.status === "afgehandeld").length,
-      namNietOp: all.filter((b: any) => b.status === "nam niet op").length,
-      nietAfgehandeld: all.filter((b: any) => b.status === "niet afgehandeld").length
-    };
-
-    res.json({
-      appointments: all,
-      counts
-    });
-  });
-
-  // Admin & Secretaris: Update any appointment field
-  app.patch("/api/admin/belafspraken/:id", requireAuth, requireSecretaryOrAdmin, (req: any, res: any) => {
-    const db = getDb();
-    const appt = (db.belafspraken || []).find((b: any) => b.id === req.params.id);
-    if (!appt) return res.status(404).json({ error: "Belafspraak niet gevonden" });
-
-    const { status, notitie, fractielidId, datum, startTijd, eindTijd } = req.body;
-
-    if (status !== undefined) {
-      appt.status = status;
-      appt.handledAt = new Date().toISOString();
-      appt.handledBy = req.user.fullName || req.user.username || "Secretaris";
-    }
-    if (notitie !== undefined) appt.notitie = String(notitie);
-    if (fractielidId !== undefined) {
-      const fl = (db.fractieleden || []).find((f: any) => f.id === fractielidId);
-      if (fl) {
-        appt.fractielidId = fl.id;
-        appt.fractielidNaam = `${fl.name} — ${fl.role}`;
-        appt.linkedUserId = fl.linkedUserId || null;
-        appt.linkedUsername = fl.linkedUsername || null;
-      }
-    }
-    if (datum !== undefined) appt.datum = datum;
-    if (startTijd !== undefined) appt.startTijd = startTijd;
-    if (eindTijd !== undefined) appt.eindTijd = eindTijd;
-
-    if (appt.datum && appt.startTijd) {
-      appt.startDateTime = new Date(`${appt.datum}T${appt.startTijd}:00`).toISOString();
-    }
-    if (appt.datum && appt.eindTijd) {
-      appt.endDateTime = new Date(`${appt.datum}T${appt.eindTijd}:00`).toISOString();
-    }
-
-    saveDb(db);
-    res.json({ success: true, message: "Belafspraak bijgewerkt", data: appt });
-  });
-
-  // Admin & Secretaris: Delete appointment
-  app.delete("/api/admin/belafspraken/:id", requireAuth, requireSecretaryOrAdmin, (req: any, res: any) => {
-    const db = getDb();
-    db.belafspraken = (db.belafspraken || []).filter((b: any) => b.id !== req.params.id);
-    saveDb(db);
-    res.json({ success: true, message: "Belafspraak verwijderd" });
-  });
-
-  // AVG Artikel 17 / Recht op Vergetelheid: Anonymize citizen contact data after completion
-  app.post("/api/admin/belafspraken/:id/anonymize", requireAuth, (req: any, res: any) => {
-    const currentUser = req.user;
-    const db = getDb();
-    const appt = (db.belafspraken || []).find((b: any) => b.id === req.params.id);
-    if (!appt) return res.status(404).json({ error: "Belafspraak niet gevonden" });
-
-    // Allow admins, secretaries, or the assigned raadslid to invoke anonymization
-    const isAssignedMember =
-      appt.linkedUserId === currentUser.id ||
-      (appt.linkedUsername && appt.linkedUsername.toLowerCase() === currentUser.username.toLowerCase());
-    const isPrivileged = currentUser.role === "admin" || currentUser.role === "bestuur" || currentUser.role === "secretaris";
-
-    if (!isPrivileged && !isAssignedMember) {
-      return res.status(403).json({ error: "Onvoldoende rechten om deze inwonergegevens te anonimiseren." });
-    }
-
-    const result = anonymizeBelafspraakInVault(req.params.id);
-    if (!result.success) {
-      return res.status(500).json({ error: "Kon inwonerdata niet anonimiseren in de kluis." });
-    }
-
-    // Refresh in-memory state
-    const refreshedDb = getDb();
-    const updated = (refreshedDb.belafspraken || []).find((b: any) => b.id === req.params.id);
-
-    res.json({
-      success: true,
-      message: "Inwonergegevens succesvol geanonimiseerd conform AVG Artikel 17 (Recht op vergetelheid).",
-      data: updated || result.data
-    });
-  });
-
-  // AVG Data-Retentie: Bulk anonymize appointments older than retention period (default 30 days)
-  app.post("/api/admin/belafspraken/bulk-anonymize", requireAuth, requireSecretaryOrAdmin, (req: any, res: any) => {
-    const days = parseInt(req.body.days || "30", 10);
-    const result = bulkAnonymizeOldBelafsprakenInVault(days);
-    res.json({
-      success: true,
-      message: `${result.anonymizedCount} afgehandelde belafspraken ouder dan ${days} dagen zijn geanonimiseerd conform AVG.`,
-      anonymizedCount: result.anonymizedCount
-    });
-  });
+  // (Belafspraken authenticated, admin, and AVG Art. 17 routes moved to src/server/routes/belafspraakRoutes.ts)
 
   // System & Security: Audit vault segregation and encryption health
   app.get("/api/admin/system/vault-status", requireAuth, requireAdmin, (req: any, res: any) => {
@@ -15377,13 +14946,32 @@ Sitemap: ${baseUrl}/sitemap.xml
     });
   });
 
-  // 4d. Member Dashboard: Post Feedback / Input on a Council Topic
+  // 4d. Member Dashboard: Post Feedback / Input on a Council Topic (paid members only, sanitized response)
   app.post("/api/council/topics/:topicId/member-feedback", requireAuth, async (req: any, res: any) => {
+    const user = req.user;
+    const isPaidMember =
+      user?.role === "admin" ||
+      user?.role === "raadslid" ||
+      user?.role === "bestuur" ||
+      user?.role === "secretaris" ||
+      user?.role === "penningmeester" ||
+      user?.billingStatus === "paid" ||
+      user?.billingStatus === "exempt";
+
+    if (!isPaidMember) {
+      return res.status(403).json({
+        error: "Inbreng op raadstukken is uitsluitend beschikbaar voor actieve leden met voldane contributie.",
+      });
+    }
+
     const { topicId } = req.params;
-    const { feedback, documentId, documentTitle } = req.body;
+    const { feedback, documentId, documentTitle } = req.body || {};
 
     if (!feedback || typeof feedback !== "string" || !feedback.trim()) {
       return res.status(400).json({ error: "Inbreng of feedback mag niet leeg zijn." });
+    }
+    if (feedback.trim().length > 4000) {
+      return res.status(400).json({ error: "Inbreng mag maximaal 4000 tekens bevatten." });
     }
 
     const db = getDb();
@@ -15406,7 +14994,7 @@ Sitemap: ${baseUrl}/sitemap.xml
       documentTitle: documentTitle || null,
       note: feedback.trim(),
       source: "ledenfeedback",
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
     };
 
     topic.notes.push(newFeedbackNote);
@@ -15416,16 +15004,29 @@ Sitemap: ${baseUrl}/sitemap.xml
 
     // Send push notification to assigned council member & fractie admins
     try {
-      await notifyMemberFeedbackSubmitted(db, topic, { id: req.user.id, username: req.user.username, fullName: memberName }, feedback.trim(), saveDb);
+      await notifyMemberFeedbackSubmitted(
+        db,
+        topic,
+        { id: req.user.id, username: req.user.username, fullName: memberName },
+        feedback.trim(),
+        saveDb
+      );
     } catch (pushErr: any) {
       console.warn("[PUSH NOTIFICATIE FOUT LEDENFEEDBACK]:", pushErr?.message);
     }
 
+    // Never return raw topic.notes containing other members' email addresses or internal fractie strategy notes
     return res.json({
       success: true,
-      topic,
+      topic: {
+        id: topic.id,
+        title: topic.title,
+        myFeedback: topic.notes.filter(
+          (n: any) => n.authorUsername === req.user.username && n.source === "ledenfeedback"
+        ),
+      },
       feedback: newFeedbackNote,
-      message: "Uw inbreng is direct doorgestuurd naar de fractie!"
+      message: "Uw inbreng is direct doorgestuurd naar de fractie!",
     });
   });
 
@@ -15795,7 +15396,7 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   });
 
-  app.post("/api/council/toezeggingen/sync", optionalAuth, async (_req: any, res: any) => {
+  app.post("/api/council/toezeggingen/sync", requireAuth, requireCouncilOrAdmin, async (_req: any, res: any) => {
     try {
       const syncResult = await syncSteenwijkerlandToezeggingen({ fetchFullDetails: true });
       const sourceName = "Steenwijkerland iBabs Portaal";
@@ -16639,8 +16240,8 @@ Sitemap: ${baseUrl}/sitemap.xml
   app.get("/api/council/dossiers/missing-files", optionalAuth, handleMissingDocumentsRoute);
   app.get("/api/council/missing-documents", optionalAuth, handleMissingDocumentsRoute);
 
-  // Trigger automated scraper download for missing files
-  app.post("/api/council/dossiers/repair-missing-files", optionalAuth, async (req: any, res: any) => {
+  // Trigger automated scraper download for missing files (strictly council/admin)
+  app.post("/api/council/dossiers/repair-missing-files", requireAuth, requireCouncilOrAdmin, async (req: any, res: any) => {
     try {
       const { files } = req.body || {};
       const result = await startMissingFilesRepair(Array.isArray(files) ? files : undefined);
@@ -16651,8 +16252,8 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   });
 
-  // Get current status of scraper missing files repair
-  app.get("/api/council/dossiers/repair-missing-files/status", optionalAuth, (_req: any, res: any) => {
+  // Get current status of scraper missing files repair (strictly council/admin)
+  app.get("/api/council/dossiers/repair-missing-files/status", requireAuth, requireCouncilOrAdmin, (_req: any, res: any) => {
     try {
       const status = getMissingFilesRepairStatus();
       res.json(status);
@@ -16662,8 +16263,8 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   });
 
-  // Cancel running missing files repair
-  app.post("/api/council/dossiers/repair-missing-files/cancel", optionalAuth, (_req: any, res: any) => {
+  // Cancel running missing files repair (strictly council/admin)
+  app.post("/api/council/dossiers/repair-missing-files/cancel", requireAuth, requireCouncilOrAdmin, (_req: any, res: any) => {
     try {
       const cancelled = cancelMissingFilesRepair();
       res.json({ success: cancelled, message: cancelled ? "Proces geannuleerd" : "Geen actief proces" });
@@ -16672,8 +16273,8 @@ Sitemap: ${baseUrl}/sitemap.xml
     }
   });
 
-  // Repair single missing document on demand
-  app.post("/api/council/dossiers/repair-single-file", optionalAuth, async (req: any, res: any) => {
+  // Repair single missing document on demand (strictly council/admin)
+  app.post("/api/council/dossiers/repair-single-file", requireAuth, requireCouncilOrAdmin, async (req: any, res: any) => {
     try {
       const { filename } = req.body || {};
       if (!filename) {

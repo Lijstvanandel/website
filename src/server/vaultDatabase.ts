@@ -17,6 +17,8 @@ const KNOWN_HISTORICAL_MASTER_KEYS = [
 let vaultSqliteDb: any = null;
 let vaultSaveTimeout: NodeJS.Timeout | null = null;
 let masterEncryptionKey: Buffer | null = null;
+let isPersistingVault = false;
+let pendingVaultPersist = false;
 
 // Sensitive table definitions strictly isolated in the Vault
 export const SENSITIVE_TABLE_NAMES = [
@@ -307,6 +309,12 @@ export async function initVaultDatabase(sqlInstance: any) {
  */
 export function persistVaultSqlite() {
   if (!vaultSqliteDb) return;
+  if (isPersistingVault) {
+    pendingVaultPersist = true;
+    return;
+  }
+  isPersistingVault = true;
+  let tempFile = "";
   try {
     const parentDir = path.dirname(VAULT_SQLITE_FILE);
     if (!fs.existsSync(parentDir)) {
@@ -314,11 +322,24 @@ export function persistVaultSqlite() {
     }
     const data = vaultSqliteDb.export();
     const buffer = Buffer.from(data);
-    const tempFile = `${VAULT_SQLITE_FILE}.tmp`;
+    tempFile = `${VAULT_SQLITE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
     fs.writeFileSync(tempFile, buffer, { mode: 0o600 });
     fs.renameSync(tempFile, VAULT_SQLITE_FILE);
   } catch (err: any) {
     console.error("[CRM-VAULT PERSIST FOUT]:", err);
+    if (tempFile) {
+      try {
+        if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  } finally {
+    isPersistingVault = false;
+    if (pendingVaultPersist) {
+      pendingVaultPersist = false;
+      scheduleVaultPersist();
+    }
   }
 }
 
@@ -350,6 +371,9 @@ export function saveVaultItem(tableName: SensitiveTable, item: any) {
   try {
     const itemId = String(item.id || item.email || item.username || item.key);
     if (!itemId) return;
+    if (tableName === "users" && typeof item === "object" && item !== null) {
+      item.securityUpdatedAt = new Date().toISOString();
+    }
     const encrypted = encryptVaultPayload(item);
     const nowIso = new Date().toISOString();
     vaultSqliteDb.run(
@@ -361,6 +385,58 @@ export function saveVaultItem(tableName: SensitiveTable, item: any) {
   } catch (err) {
     console.error(`[CRM-VAULT SAVE ITEM FOUT] Kon item '${tableName}' niet opslaan:`, err);
   }
+}
+
+/**
+ * Preserve newer authoritative security fields (2FA secrets/recovery codes, TOTP replay step,
+ * tokenVersion, active state, password hash) already persisted in Vault when an older in-memory
+ * db snapshot triggers a full-table saveDb(db).
+ */
+export function mergeAuthoritativeVaultUsers(incomingUsers: any[]): any[] {
+  if (!vaultSqliteDb || !Array.isArray(incomingUsers)) return incomingUsers;
+  const vaultUsers = loadVaultTable("users");
+  if (!Array.isArray(vaultUsers) || vaultUsers.length === 0) return incomingUsers;
+
+  const vaultById = new Map<string, any>();
+  for (const vu of vaultUsers) {
+    const vid = String(vu?.id || vu?.username || vu?.email || "");
+    if (vid) vaultById.set(vid, vu);
+  }
+
+  return incomingUsers.map((incoming) => {
+    if (!incoming || typeof incoming !== "object") return incoming;
+    const uid = String(incoming.id || incoming.username || incoming.email || "");
+    const existing = uid ? vaultById.get(uid) : null;
+    if (!existing) return incoming;
+
+    const merged = { ...incoming };
+    const existingTv = Number(existing.tokenVersion || 1);
+    const incomingTv = Number(incoming.tokenVersion || 1);
+    if (existingTv > incomingTv) {
+      merged.tokenVersion = existingTv;
+    }
+
+    const existingStep = Number(existing.twoFactorLastUsedStep || 0);
+    const incomingStep = Number(incoming.twoFactorLastUsedStep || 0);
+    if (existingStep > incomingStep) {
+      merged.twoFactorLastUsedStep = existingStep;
+    }
+
+    const existingSecMs = existing.securityUpdatedAt ? Date.parse(existing.securityUpdatedAt) : 0;
+    const incomingSecMs = incoming.securityUpdatedAt ? Date.parse(incoming.securityUpdatedAt) : 0;
+    if (Number.isFinite(existingSecMs) && existingSecMs > (Number.isFinite(incomingSecMs) ? incomingSecMs : 0)) {
+      merged.twoFactorEnabled = existing.twoFactorEnabled;
+      merged.twoFactorSecret = existing.twoFactorSecret;
+      merged.twoFactorPendingSecret = existing.twoFactorPendingSecret;
+      merged.twoFactorRecoveryCodes = existing.twoFactorRecoveryCodes;
+      merged.twoFactorEnabledAt = existing.twoFactorEnabledAt;
+      merged.isActive = existing.isActive;
+      merged.password = existing.password;
+      merged.securityUpdatedAt = existing.securityUpdatedAt;
+    }
+
+    return merged;
+  });
 }
 
 /**
