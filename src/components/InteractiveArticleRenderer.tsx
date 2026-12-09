@@ -33,6 +33,42 @@ interface DataProductMeta {
   type?: "map" | "chart" | "data" | "article" | "interactive_article";
 }
 
+const TRUSTED_CROSS_ORIGIN_EMBED_ROOTS = [
+  "onafhankelijksteenwijkerland.nl",
+  "scientiarum.nl",
+];
+
+const TRUSTED_VIDEO_EMBED_HOSTS = new Set([
+  "www.youtube.com",
+  "youtube.com",
+  "www.youtube-nocookie.com",
+  "player.vimeo.com",
+]);
+
+/**
+ * Returns true ONLY for HTTPS cross-origin embeds hosted on trusted first-party subdomains
+ * (e.g. https://brandstofprijs.onafhankelijksteenwijkerland.nl) or trusted video players.
+ * Same-origin URLs (/api/dataproduct/view, /uploads/..., or matching window.location.origin)
+ * ALWAYS return false so uploaded HTML files remain strictly isolated without allow-same-origin.
+ */
+function isTrustedCrossOriginEmbed(rawSrc: string): boolean {
+  if (!rawSrc || !rawSrc.startsWith("https://")) return false;
+  try {
+    const parsed = new URL(rawSrc);
+    if (parsed.protocol !== "https:") return false;
+    if (typeof window !== "undefined" && parsed.origin === window.location.origin) {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (TRUSTED_VIDEO_EMBED_HOSTS.has(host)) return true;
+    return TRUSTED_CROSS_ORIGIN_EMBED_ROOTS.some(
+      (root) => host === root || host.endsWith(`.${root}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
 // Subcomponent: Individual interactive Folium map / Plotly chart / Pandas dataproduct card
 export const InteractiveDataProductEmbed: React.FC<DataProductMeta> = ({
   src,
@@ -62,6 +98,12 @@ export const InteractiveDataProductEmbed: React.FC<DataProductMeta> = ({
     }
     return clean;
   }, [src]);
+
+  const iframeSandbox = useMemo(() => {
+    return isTrustedCrossOriginEmbed(effectiveSrc)
+      ? "allow-scripts allow-same-origin allow-popups allow-forms allow-popups-to-escape-sandbox"
+      : "allow-scripts allow-popups allow-forms";
+  }, [effectiveSrc]);
 
   // Auto-detect if it's a map or a chart based on name/url
   const isMap =
@@ -242,7 +284,8 @@ export const InteractiveDataProductEmbed: React.FC<DataProductMeta> = ({
                 onLoad={handleIframeLoad}
                 scrolling="auto"
                 className="w-full h-full border-0 overflow-auto"
-                sandbox="allow-scripts allow-popups allow-forms"
+                sandbox={iframeSandbox}
+                allow={isTrustedCrossOriginEmbed(effectiveSrc) ? "geolocation; fullscreen" : undefined}
                 loading="lazy"
               />
             </>
@@ -352,7 +395,8 @@ export const InteractiveDataProductEmbed: React.FC<DataProductMeta> = ({
               src={effectiveSrc}
               title={title || "Dataproduct Fullscreen"}
               className="w-full h-full border-0"
-              sandbox="allow-scripts allow-popups allow-forms"
+              sandbox={iframeSandbox}
+              allow={isTrustedCrossOriginEmbed(effectiveSrc) ? "geolocation; fullscreen" : undefined}
             />
           </div>
         </div>
@@ -763,9 +807,20 @@ export const InteractiveArticleRenderer: React.FC<InteractiveArticleRendererProp
                 el.remove();
                 return;
               }
-              // Strictly isolate embedded iframes (no allow-same-origin)
-              el.setAttribute("sandbox", "allow-scripts allow-popups allow-forms");
-              el.setAttribute("referrerpolicy", "no-referrer");
+              // Strictly isolate uploaded / same-origin iframes (NEVER allow-same-origin).
+              // For cross-origin first-party subdomain embeds (e.g. brandstofprijs.onafhankelijksteenwijkerland.nl),
+              // the browser Same-Origin Policy + host-only HttpOnly cookies already isolate the main site's session,
+              // while allow-same-origin lets the embedded dashboard use its own storage, API calls and geolocation.
+              if (isTrustedCrossOriginEmbed(rawSrc)) {
+                el.setAttribute(
+                  "sandbox",
+                  "allow-scripts allow-same-origin allow-popups allow-forms allow-popups-to-escape-sandbox"
+                );
+                el.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+              } else {
+                el.setAttribute("sandbox", "allow-scripts allow-popups allow-forms");
+                el.setAttribute("referrerpolicy", "no-referrer");
+              }
               el.setAttribute("loading", "lazy");
 
               // Normalize overflowing percentage widths (e.g. width="150%") to 100% for mobile safety

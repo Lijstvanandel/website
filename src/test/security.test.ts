@@ -544,18 +544,26 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
     if (closeServer) await closeServer();
   });
 
-  it("strictly rejects wildcards, untrusted .run.app, prefix spoofing, fragments, and credentials", () => {
+  it("strictly rejects wildcards, untrusted .run.app, prefix spoofing, fragments, credentials, non-HTTPS, and non-standard ports", () => {
     expect(isAllowedRedirectUri("https://*.onafhankelijksteenwijkerland.nl/callback")).toBe(false);
     expect(isAllowedRedirectUri("https://attacker.run.app/callback")).toBe(false);
     expect(isAllowedRedirectUri("https://onafhankelijksteenwijkerland.nl.evil.com/callback")).toBe(false);
+    expect(isAllowedRedirectUri("https://notonafhankelijksteenwijkerland.nl/callback")).toBe(false);
+    expect(isAllowedRedirectUri("http://brandstofprijs.onafhankelijksteenwijkerland.nl/callback")).toBe(false);
+    expect(isAllowedRedirectUri("https://brandstofprijs.onafhankelijksteenwijkerland.nl:8443/callback")).toBe(false);
     expect(isAllowedRedirectUri("https://radar.onafhankelijksteenwijkerland.nl/callback#frag")).toBe(false);
     expect(isAllowedRedirectUri("https://user:pass@radar.onafhankelijksteenwijkerland.nl/callback")).toBe(false);
     expect(isAllowedSsoOrigin("https://*.onafhankelijksteenwijkerland.nl")).toBe(false);
     expect(isAllowedSsoOrigin("https://evil.run.app")).toBe(false);
+    expect(isAllowedSsoOrigin("https://onafhankelijksteenwijkerland.nl.evil.com")).toBe(false);
 
-    // Exact allowlisted first-party origins are accepted
+    // Valid first-party HTTPS origins & subdomains (including brandstofprijs & new dashboards) are accepted
     expect(isAllowedRedirectUri("https://radar.onafhankelijksteenwijkerland.nl/callback")).toBe(true);
+    expect(isAllowedRedirectUri("https://brandstofprijs.onafhankelijksteenwijkerland.nl/callback")).toBe(true);
+    expect(isAllowedRedirectUri("https://nieuw-dashboard.onafhankelijksteenwijkerland.nl/auth/callback")).toBe(true);
     expect(isAllowedSsoOrigin("https://radar.onafhankelijksteenwijkerland.nl")).toBe(true);
+    expect(isAllowedSsoOrigin("https://brandstofprijs.onafhankelijksteenwijkerland.nl")).toBe(true);
+    expect(isAllowedSsoOrigin("https://nieuw-dashboard.onafhankelijksteenwijkerland.nl")).toBe(true);
   });
 
   it("requires exact redirect_uri match and single-use consumption for authorization codes", () => {
@@ -605,7 +613,7 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
     expect(secondUse.ok).toBe(false);
   });
 
-  it("rejects wildcard redirect_uri on /api/sso/client-info and accepts exact allowlisted URI", async () => {
+  it("rejects wildcard redirect_uri on /api/sso/client-info and accepts first-party subdomain URIs & CORS", async () => {
     const bad = await rawRequest(
       baseUrl,
       "GET",
@@ -621,6 +629,26 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
     );
     expect(good.status).toBe(200);
     expect(good.json?.allowed).toBe(true);
+
+    const brandstof = await rawRequest(
+      baseUrl,
+      "GET",
+      "/api/sso/client-info?client_id=brandstofprijs&redirect_uri=https://brandstofprijs.onafhankelijksteenwijkerland.nl/callback"
+    );
+    expect(brandstof.status).toBe(200);
+    expect(brandstof.json?.allowed).toBe(true);
+
+    const corsAllowed = await rawRequest(baseUrl, "OPTIONS", "/api/auth/userinfo", {
+      headers: { Origin: "https://brandstofprijs.onafhankelijksteenwijkerland.nl" },
+    });
+    expect(corsAllowed.headers["access-control-allow-origin"]).toBe(
+      "https://brandstofprijs.onafhankelijksteenwijkerland.nl"
+    );
+
+    const corsBlocked = await rawRequest(baseUrl, "OPTIONS", "/api/auth/userinfo", {
+      headers: { Origin: "https://evil.example" },
+    });
+    expect(corsBlocked.headers["access-control-allow-origin"]).toBeUndefined();
   });
 
   it("rejects pre-auth 2fa_challenge tokens in verifySsoOrPortalAccessToken", () => {

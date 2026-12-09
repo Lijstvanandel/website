@@ -140,6 +140,11 @@ const KNOWN_CLIENTS: Record<string, Omit<SsoClientInfo, "clientId">> = {
     description: "Dataproduct voor verkeersknelpunten en incidentanalyses.",
     firstParty: true,
   },
+  brandstofprijs: {
+    name: "Brandstofprijzen Steenwijkerland",
+    description: "Actueel overzicht en vergelijking van brandstofprijzen in Steenwijkerland.",
+    firstParty: true,
+  },
 };
 
 const PRIMARY_KNOWN_CLIENT_IDS = [
@@ -149,6 +154,7 @@ const PRIMARY_KNOWN_CLIENT_IDS = [
   "mobiliteit",
   "landbouw",
   "verkeersveiligheid",
+  "brandstofprijs",
 ];
 
 let cachedKeypair: StoredRsaKeypair | null = null;
@@ -297,6 +303,7 @@ const EXACT_FIRST_PARTY_SSO_HOSTS = new Set<string>([
   "mobiliteit.onafhankelijksteenwijkerland.nl",
   "landbouw.onafhankelijksteenwijkerland.nl",
   "verkeersveiligheid.onafhankelijksteenwijkerland.nl",
+  "brandstofprijs.onafhankelijksteenwijkerland.nl",
   "data.onafhankelijksteenwijkerland.nl",
   "vliegverkeer.scientiarum.nl",
   "radar.scientiarum.nl",
@@ -305,8 +312,45 @@ const EXACT_FIRST_PARTY_SSO_HOSTS = new Set<string>([
   "mobiliteit.scientiarum.nl",
   "landbouw.scientiarum.nl",
   "verkeersveiligheid.scientiarum.nl",
+  "brandstofprijs.scientiarum.nl",
   "data.scientiarum.nl",
 ]);
+
+const FIRST_PARTY_ROOT_DOMAINS = ["onafhankelijksteenwijkerland.nl", "scientiarum.nl"];
+const VALID_DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Validates that a hostname belongs strictly to one of the party's own root domains
+ * (apex or valid DNS subdomain) over standard HTTPS (no wildcards, no prefix spoofing,
+ * no non-standard ports).
+ */
+function isAllowedFirstPartyHttpsHost(hostname: string, port: string): boolean {
+  if (!hostname || hostname.includes("*")) return false;
+  if (port && port !== "443") return false;
+  const normalized = hostname.toLowerCase();
+  const labels = normalized.split(".");
+  if (labels.length < 2 || labels.some((label) => !VALID_DNS_LABEL_RE.test(label))) {
+    return false;
+  }
+
+  const allowedRoots = new Set<string>(FIRST_PARTY_ROOT_DOMAINS);
+  const configuredPrimary = (process.env.PRIMARY_DOMAIN || "").trim().toLowerCase();
+  if (
+    configuredPrimary &&
+    !configuredPrimary.includes("*") &&
+    !configuredPrimary.includes("/") &&
+    configuredPrimary.includes(".")
+  ) {
+    allowedRoots.add(configuredPrimary.replace(/^www\./, ""));
+  }
+
+  for (const root of allowedRoots) {
+    if (normalized === root || normalized.endsWith(`.${root}`)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function buildExactAllowedOriginSet(): Set<string> {
   const origins = new Set<string>();
@@ -397,7 +441,10 @@ export function isAllowedSsoOrigin(originOrUrl?: string | null): boolean {
     }
 
     const exactOrigin = parsed.origin.toLowerCase();
-    return buildExactAllowedOriginSet().has(exactOrigin);
+    return (
+      buildExactAllowedOriginSet().has(exactOrigin) ||
+      isAllowedFirstPartyHttpsHost(hostname, parsed.port)
+    );
   } catch {
     return false;
   }
@@ -407,7 +454,8 @@ export function isAllowedSsoOrigin(originOrUrl?: string | null): boolean {
  * Validates redirect_uri strictly with NO wildcard support:
  * - Rejects wildcards, embedded credentials, URL fragments (#), and non-HTTPS schemes (except dev localhost)
  * - If SSO_ALLOWED_REDIRECT_URIS is set, requires an EXACT origin+pathname match
- * - Otherwise requires an EXACT match against the explicit first-party origin allowlist (no wildcard subdomains)
+ * - Otherwise requires either an exact match in the configured origin allowlist OR a valid
+ *   first-party HTTPS subdomain of onafhankelijksteenwijkerland.nl / scientiarum.nl
  */
 export function isAllowedRedirectUri(redirectUri?: string | null): boolean {
   if (!redirectUri || typeof redirectUri !== "string") return false;
@@ -436,7 +484,10 @@ export function isAllowedRedirectUri(redirectUri?: string | null): boolean {
       return explicitRedirectUris.has(normalizedKey);
     }
 
-    return buildExactAllowedOriginSet().has(parsed.origin.toLowerCase());
+    return (
+      buildExactAllowedOriginSet().has(parsed.origin.toLowerCase()) ||
+      isAllowedFirstPartyHttpsHost(hostname, parsed.port)
+    );
   } catch {
     return false;
   }
