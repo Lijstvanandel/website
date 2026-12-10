@@ -502,6 +502,7 @@ export function scheduleVaultPersist() {
 }
 
 const vaultTableSignatures = new Map<string, string>();
+const undecryptableVaultTables = new Set<string>();
 
 function computeVaultSignature(data: any): string {
   if (!data) return "null";
@@ -608,7 +609,7 @@ export function deleteVaultItem(tableName: SensitiveTable, itemId: string) {
 
 /**
  * Load array records from a sensitive table, decrypting on the fly.
- * Automatically purges unrecoverable corrupted/obsolete rows if detected.
+ * NEVER auto-deletes undecryptable rows (protects data if a master key path is temporarily misconfigured).
  */
 export function loadVaultTable(tableName: SensitiveTable): any[] {
   if (!vaultSqliteDb) return [];
@@ -629,15 +630,12 @@ export function loadVaultTable(tableName: SensitiveTable): any[] {
       }
 
       if (invalidIds.length > 0) {
-        console.warn(`[CRM-VAULT HERSTEL] ${invalidIds.length} verouderde onleesbare records opgeschoond uit tabel '${tableName}'`);
-        try {
-          for (const invId of invalidIds) {
-            vaultSqliteDb.run(`DELETE FROM ${tableName} WHERE id = ?`, [invId]);
-          }
-          scheduleVaultPersist();
-        } catch (_purgeErr) {
-          // ignore
-        }
+        undecryptableVaultTables.add(tableName);
+        console.error(
+          `[CRM-VAULT WAARSCHUWING] ${invalidIds.length} versleutelde records in '${tableName}' konden niet worden ontsleuteld met de huidige sleutel(s). Records worden BEWAARD op schijf — controleer CRM_VAULT_ENCRYPTION_KEY en .vault_master.key!`
+        );
+      } else {
+        undecryptableVaultTables.delete(tableName);
       }
 
       vaultTableSignatures.set(tableName, computeVaultSignature(records));
@@ -650,8 +648,9 @@ export function loadVaultTable(tableName: SensitiveTable): any[] {
 }
 
 /**
- * Save array records to a sensitive table with AES-256-GCM encryption at rest
- * Skips execution completely if table content hasn't changed
+ * Save array records to a sensitive table with AES-256-GCM encryption at rest.
+ * Skips execution completely if table content hasn't changed.
+ * Never wipes undecryptable rows when a key mismatch was detected on this table.
  */
 export function saveVaultTable(tableName: SensitiveTable, items: any[]) {
   if (!vaultSqliteDb || !Array.isArray(items)) return;
@@ -662,8 +661,11 @@ export function saveVaultTable(tableName: SensitiveTable, items: any[]) {
   }
 
   try {
+    const preserveUndecryptable = undecryptableVaultTables.has(tableName);
     vaultSqliteDb.run("BEGIN TRANSACTION;");
-    vaultSqliteDb.run(`DELETE FROM ${tableName};`);
+    if (!preserveUndecryptable) {
+      vaultSqliteDb.run(`DELETE FROM ${tableName};`);
+    }
 
     const nowIso = new Date().toISOString();
     for (const item of items) {
@@ -672,7 +674,7 @@ export function saveVaultTable(tableName: SensitiveTable, items: any[]) {
       const encrypted = encryptVaultPayload(item);
 
       vaultSqliteDb.run(
-        `INSERT INTO ${tableName} (id, ciphertext, iv, authTag, updatedAt) VALUES (?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO ${tableName} (id, ciphertext, iv, authTag, updatedAt) VALUES (?, ?, ?, ?, ?)`,
         [itemId, encrypted.ciphertext, encrypted.iv, encrypted.authTag, nowIso]
       );
     }
