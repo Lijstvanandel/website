@@ -85,6 +85,7 @@ export default function AgendaDetail() {
   const [notFound, setNotFound] = useState<boolean>(false);
   const [isAttending, setIsAttending] = useState<boolean>(false);
   const [ticketCode, setTicketCode] = useState<string | null>(null);
+  const [ticketAccessToken, setTicketAccessToken] = useState<string | null>(null);
   const [shareDialogOpen, setShareDialogOpen] = useState<boolean>(false);
   const [submittingRegistration, setSubmittingRegistration] = useState<boolean>(false);
 
@@ -179,6 +180,7 @@ export default function AgendaDetail() {
       if (res.ok) {
         setIsAttending(true);
         if (data.ticketCode) setTicketCode(data.ticketCode);
+        if (data.accessToken) setTicketAccessToken(data.accessToken);
         if (data.locationStatus) {
           setEvent((prev) =>
             prev
@@ -265,6 +267,7 @@ export default function AgendaDetail() {
         });
         setIsAttending(true);
         setTicketCode(data.ticketCode);
+        if (data.accessToken) setTicketAccessToken(data.accessToken);
         if (data.locationStatus) {
           setEvent((prev) =>
             prev
@@ -299,10 +302,17 @@ export default function AgendaDetail() {
     try {
       let res;
       if (ticketCode) {
-        res = await fetch(`/api/tickets/${ticketCode}/cancel`, {
+        const cancelHeaders: Record<string, string> = { "Content-Type": "application/json" };
+        if (token) cancelHeaders["Authorization"] = `Bearer ${token}`;
+        res = await fetch(`/api/tickets/${encodeURIComponent(ticketCode)}/cancel`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ reason: fullReason }),
+          credentials: "include",
+          headers: cancelHeaders,
+          body: JSON.stringify({
+            reason: fullReason,
+            token: ticketAccessToken || undefined,
+            confirmEmail: guestEmail.trim() || undefined,
+          }),
         });
       } else if (isAuthenticated) {
         res = await fetch(`/api/events/${event.id}/unattend`, {
@@ -632,7 +642,7 @@ export default function AgendaDetail() {
                   <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                     {ticketCode && (
                       <Link
-                        to={`/ticket/${ticketCode}`}
+                        to={`/ticket/${ticketCode}${ticketAccessToken ? `?token=${encodeURIComponent(ticketAccessToken)}` : ""}`}
                         className="inline-flex items-center justify-center px-5 py-2.5 rounded-full bg-accent text-accent-foreground hover:bg-accent/90 text-xs font-semibold shadow-sm transition-all"
                       >
                         <QrCode className="w-4 h-4 mr-1.5" /> Bekijk uw QR-Ticket
@@ -760,7 +770,7 @@ export default function AgendaDetail() {
                     </p>
                     <div className="pt-2 flex flex-wrap items-center gap-3">
                       <Link
-                        to={`/ticket/${guestRegistrationSuccess.ticketCode}`}
+                        to={guestRegistrationSuccess.ticketUrl || `/ticket/${guestRegistrationSuccess.ticketCode}${ticketAccessToken ? `?token=${encodeURIComponent(ticketAccessToken)}` : ""}`}
                         className="inline-flex items-center justify-center px-6 py-2.5 rounded-full bg-accent text-accent-foreground hover:bg-accent/90 font-semibold text-xs shadow-sm transition-all"
                       >
                         <QrCode className="w-4 h-4 mr-2" /> Direct digitaal ticket openen

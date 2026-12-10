@@ -46,6 +46,8 @@ interface TicketData {
   checkedIn?: boolean;
   checkedInAt?: string;
   qrCodeDataUrl: string;
+  isAuthorizedHolder?: boolean;
+  requiresEmailVerificationForCancel?: boolean;
   event: {
     id: string;
     title: string;
@@ -67,9 +69,33 @@ interface TicketData {
   };
 }
 
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function getStoredAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  try {
+    const authToken = localStorage.getItem("auth_token") || localStorage.getItem("token");
+    if (authToken) {
+      headers["Authorization"] = `Bearer ${authToken}`;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return headers;
+}
+
 export default function TicketView() {
   const { code } = useParams<{ code: string }>();
   const [searchParams] = useSearchParams();
+  const accessToken = searchParams.get("token") || "";
+  const sessionId = searchParams.get("session_id") || "";
   const [ticket, setTicket] = useState<TicketData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +103,7 @@ export default function TicketView() {
   // Afmelden dialoog
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
+  const [confirmEmail, setConfirmEmail] = useState("");
   const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
@@ -90,7 +117,14 @@ export default function TicketView() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/tickets/${encodeURIComponent(code)}`);
+      const qs = new URLSearchParams();
+      if (accessToken) qs.set("token", accessToken);
+      if (sessionId) qs.set("session_id", sessionId);
+      const querySuffix = qs.toString() ? `?${qs.toString()}` : "";
+      const res = await fetch(`/api/tickets/${encodeURIComponent(code)}${querySuffix}`, {
+        credentials: "include",
+        headers: getStoredAuthHeaders(),
+      });
       if (res.ok) {
         const data = await safeJson(res, null);
         if (data) {
@@ -111,22 +145,35 @@ export default function TicketView() {
 
   useEffect(() => {
     loadTicket();
-  }, [code]);
+  }, [code, accessToken, sessionId]);
 
   const handleCancelTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!code) return;
+    if (ticket?.requiresEmailVerificationForCancel && !confirmEmail.trim()) {
+      toast.error("Vul het e-mailadres in waarmee dit ticket is aangevraagd ter bevestiging.");
+      return;
+    }
     setCancelling(true);
     try {
       const res = await fetch(`/api/tickets/${encodeURIComponent(code)}/cancel`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason: cancelReason }),
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          ...getStoredAuthHeaders(),
+        },
+        body: JSON.stringify({
+          reason: cancelReason,
+          token: accessToken || undefined,
+          confirmEmail: confirmEmail.trim() || undefined,
+        }),
       });
       const data = await safeJson(res, {});
       if (res.ok) {
         toast.success(data.message || "Aanmelding succesvol geannuleerd.");
         setCancelOpen(false);
+        setConfirmEmail("");
         loadTicket();
       } else {
         toast.error(data.error || "Afmelden mislukt");
@@ -182,7 +229,7 @@ export default function TicketView() {
 <html lang="nl">
 <head>
   <meta charset="utf-8">
-  <title>Ticket #${ticket.ticketCode} - ${event.title}</title>
+  <title>Ticket #${escapeHtml(ticket.ticketCode)} - ${escapeHtml(event.title)}</title>
   <style>
     @page {
       size: A4 portrait;
@@ -357,31 +404,31 @@ export default function TicketView() {
     <div class="ticket-header">
       <div class="badge-row">
         <span class="badge">Digitaal Toegangsticket</span>
-        <span class="ticket-code">#${ticket.ticketCode}</span>
+        <span class="ticket-code">#${escapeHtml(ticket.ticketCode)}</span>
       </div>
-      <h1>${event.title}</h1>
-      ${event.ticketNotes ? `<div class="event-notes">${event.ticketNotes}</div>` : ""}
+      <h1>${escapeHtml(event.title)}</h1>
+      ${event.ticketNotes ? `<div class="event-notes">${escapeHtml(event.ticketNotes)}</div>` : ""}
       <div class="datetime">
-        Datum: ${event.date} &bull; Aanvang: ${event.startTime || "19:30"}${event.endTime ? ` – ${event.endTime}` : ""}
+        Datum: ${escapeHtml(event.date)} &bull; Aanvang: ${escapeHtml(event.startTime || "19:30")}${event.endTime ? ` – ${escapeHtml(event.endTime)}` : ""}
       </div>
     </div>
     <div class="ticket-body">
       <div class="grid">
         <div class="box">
           <div class="box-label">Bezoeker</div>
-          <div class="box-val">${ticket.fullName}</div>
-          <div class="box-sub">${ticket.email}</div>
+          <div class="box-val">${escapeHtml(ticket.fullName)}</div>
+          <div class="box-sub">${escapeHtml(ticket.email)}</div>
         </div>
         <div class="box">
           <div class="box-label">Locatie & Adres</div>
-          <div class="box-val">${eventAddress}</div>
+          <div class="box-val">${escapeHtml(eventAddress)}</div>
           <div class="box-sub">${locationStatus.isReleased ? "Geverifieerde tickethouder" : "Adres wordt 12u voor aanvang vrijgegeven"}</div>
         </div>
       </div>
       <div class="qr-section">
         <div class="qr-box">
-          ${ticket.qrCodeDataUrl ? `<img src="${ticket.qrCodeDataUrl}" class="qr-img" alt="QR Code" />` : ""}
-          <div class="qr-code-label">#${ticket.ticketCode}</div>
+          ${ticket.qrCodeDataUrl ? `<img src="${escapeHtml(ticket.qrCodeDataUrl)}" class="qr-img" alt="QR Code" />` : ""}
+          <div class="qr-code-label">#${escapeHtml(ticket.ticketCode)}</div>
         </div>
         <div class="instructions">
           Toon deze QR-code bij aankomst vanaf uw smartphone of neem deze afgedrukte pagina mee.<br>
@@ -712,6 +759,25 @@ export default function TicketView() {
           </DialogHeader>
 
           <form onSubmit={handleCancelTicket} className="space-y-4">
+            {ticket.requiresEmailVerificationForCancel && (
+              <div>
+                <label className="text-xs font-semibold block mb-1">
+                  Bevestig uw e-mailadres *
+                </label>
+                <Input
+                  type="email"
+                  required
+                  value={confirmEmail}
+                  onChange={(e) => setConfirmEmail(e.target.value)}
+                  placeholder="naam@voorbeeld.nl"
+                  className="text-xs"
+                />
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  Ter beveiliging vragen wij het e-mailadres waarmee dit ticket is aangevraagd (of open de persoonlijke link uit uw bevestigingsmail).
+                </p>
+              </div>
+            )}
+
             <div>
               <label className="text-xs font-semibold block mb-1">
                 Reden van verhindering (optioneel, voor onze analyse)

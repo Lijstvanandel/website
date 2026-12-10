@@ -181,11 +181,13 @@ export function buildTicketEmailHtml(params: {
   releaseDate: Date;
   origin: string;
   qrCodeCidOrDataUrl: string;
+  accessToken?: string;
 }): string {
-  const { ticket, event, isLocationReleased, releaseDate, origin, qrCodeCidOrDataUrl } = params;
+  const { ticket, event, isLocationReleased, releaseDate, origin, qrCodeCidOrDataUrl, accessToken } = params;
 
-  const ticketUrl = `${origin}/ticket/${ticket.ticketCode}`;
-  const cancelUrl = `${origin}/ticket/${ticket.ticketCode}?action=cancel`;
+  const tokenQuery = accessToken ? `token=${encodeURIComponent(accessToken)}` : "";
+  const ticketUrl = `${origin}/ticket/${ticket.ticketCode}${tokenQuery ? `?${tokenQuery}` : ""}`;
+  const cancelUrl = `${origin}/ticket/${ticket.ticketCode}?action=cancel${tokenQuery ? `&${tokenQuery}` : ""}`;
 
   const bannerImg = event.thumbnailUrl
     ? (event.thumbnailUrl.startsWith("http") ? event.thumbnailUrl : `${origin}${event.thumbnailUrl}`)

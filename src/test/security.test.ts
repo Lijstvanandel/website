@@ -70,6 +70,16 @@ import {
   getAvgRetentionConfig,
   shouldRunAvgRetentionOnThisWorker,
 } from "../server/avgRetentionService.js";
+import { registerAllDomainRoutes } from "../server/routes/registerAllRoutes.js";
+import type { ServerRouteContext } from "../server/serverContext.js";
+import {
+  createTicketAccessToken,
+  verifyTicketAccessToken,
+  maskEmailForPublicTicket,
+  maskPhoneForPublicTicket,
+  evaluateTicketAuthorization,
+} from "../server/ticketSecurity.js";
+import { signFederationRequest } from "../server/partnerFederation.js";
 
 /**
  * Lightweight local HTTP test helper using Node's built-in http module
@@ -1554,4 +1564,629 @@ describe("Security: Turnstile hostname validation, SSO revocation & CORS, Belafs
     expect(publicEntry?.message).toBe("Succes met de verkiezingen!");
   });
 });
+
+describe("Security: Full 18-Router Auth/RBAC Route-Table Guardrail & Ticket/Federation/Council IDOR Hardening", () => {
+  const testJwtSecret = crypto.randomBytes(32).toString("hex");
+  const partnerSecret = crypto.randomBytes(24).toString("hex");
+  const prevPartnerSitesEnv = process.env.PARTNER_SITES_JSON;
+  const prevPartnerSecretEnv = process.env.PARTNER_FEDERATION_SECRET;
+
+  const adminUser: any = {
+    id: "rt-admin-1",
+    username: "rt_admin",
+    email: "admin@osl.nl",
+    fullName: "Route Test Admin",
+    role: "admin",
+    isActive: true,
+    isFullMember: true,
+    isLid: true,
+    billingStatus: "exempt",
+    tokenVersion: 1,
+  };
+
+  const councilUser: any = {
+    id: "rt-raadslid-1",
+    username: "rt_raadslid",
+    email: "raadslid@osl.nl",
+    fullName: "Route Test Raadslid",
+    role: "raadslid",
+    isActive: true,
+    isFullMember: true,
+    isLid: true,
+    billingStatus: "paid",
+    tokenVersion: 1,
+  };
+
+  const memberA: any = {
+    id: "rt-member-a",
+    username: "jan_lid",
+    email: "jan.a@osl.nl",
+    fullName: "Jan Lid A",
+    role: "member",
+    isActive: true,
+    isFullMember: true,
+    isLid: true,
+    billingStatus: "paid",
+    tokenVersion: 1,
+  };
+
+  const memberB: any = {
+    id: "rt-member-b",
+    username: "piet_lid",
+    email: "piet.b@osl.nl",
+    fullName: "Piet Lid B",
+    role: "member",
+    isActive: true,
+    isFullMember: true,
+    isLid: true,
+    billingStatus: "paid",
+    tokenVersion: 1,
+  };
+
+  const memberReusedUsername: any = {
+    id: "rt-member-reused-id",
+    username: "jan_lid",
+    email: "nieuwe.jan@osl.nl",
+    fullName: "Nieuwe Jan (hergebruikte gebruikersnaam)",
+    role: "member",
+    isActive: true,
+    isFullMember: true,
+    isLid: true,
+    billingStatus: "paid",
+    tokenVersion: 1,
+  };
+
+  const mockDb: any = {
+    users: [adminUser, councilUser, memberA, memberB, memberReusedUsername],
+    events: [
+      {
+        id: "evt-local-private",
+        title: "Lokale OSL Ledenbijeenkomst",
+        date: "2027-05-15",
+        startTime: "19:30",
+        endTime: "21:30",
+        address: "Markt 1, 8331 Steenwijk",
+        isPublic: true,
+        isPublished: true,
+        shareWithPartners: false,
+        attendees: ["rt-member-a"],
+      },
+      {
+        id: "evt-shared-partner",
+        title: "Gezamenlijke Partner Bijeenkomst",
+        date: "2027-06-20",
+        startTime: "20:00",
+        address: "Kerkplein 5, 8331 Steenwijk",
+        isPublic: true,
+        isPublished: true,
+        shareWithPartners: true,
+        attendees: [],
+      },
+    ],
+    eventTickets: [
+      {
+        id: "internal-ticket-id-guest-1",
+        ticketCode: "OSL-AB12CD34",
+        eventId: "evt-local-private",
+        userId: null,
+        fullName: "Gert Gast",
+        email: "gert.gast@example.nl",
+        phone: "0612345678",
+        isMember: false,
+        registeredAt: new Date().toISOString(),
+        price: 0,
+        paid: true,
+        status: "active",
+        stripeSessionId: "cs_live_secret_session_should_not_leak",
+      },
+      {
+        id: "internal-ticket-id-member-1",
+        ticketCode: "OSL-MEM98765",
+        eventId: "evt-local-private",
+        userId: "rt-member-a",
+        fullName: "Jan Lid A",
+        email: "jan.a@osl.nl",
+        phone: "0687654321",
+        isMember: true,
+        registeredAt: new Date().toISOString(),
+        price: 0,
+        paid: true,
+        status: "active",
+      },
+    ],
+    councilAgendaTopics: [
+      {
+        id: "topic-idor-1",
+        title: "Woningbouw Steenwijk-West",
+        status: "open",
+        isArchived: false,
+        notes: [
+          {
+            id: "fb-1",
+            author: "Jan Lid A",
+            authorName: "Jan Lid A",
+            authorUsername: "jan_lid",
+            authorUserId: "rt-member-a",
+            note: "Belangrijk punt over betaalbaarheid.",
+            source: "ledenfeedback",
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      },
+    ],
+    fractieleden: [],
+    news: [],
+    videos: [],
+    podcasts: [],
+    documents: [],
+    donations: [],
+    belafspraken: [],
+    stellingen: [],
+    wijken: [],
+    speerpunten: [],
+    faqs: [],
+    vacatures: [],
+    stemgedrag: [],
+  };
+
+  let app: express.Application;
+  let auth: ReturnType<typeof createAuthMiddleware>;
+  let baseUrl = "";
+  let closeServer: (() => Promise<void>) | null = null;
+
+  beforeAll(async () => {
+    process.env.PARTNER_FEDERATION_SECRET = partnerSecret;
+    process.env.PARTNER_SITES_JSON = JSON.stringify([
+      {
+        id: "partner-test-site",
+        name: "Partner Test",
+        url: "https://partner.onafhankelijksteenwijkerland.nl",
+        secret: partnerSecret,
+      },
+    ]);
+
+    app = express();
+    app.use(
+      express.json({
+        verify: (req: any, _res, buf) => {
+          req.rawBody = buf;
+        },
+      })
+    );
+
+    auth = createAuthMiddleware({
+      getDb: () => mockDb,
+      jwtSecret: testJwtSecret,
+    });
+
+    const noopMiddleware: express.RequestHandler = (_req, _res, next) => next();
+    const dummyMulter: any = {
+      single: () => noopMiddleware,
+      array: () => noopMiddleware,
+      fields: () => noopMiddleware,
+      any: () => noopMiddleware,
+    };
+
+    let cacheCleared: string | null = null;
+    let systemSynced: string | null = null;
+
+    const testCtx: ServerRouteContext = {
+      getDb: () => mockDb,
+      saveDb: () => {},
+      jwtSecret: testJwtSecret,
+      dbFile: path.join(process.cwd(), "database.sqlite"),
+      appDir: process.cwd(),
+      getSafeSharp: async () => null,
+      getStripe: () => null,
+      resolveRequestOrigin: () => "http://127.0.0.1",
+      sendTransactionalEmail: async () => ({ success: true }),
+      sendEmailViaSMTP: async () => ({ success: true }),
+      execPromise: async () => ({ stdout: "", stderr: "" }),
+      upload: dummyMulter,
+      privateDocumentUpload: dummyMulter,
+      uploadDossierDocs: dummyMulter,
+      uploadDossierThumbnail: dummyMulter,
+      uploadResearchFile: dummyMulter,
+      uploadChunkMulter: dummyMulter,
+      syncFileAcrossUploadDirs: () => {},
+      mirrorUploadToDist: () => {},
+      uploadsPath: path.join(process.cwd(), "public", "uploads"),
+      distUploadsPath: path.join(process.cwd(), "dist", "uploads"),
+      staticUploadsOptions: {},
+      dataproductSandboxCsp: "sandbox allow-scripts; default-src 'none'",
+      requireAuth: auth.requireAuth,
+      requireAdmin: auth.requireAdmin,
+      requireTreasurerOrAdmin: auth.requireTreasurerOrAdmin,
+      requireSecretaryOrAdmin: auth.requireSecretaryOrAdmin,
+      requireChairmanOrAdmin: auth.requireChairmanOrAdmin,
+      requireBoardOrAdmin: auth.requireBoardOrAdmin,
+      requireVolunteerOrAdmin: auth.requireVolunteerOrAdmin,
+      requireKeyUserOrAdmin: auth.requireKeyUserOrAdmin,
+      requireCouncilOrAdmin: auth.requireCouncilOrAdmin,
+      optionalAuth: auth.optionalAuth,
+      requirePodcastsEnabled: noopMiddleware,
+      requireNewsletterEnabled: noopMiddleware,
+      requireSsoEnabled: noopMiddleware,
+      requireCouncilAuditEnabled: noopMiddleware,
+      realIpKeyGenerator: () => "127.0.0.1",
+      captchaChallengeLimiter: noopMiddleware,
+      belafspraakLimiter: noopMiddleware,
+      contactLimiter: noopMiddleware,
+      articleErrorLimiter: noopMiddleware,
+      loginLimiter: noopMiddleware,
+      forgotPasswordLimiter: noopMiddleware,
+      registerLimiter: noopMiddleware,
+      newsletterLimiter: noopMiddleware,
+      computeMembershipDetails: (u) => ({
+        isFullMember: Boolean(u?.isFullMember),
+        isLid: Boolean(u?.isLid),
+        membershipState: u?.isFullMember ? "active" : "unpaid",
+        hoursRemaining24h: 0,
+        activatedAt: null,
+        membershipNotice: "",
+      }),
+      getSafeUserWithMembership: (u) => ({
+        id: u.id,
+        username: u.username,
+        email: u.email,
+        fullName: u.fullName,
+        role: u.role,
+        isFullMember: Boolean(u.isFullMember),
+        isLid: Boolean(u.isLid),
+      }),
+      getUnsubscribeToken: (email) =>
+        crypto.createHash("sha256").update(email.toLowerCase() + testJwtSecret).digest("hex").slice(0, 24),
+      getActiveNewsletterRecipients: () => [],
+      extractCity: () => "Steenwijk",
+      checkAndUpdateExpiredBelafspraken: () => false,
+      getLastCacheClearedTime: () => cacheCleared,
+      setLastCacheClearedTime: (ts) => {
+        cacheCleared = ts;
+      },
+      getLastSystemSyncTime: () => systemSynced,
+      setLastSystemSyncTime: (ts) => {
+        systemSynced = ts;
+      },
+    };
+
+    registerAllDomainRoutes(app, testCtx);
+
+    const started = await startTestApp(app);
+    baseUrl = started.baseUrl;
+    closeServer = started.close;
+  });
+
+  afterAll(async () => {
+    if (prevPartnerSitesEnv === undefined) {
+      delete process.env.PARTNER_SITES_JSON;
+    } else {
+      process.env.PARTNER_SITES_JSON = prevPartnerSitesEnv;
+    }
+    if (prevPartnerSecretEnv === undefined) {
+      delete process.env.PARTNER_FEDERATION_SECRET;
+    } else {
+      process.env.PARTNER_FEDERATION_SECRET = prevPartnerSecretEnv;
+    }
+    if (closeServer) await closeServer();
+  });
+
+  /**
+   * Recursively extracts every mounted Express route (method, path, handler functions)
+   * across all 18 domain routers so we can enforce zero-drift authentication & RBAC invariants.
+   */
+  function collectRegisteredRoutes(expressApp: express.Application) {
+    const routes: Array<{ method: string; path: string; handlers: express.RequestHandler[] }> = [];
+    const rootStack = ((expressApp as any).router?.stack || (expressApp as any)._router?.stack || []) as any[];
+
+    const walk = (stack: any[]) => {
+      for (const layer of stack) {
+        if (layer?.route?.path) {
+          const methods = Object.keys(layer.route.methods || {}).filter((m) => layer.route.methods[m]);
+          const handlers = (layer.route.stack || []).map((s: any) => s.handle).filter(Boolean);
+          for (const method of methods) {
+            routes.push({
+              method: method.toUpperCase(),
+              path: String(layer.route.path),
+              handlers,
+            });
+          }
+        } else if (layer?.handle?.stack && Array.isArray(layer.handle.stack)) {
+          walk(layer.handle.stack);
+        }
+      }
+    };
+
+    walk(rootStack);
+    return routes;
+  }
+
+  it("enforces requireAuth + privileged role middleware on EVERY admin, board, treasurer, secretary, chairman, portal, and /api/me route across all 18 routers", () => {
+    const routes = collectRegisteredRoutes(app);
+    // Sanity check: all 18 domain routers mounted (hundreds of endpoints)
+    expect(routes.length).toBeGreaterThan(250);
+
+    const privilegedRoleMiddlewares = new Set<express.RequestHandler>([
+      auth.requireAdmin,
+      auth.requireTreasurerOrAdmin,
+      auth.requireSecretaryOrAdmin,
+      auth.requireChairmanOrAdmin,
+      auth.requireBoardOrAdmin,
+      auth.requireVolunteerOrAdmin,
+      auth.requireKeyUserOrAdmin,
+      auth.requireCouncilOrAdmin,
+    ]);
+
+    const missingAuth: string[] = [];
+    const missingRole: string[] = [];
+
+    for (const r of routes) {
+      const p = r.path;
+      const isMeRoute = p === "/api/me" || p.startsWith("/api/me/");
+      const isPrivilegedPrefix =
+        p.startsWith("/api/admin/") ||
+        p.startsWith("/api/treasurer/") ||
+        p.startsWith("/api/secretary/") ||
+        p.startsWith("/api/chairman/") ||
+        p.startsWith("/api/bestuur/") ||
+        p.startsWith("/api/portal/");
+
+      if (isMeRoute || isPrivilegedPrefix) {
+        if (!r.handlers.includes(auth.requireAuth)) {
+          missingAuth.push(`${r.method} ${p}`);
+        }
+      }
+
+      // Privileged management prefixes MUST also enforce a role middleware (never bare requireAuth)
+      // Exception: /api/portal/pending-approvals and /api/portal/pending-approvals/:id/* already enforce requireBoardOrAdmin;
+      // /api/bestuur/documents* has public-viewable organization docs or secretary/admin write routes.
+      const isStrictlyRoleProtected =
+        p.startsWith("/api/admin/") ||
+        p.startsWith("/api/treasurer/") ||
+        p.startsWith("/api/secretary/") ||
+        p.startsWith("/api/chairman/") ||
+        p.startsWith("/api/portal/");
+
+      if (isStrictlyRoleProtected) {
+        const hasRoleGuard = r.handlers.some((h) => privilegedRoleMiddlewares.has(h));
+        if (!hasRoleGuard) {
+          missingRole.push(`${r.method} ${p}`);
+        }
+      }
+    }
+
+    expect(missingAuth).toEqual([]);
+    expect(missingRole).toEqual([]);
+  });
+
+  it("hardens ticket lookup (PII masking, ticketCode-only, cross-member 403) and ticket cancellation (HMAC token / email confirmation / owner session)", async () => {
+    const guestTicket = mockDb.eventTickets[0];
+    const memberTicket = mockDb.eventTickets[1];
+    const guestToken = createTicketAccessToken(guestTicket, testJwtSecret);
+    const memberAToken = signSessionToken(memberA, testJwtSecret, false);
+    const memberBToken = signSessionToken(memberB, testJwtSecret, false);
+
+    // Helper unit assertions
+    expect(verifyTicketAccessToken(guestTicket, guestToken, testJwtSecret)).toBe(true);
+    expect(verifyTicketAccessToken(guestTicket, "tampered-token", testJwtSecret)).toBe(false);
+    expect(maskEmailForPublicTicket("gert.gast@example.nl")).toMatch(/^ge\*+@example\.nl$/);
+    expect(maskPhoneForPublicTicket("0612345678")).toMatch(/^\*+5678$/);
+
+    // 1. Lookup by internal ticket.id must be rejected (404)
+    const byInternalId = await rawRequest(baseUrl, "GET", `/api/tickets/${guestTicket.id}`);
+    expect(byInternalId.status).toBe(404);
+
+    // 2. Unauthenticated GET by ticketCode without HMAC token masks PII and omits internal IDs
+    const unauthGuest = await rawRequest(baseUrl, "GET", `/api/tickets/${guestTicket.ticketCode}`);
+    expect(unauthGuest.status).toBe(200);
+    expect(unauthGuest.json?.isAuthorizedHolder).toBe(false);
+    expect(unauthGuest.json?.requiresEmailVerificationForCancel).toBe(true);
+    expect(unauthGuest.json?.email).not.toBe(guestTicket.email);
+    expect(unauthGuest.json?.email).toContain("***");
+    expect(unauthGuest.json?.phone).not.toBe(guestTicket.phone);
+    expect(unauthGuest.json?.stripeSessionId).toBeUndefined();
+    expect(unauthGuest.json?.userId).toBeUndefined();
+
+    // 3. GET with valid HMAC token reveals full guest ticket details
+    const verifiedGuest = await rawRequest(
+      baseUrl,
+      "GET",
+      `/api/tickets/${guestTicket.ticketCode}?token=${encodeURIComponent(guestToken)}`
+    );
+    expect(verifiedGuest.status).toBe(200);
+    expect(verifiedGuest.json?.isAuthorizedHolder).toBe(true);
+    expect(verifiedGuest.json?.requiresEmailVerificationForCancel).toBe(false);
+    expect(verifiedGuest.json?.email).toBe(guestTicket.email);
+
+    // 4. Member B trying to view Member A's member ticket must receive 403
+    const crossMemberView = await rawRequest(baseUrl, "GET", `/api/tickets/${memberTicket.ticketCode}`, {
+      headers: { Authorization: `Bearer ${memberBToken}` },
+    });
+    expect(crossMemberView.status).toBe(403);
+
+    // 5. Member B trying to cancel Member A's ticket (even with guessed email) must receive 403
+    const crossMemberCancel = await rawRequest(
+      baseUrl,
+      "POST",
+      `/api/tickets/${memberTicket.ticketCode}/cancel`,
+      {
+        headers: { Authorization: `Bearer ${memberBToken}` },
+        body: { confirmEmail: memberA.email, reason: "IDOR poging" },
+      }
+    );
+    expect(crossMemberCancel.status).toBe(403);
+    expect(memberTicket.status).toBe("active");
+
+    // 6. Unauthenticated cancel on guest ticket without token/confirmEmail must receive 403 + requiresVerification
+    const unauthCancel = await rawRequest(baseUrl, "POST", `/api/tickets/${guestTicket.ticketCode}/cancel`, {
+      body: { reason: "Zonder verificatie" },
+    });
+    expect(unauthCancel.status).toBe(403);
+    expect(unauthCancel.json?.requiresVerification).toBe(true);
+    expect(guestTicket.status).toBe("active");
+
+    // 7. Cancel with WRONG confirmEmail returns 403
+    const wrongEmailCancel = await rawRequest(
+      baseUrl,
+      "POST",
+      `/api/tickets/${guestTicket.ticketCode}/cancel`,
+      {
+        body: { confirmEmail: "fout@example.nl" },
+      }
+    );
+    expect(wrongEmailCancel.status).toBe(403);
+    expect(guestTicket.status).toBe("active");
+
+    // 8. Cancel with valid HMAC token succeeds
+    const validTokenCancel = await rawRequest(
+      baseUrl,
+      "POST",
+      `/api/tickets/${guestTicket.ticketCode}/cancel`,
+      {
+        body: { token: guestToken, reason: "Verhinderd" },
+      }
+    );
+    expect(validTokenCancel.status).toBe(200);
+    expect(guestTicket.status).toBe("cancelled");
+
+    // Reset guest ticket & confirm guest cancellation also works with matching confirmEmail
+    guestTicket.status = "active";
+    const emailConfirmCancel = await rawRequest(
+      baseUrl,
+      "POST",
+      `/api/tickets/${guestTicket.ticketCode}/cancel`,
+      {
+        body: { confirmEmail: "GERT.GAST@EXAMPLE.NL", reason: "Bevestigd via e-mail" },
+      }
+    );
+    expect(emailConfirmCancel.status).toBe(200);
+    expect(guestTicket.status).toBe("cancelled");
+
+    // 9. Member A cancelling own member ticket while logged in succeeds
+    const ownerCancel = await rawRequest(baseUrl, "POST", `/api/tickets/${memberTicket.ticketCode}/cancel`, {
+      headers: { Authorization: `Bearer ${memberAToken}` },
+      body: { reason: "Eigen afmelding" },
+    });
+    expect(ownerCancel.status).toBe(200);
+    expect(memberTicket.status).toBe("cancelled");
+
+    // Restore ticket statuses
+    guestTicket.status = "active";
+    memberTicket.status = "active";
+
+    // Direct helper check: logged-in different member cannot use email confirmation on another user's ticket
+    const authEval = evaluateTicketAuthorization({
+      ticket: memberTicket,
+      reqUser: memberB,
+      confirmEmail: memberA.email,
+      secret: testJwtSecret,
+      allowEmailConfirmation: true,
+    });
+    expect(authEval.authorized).toBe(false);
+  });
+
+  it("blocks partner federation from scanning or cancelling non-shared local tickets even with valid HMAC signature", async () => {
+    const guestTicket = mockDb.eventTickets[0]; // belongs to evt-local-private (shareWithPartners: false)
+    const scanPath = `/api/federation/tickets/${guestTicket.ticketCode}/scan-decision`;
+    const scanBody = JSON.stringify({
+      decision: "approve",
+      scannedBy: "Partner Scanner",
+      scannerSiteName: "Partner Test",
+    });
+    const scanSig = signFederationRequest({
+      method: "POST",
+      path: scanPath,
+      bodyString: scanBody,
+      secret: partnerSecret,
+    });
+
+    const scanRes = await rawRequest(baseUrl, "POST", scanPath, {
+      headers: {
+        "x-partner-id": "partner-test-site",
+        "x-partner-timestamp": scanSig.timestamp,
+        "x-partner-signature": scanSig.signature,
+      },
+      body: JSON.parse(scanBody),
+    });
+    expect(scanRes.status).toBe(404);
+    expect(guestTicket.checkedIn).toBeUndefined();
+
+    const cancelPath = "/api/federation/tickets/cancel";
+    const cancelBody = JSON.stringify({
+      ticketCode: guestTicket.ticketCode,
+      reason: "Partner remote cancel attempt",
+    });
+    const cancelSig = signFederationRequest({
+      method: "POST",
+      path: cancelPath,
+      bodyString: cancelBody,
+      secret: partnerSecret,
+    });
+
+    const cancelRes = await rawRequest(baseUrl, "POST", cancelPath, {
+      headers: {
+        "x-partner-id": "partner-test-site",
+        "x-partner-timestamp": cancelSig.timestamp,
+        "x-partner-signature": cancelSig.signature,
+      },
+      body: JSON.parse(cancelBody),
+    });
+    expect(cancelRes.status).toBe(404);
+    expect(guestTicket.status).toBe("active");
+  });
+
+  it("enforces council/admin role on internal council diagnostic routes and blocks username-reuse IDOR on member feedback", async () => {
+    const memberToken = signSessionToken(memberA, testJwtSecret, false);
+    const reusedUsernameToken = signSessionToken(memberReusedUsername, testJwtSecret, false);
+    const raadslidToken = signSessionToken(councilUser, testJwtSecret, false);
+
+    const internalCouncilEndpoints = [
+      "/api/council/filesystem-scan-status",
+      "/api/council/dossiers/missing-files",
+      "/api/council/missing-documents",
+      "/api/council/metadata/unprocessed.csv",
+      "/api/council/classification-log/download",
+    ];
+
+    for (const ep of internalCouncilEndpoints) {
+      const unauthRes = await rawRequest(baseUrl, "GET", ep);
+      expect(unauthRes.status).toBe(401);
+
+      const memberRes = await rawRequest(baseUrl, "GET", ep, {
+        headers: { Authorization: `Bearer ${memberToken}` },
+      });
+      expect(memberRes.status).toBe(403);
+    }
+
+    // Raadslid IS permitted on filesystem-scan-status
+    const raadslidScan = await rawRequest(baseUrl, "GET", "/api/council/filesystem-scan-status", {
+      headers: { Authorization: `Bearer ${raadslidToken}` },
+    });
+    expect(raadslidScan.status).toBe(200);
+
+    // Different user who later received the same username "jan_lid" MUST NOT see memberA's private feedback
+    const reusedMemberTopics = await rawRequest(baseUrl, "GET", "/api/council/member-topics", {
+      headers: { Authorization: `Bearer ${reusedUsernameToken}` },
+    });
+    expect(reusedMemberTopics.status).toBe(200);
+    const reusedTopic = (reusedMemberTopics.json?.topics || []).find(
+      (t: any) => t.id === "topic-idor-1"
+    );
+    expect(reusedTopic).toBeTruthy();
+    expect(reusedTopic.myFeedback || []).toEqual([]);
+    expect(reusedMemberTopics.json?.myContributions || []).toEqual([]);
+
+    // Original author (matching immutable authorUserId) DOES see own feedback
+    const ownerMemberTopics = await rawRequest(baseUrl, "GET", "/api/council/member-topics", {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    expect(ownerMemberTopics.status).toBe(200);
+    const ownerTopic = (ownerMemberTopics.json?.topics || []).find(
+      (t: any) => t.id === "topic-idor-1"
+    );
+    expect(ownerTopic).toBeTruthy();
+    expect((ownerTopic.myFeedback || []).map((n: any) => n.id)).toEqual(["fb-1"]);
+    expect((ownerMemberTopics.json?.myContributions || []).map((n: any) => n.id)).toEqual(["fb-1"]);
+  });
+});
+
 

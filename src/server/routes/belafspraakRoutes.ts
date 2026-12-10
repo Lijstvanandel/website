@@ -14,6 +14,7 @@ export interface BelafspraakRouterDeps {
   saveDb: (db: any) => void;
   requireAuth: express.RequestHandler;
   requireSecretaryOrAdmin: express.RequestHandler;
+  requireCouncilOrAdmin?: express.RequestHandler;
   belafspraakLimiter: express.RequestHandler;
   checkAndUpdateExpiredBelafspraken: (db: any) => boolean;
   notifyRaadslidForBelafspraak: (db: any, appointment: any, saveDb: (db: any) => void) => Promise<any>;
@@ -57,12 +58,27 @@ export function createBelafspraakRouter(deps: BelafspraakRouterDeps): express.Ro
     saveDb,
     requireAuth,
     requireSecretaryOrAdmin,
+    requireCouncilOrAdmin,
     belafspraakLimiter,
     checkAndUpdateExpiredBelafspraken,
     notifyRaadslidForBelafspraak,
     anonymizeBelafspraakInVault,
     bulkAnonymizeOldBelafsprakenInVault,
   } = deps;
+
+  const requireBelafspraakHandlerRole: express.RequestHandler =
+    requireCouncilOrAdmin ||
+    ((req: any, res: any, next: any) => {
+      const role = String(req.user?.role || "").toLowerCase().trim();
+      if (
+        !["admin", "key-user", "raadslid", "fractielid", "voorzitter", "bestuur", "secretaris", "penningmeester"].includes(
+          role
+        )
+      ) {
+        return res.status(403).json({ error: "Onvoldoende rechten om deze inwonergegevens te anonimiseren." });
+      }
+      return next();
+    });
 
   const router = express.Router();
 
@@ -366,7 +382,11 @@ export function createBelafspraakRouter(deps: BelafspraakRouterDeps): express.Ro
   });
 
   // AVG Artikel 17 / Recht op Vergetelheid: Anonymize citizen contact data after completion
-  router.post("/api/admin/belafspraken/:id/anonymize", requireAuth, (req: any, res: any) => {
+  router.post(
+    "/api/admin/belafspraken/:id/anonymize",
+    requireAuth,
+    requireBelafspraakHandlerRole,
+    (req: any, res: any) => {
     const currentUser = req.user;
     const db = getDb();
     const appt = (db.belafspraken || []).find((b: any) => String(b.id) === String(req.params.id));

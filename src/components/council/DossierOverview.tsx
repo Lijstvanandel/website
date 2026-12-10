@@ -551,7 +551,15 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
 
   const fetchFilesystemScanStatus = useCallback(async () => {
     try {
-      const res = await fetch("/api/council/filesystem-scan-status");
+      const token = localStorage.getItem("auth_token") || localStorage.getItem("token");
+      const headers: Record<string, string> = {};
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
+      const res = await fetch("/api/council/filesystem-scan-status", {
+        credentials: "include",
+        headers,
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.diskStats) {

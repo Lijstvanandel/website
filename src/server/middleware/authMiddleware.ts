@@ -201,9 +201,10 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): AuthMiddlewareBu
       }
 
       const db = getDb();
-      const user = (db.users || []).find(
-        (u: any) => String(u.id) === String(decoded.id) || (decoded.username && u.username === decoded.username)
-      );
+      const user =
+        decoded?.id !== undefined && decoded?.id !== null && String(decoded.id).trim() !== ""
+          ? (db.users || []).find((u: any) => String(u.id) === String(decoded.id))
+          : null;
       if (!user || user.isActive === false) {
         return res.status(401).json({
           error: "Account is gedeactiveerd of sessie ongeldig. Log opnieuw in.",
@@ -331,9 +332,10 @@ export function createAuthMiddleware(deps: AuthMiddlewareDeps): AuthMiddlewareBu
         return next();
       }
       const db = getDb();
-      const user = (db.users || []).find(
-        (u: any) => String(u.id) === String(decoded.id) || (decoded.username && u.username === decoded.username)
-      );
+      const user =
+        decoded?.id !== undefined && decoded?.id !== null && String(decoded.id).trim() !== ""
+          ? (db.users || []).find((u: any) => String(u.id) === String(decoded.id))
+          : null;
       if (!user || user.isActive === false) {
         req.user = null;
         return next();

@@ -256,7 +256,7 @@ export function GuestEventRegistrationModal({
 
               <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2.5">
                 <Link
-                  to={`/ticket/${successData.ticketCode}`}
+                  to={successData.ticketUrl || `/ticket/${successData.ticketCode}`}
                   onClick={handleClose}
                   className="w-full sm:w-auto inline-flex items-center justify-center px-6 py-2.5 rounded-full bg-accent text-accent-foreground hover:bg-accent/90 text-xs font-semibold shadow-sm transition-all"
                 >
