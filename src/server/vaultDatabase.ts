@@ -2,15 +2,21 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 
-// Physical file for isolated sensitive CRM Vault
-const VAULT_SQLITE_FILE =
-  process.env.CRM_VAULT_DATABASE_PATH || path.join(process.cwd(), "vault_crm_sensitive.sqlite");
-// Store auto-generated master key files alongside CRM_VAULT_DATABASE_PATH (or explicit CRM_VAULT_KEY_DIR)
-// so keys stay outside process.cwd()/Git when the vault database lives in e.g. /var/lib/osl-data/.
-const VAULT_KEY_DIR = (process.env.CRM_VAULT_KEY_DIR || "").trim() || path.dirname(VAULT_SQLITE_FILE);
-const VAULT_KEY_FILE = path.join(VAULT_KEY_DIR, ".vault_master.key");
-const VAULT_KEY_BACKUP_FILE = path.join(VAULT_KEY_DIR, ".vault_master.key.bak");
-const VAULT_KEY_SAFE_FILE = path.join(VAULT_KEY_DIR, ".vault_master.key.vault_backup");
+// Dynamically resolve isolated sensitive CRM Vault path & key directory at runtime
+// so CRM_VAULT_DATABASE_PATH loaded from /etc/osl/website.env via ensureEnvLoaded() is always honored.
+function resolveVaultSqliteFile(): string {
+  const configured = (process.env.CRM_VAULT_DATABASE_PATH || "").trim();
+  return configured ? path.resolve(configured) : path.join(process.cwd(), "vault_crm_sensitive.sqlite");
+}
+
+function getVaultKeyPaths() {
+  const keyDir = (process.env.CRM_VAULT_KEY_DIR || "").trim() || path.dirname(resolveVaultSqliteFile());
+  return {
+    keyFile: path.join(keyDir, ".vault_master.key"),
+    backupFile: path.join(keyDir, ".vault_master.key.bak"),
+    safeFile: path.join(keyDir, ".vault_master.key.vault_backup"),
+  };
+}
 
 // Known historical master encryption keys — STRICTLY READ-ONLY migration decrypt fallbacks.
 // Never used to encrypt new records or written as active .vault_master.key.
@@ -88,7 +94,8 @@ const VAULT_TABLE_DEFINITIONS: { [table: string]: string } = {
 
 function saveKeyBackups(keyHexOrString: string, forceOverwrite = false) {
   try {
-    for (const bPath of [VAULT_KEY_BACKUP_FILE, VAULT_KEY_SAFE_FILE]) {
+    const { backupFile, safeFile } = getVaultKeyPaths();
+    for (const bPath of [backupFile, safeFile]) {
       if (forceOverwrite || !fs.existsSync(bPath)) {
         writeKeyFileAtomically(bPath, keyHexOrString);
       } else {
@@ -144,11 +151,12 @@ export function getAllCandidateEncryptionKeys(): Buffer[] {
   }
 
   // 3. Local key files (vault dir + legacy process.cwd() fallbacks for zero-downtime migration)
+  const { keyFile, backupFile, safeFile } = getVaultKeyPaths();
   const candidateFiles = Array.from(
     new Set([
-      VAULT_KEY_FILE,
-      VAULT_KEY_BACKUP_FILE,
-      VAULT_KEY_SAFE_FILE,
+      keyFile,
+      backupFile,
+      safeFile,
       path.join(process.cwd(), ".vault_master.key"),
       path.join(process.cwd(), ".vault_master.key.bak"),
       path.join(process.cwd(), ".vault_master.key.vault_backup"),
@@ -213,10 +221,12 @@ export function getOrCreateMasterEncryptionKey(): Buffer {
     return masterEncryptionKey;
   }
 
+  const { keyFile, backupFile, safeFile } = getVaultKeyPaths();
+
   // Check primary key file (ignore if it still holds the hardcoded legacy key — trigger rotation)
-  if (fs.existsSync(VAULT_KEY_FILE)) {
+  if (fs.existsSync(keyFile)) {
     try {
-      const fileContent = fs.readFileSync(VAULT_KEY_FILE, "utf-8").trim();
+      const fileContent = fs.readFileSync(keyFile, "utf-8").trim();
       if (fileContent.length >= 32 && !isLegacyMasterKeyString(fileContent)) {
         masterEncryptionKey = crypto.createHash("sha256").update(fileContent).digest();
         saveKeyBackups(fileContent);
@@ -228,14 +238,14 @@ export function getOrCreateMasterEncryptionKey(): Buffer {
   }
 
   // Check backup key files if primary was deleted (ignore legacy hardcoded key)
-  for (const backupPath of [VAULT_KEY_BACKUP_FILE, VAULT_KEY_SAFE_FILE]) {
+  for (const backupPath of [backupFile, safeFile]) {
     if (fs.existsSync(backupPath)) {
       try {
         const fileContent = fs.readFileSync(backupPath, "utf-8").trim();
         if (fileContent.length >= 32 && !isLegacyMasterKeyString(fileContent)) {
           masterEncryptionKey = crypto.createHash("sha256").update(fileContent).digest();
           try {
-            writeKeyFileAtomically(VAULT_KEY_FILE, fileContent);
+            writeKeyFileAtomically(keyFile, fileContent);
             console.log(`[CRM-VAULT] Unieke sleutel hersteld vanuit back-up: ${backupPath}`);
           } catch (_e) {
             // Ignore write permission error
@@ -251,7 +261,7 @@ export function getOrCreateMasterEncryptionKey(): Buffer {
   // Generate a fresh, cryptographically unique 256-bit master key for this deployment
   const freshUniqueMasterHex = crypto.randomBytes(32).toString("hex");
   try {
-    writeKeyFileAtomically(VAULT_KEY_FILE, freshUniqueMasterHex);
+    writeKeyFileAtomically(keyFile, freshUniqueMasterHex);
     saveKeyBackups(freshUniqueMasterHex, true);
     console.log("[CRM-VAULT] Nieuwe unieke 256-bit master encryptiesleutel gegenereerd en veilig opgeslagen (0600).");
   } catch (err) {
@@ -415,18 +425,19 @@ export async function initVaultDatabase(sqlInstance: any) {
 
   getOrCreateMasterEncryptionKey();
 
-  if (fs.existsSync(VAULT_SQLITE_FILE)) {
+  const vaultFilePath = resolveVaultSqliteFile();
+  if (fs.existsSync(vaultFilePath)) {
     try {
-      const fileBuffer = fs.readFileSync(VAULT_SQLITE_FILE);
+      const fileBuffer = fs.readFileSync(vaultFilePath);
       vaultSqliteDb = new sqlInstance.Database(fileBuffer);
-      console.log("[CRM-VAULT] Bestaande vault_crm_sensitive.sqlite succesvol ingeladen met AES-256-GCM encryptie.");
+      console.log(`[CRM-VAULT] Bestaande kluis succesvol ingeladen met AES-256-GCM encryptie: ${vaultFilePath}`);
     } catch (err: any) {
       console.error("[CRM-VAULT FOUT] Kon vault database niet lezen, nieuwe wordt aangemaakt:", err);
       vaultSqliteDb = new sqlInstance.Database();
     }
   } else {
     vaultSqliteDb = new sqlInstance.Database();
-    console.log("[CRM-VAULT] Nieuwe geïsoleerde CRM-Vault database aangemaakt op disk.");
+    console.log(`[CRM-VAULT] Nieuwe geïsoleerde CRM-Vault database aangemaakt op disk: ${vaultFilePath}`);
   }
 
   vaultSqliteDb.run("PRAGMA journal_mode = WAL;");
@@ -455,15 +466,16 @@ export function persistVaultSqlite() {
   isPersistingVault = true;
   let tempFile = "";
   try {
-    const parentDir = path.dirname(VAULT_SQLITE_FILE);
+    const vaultFilePath = resolveVaultSqliteFile();
+    const parentDir = path.dirname(vaultFilePath);
     if (!fs.existsSync(parentDir)) {
       fs.mkdirSync(parentDir, { recursive: true });
     }
     const data = vaultSqliteDb.export();
     const buffer = Buffer.from(data);
-    tempFile = `${VAULT_SQLITE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    tempFile = `${vaultFilePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
     fs.writeFileSync(tempFile, buffer, { mode: 0o600 });
-    fs.renameSync(tempFile, VAULT_SQLITE_FILE);
+    fs.renameSync(tempFile, vaultFilePath);
   } catch (err: any) {
     console.error("[CRM-VAULT PERSIST FOUT]:", err);
     if (tempFile) {
@@ -881,5 +893,5 @@ export function saveVaultKv(key: string, value: any) {
 }
 
 export function getVaultFilePath(): string {
-  return VAULT_SQLITE_FILE;
+  return resolveVaultSqliteFile();
 }

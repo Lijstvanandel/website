@@ -70,9 +70,12 @@ async function getSafeSharp() {
 
 const appDir = typeof __dirname !== "undefined" ? __dirname : process.cwd();
 
-// Ensure .env is explicitly loaded from working directory in case of PM2 or systemd execution
+// Ensure .env is explicitly loaded (supports external ENV_FILE / /etc/osl/website.env as well as local .env)
 function ensureEnvLoaded() {
+  const explicitEnvFile = (process.env.ENV_FILE || "").trim();
   const candidates = [
+    ...(explicitEnvFile ? [path.resolve(explicitEnvFile)] : []),
+    "/etc/osl/website.env",
     path.join(process.cwd(), ".env"),
     path.join(appDir, ".env"),
     path.join(appDir, "..", ".env"),
@@ -88,20 +91,24 @@ function ensureEnvLoaded() {
 
       try {
         const content = fs.readFileSync(envPath, "utf-8");
-        for (const line of content.split("\n")) {
+        for (const line of content.split(/\r?\n/)) {
           const trimmed = line.trim();
           if (!trimmed || trimmed.startsWith("#")) continue;
-          const eqIdx = trimmed.indexOf("=");
+          const normalized = trimmed.startsWith("export ") ? trimmed.slice(7).trim() : trimmed;
+          const eqIdx = normalized.indexOf("=");
           if (eqIdx > 0) {
-            const key = trimmed.slice(0, eqIdx).trim();
-            let val = trimmed.slice(eqIdx + 1).trim();
-            if (
-              (val.startsWith('"') && val.endsWith('"')) ||
-              (val.startsWith("'") && val.endsWith("'"))
-            ) {
+            const key = normalized.slice(0, eqIdx).trim();
+            let val = normalized.slice(eqIdx + 1).trim();
+            const isQuoted =
+              (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+              (val.startsWith("'") && val.endsWith("'") && val.length >= 2);
+            if (isQuoted) {
               val = val.slice(1, -1);
+            } else {
+              const hashIdx = val.search(/\s+#/);
+              if (hashIdx >= 0) val = val.slice(0, hashIdx).trim();
             }
-            if (!process.env[key]) {
+            if (key && !process.env[key]) {
               process.env[key] = val;
             }
           }

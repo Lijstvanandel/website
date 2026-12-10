@@ -25,7 +25,12 @@ function getEnvConfig(customEnvFile) {
     (typeof customEnvFile === "string" && customEnvFile.trim()) ||
     (process.env.ENV_FILE && String(process.env.ENV_FILE).trim()) ||
     "";
-  const envPath = explicitPath ? path.resolve(explicitPath) : path.join(__dirname, ".env");
+  const defaultExternalEnv = "/etc/osl/website.env";
+  const envPath = explicitPath
+    ? path.resolve(explicitPath)
+    : fs.existsSync(defaultExternalEnv)
+      ? defaultExternalEnv
+      : path.join(__dirname, ".env");
 
   if (fs.existsSync(envPath)) {
     try {

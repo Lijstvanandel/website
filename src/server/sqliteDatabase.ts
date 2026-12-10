@@ -27,7 +27,10 @@ import {
   importCouncilContributions,
 } from "./councilContributionVault.js";
 
-const SQLITE_FILE = process.env.DATABASE_PATH || path.join(process.cwd(), "database.sqlite");
+function resolveSqliteFilePath(): string {
+  const configured = (process.env.DATABASE_PATH || "").trim();
+  return configured ? path.resolve(configured) : path.join(process.cwd(), "database.sqlite");
+}
 const LEGACY_JSON = path.join(process.cwd(), "db.json");
 
 const SENSITIVE_TABLE_SET = new Set<string>(SENSITIVE_TABLE_NAMES);
@@ -95,18 +98,19 @@ export async function initDatabase() {
 
   sqlInstance = await initSqlJs();
 
-  if (fs.existsSync(SQLITE_FILE)) {
+  const sqliteFilePath = resolveSqliteFilePath();
+  if (fs.existsSync(sqliteFilePath)) {
     try {
-      const fileBuffer = fs.readFileSync(SQLITE_FILE);
+      const fileBuffer = fs.readFileSync(sqliteFilePath);
       sqliteDb = new sqlInstance.Database(fileBuffer);
-      console.log("[SQLITE] Bestaande database.sqlite succesvol ingeladen.");
+      console.log(`[SQLITE] Bestaande database succesvol ingeladen: ${sqliteFilePath}`);
     } catch (err: any) {
-      console.error("[SQLITE FOUT] Kon database.sqlite niet lezen, nieuwe database wordt aangemaakt:", err);
+      console.error(`[SQLITE FOUT] Kon ${sqliteFilePath} niet lezen, nieuwe database wordt aangemaakt:`, err);
       sqliteDb = new sqlInstance.Database();
     }
   } else {
     sqliteDb = new sqlInstance.Database();
-    console.log("[SQLITE] Nieuwe SQLite database geïnitialiseerd.");
+    console.log(`[SQLITE] Nieuwe SQLite database geïnitialiseerd op: ${sqliteFilePath}`);
   }
 
   // Create tables
@@ -249,15 +253,16 @@ export function persistSqlite() {
   isPersistingSqlite = true;
   let tempFile = "";
   try {
-    const parentDir = path.dirname(SQLITE_FILE);
+    const sqliteFilePath = resolveSqliteFilePath();
+    const parentDir = path.dirname(sqliteFilePath);
     if (!fs.existsSync(parentDir)) {
       fs.mkdirSync(parentDir, { recursive: true });
     }
     const data = sqliteDb.export();
     const buffer = Buffer.from(data);
-    tempFile = `${SQLITE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    tempFile = `${sqliteFilePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
     fs.writeFileSync(tempFile, buffer);
-    fs.renameSync(tempFile, SQLITE_FILE);
+    fs.renameSync(tempFile, sqliteFilePath);
   } catch (err: any) {
     console.error("[SQLITE PERSIST FOUT]:", err);
     if (tempFile) {
@@ -671,7 +676,7 @@ export {
 };
 
 export function getSqliteFilePath(): string {
-  return SQLITE_FILE;
+  return resolveSqliteFilePath();
 }
 
 /**
