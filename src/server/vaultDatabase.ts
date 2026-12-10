@@ -5,9 +5,12 @@ import crypto from "crypto";
 // Physical file for isolated sensitive CRM Vault
 const VAULT_SQLITE_FILE =
   process.env.CRM_VAULT_DATABASE_PATH || path.join(process.cwd(), "vault_crm_sensitive.sqlite");
-const VAULT_KEY_FILE = path.join(process.cwd(), ".vault_master.key");
-const VAULT_KEY_BACKUP_FILE = path.join(process.cwd(), ".vault_master.key.bak");
-const VAULT_KEY_SAFE_FILE = path.join(process.cwd(), ".vault_master.key.vault_backup");
+// Store auto-generated master key files alongside CRM_VAULT_DATABASE_PATH (or explicit CRM_VAULT_KEY_DIR)
+// so keys stay outside process.cwd()/Git when the vault database lives in e.g. /var/lib/osl-data/.
+const VAULT_KEY_DIR = (process.env.CRM_VAULT_KEY_DIR || "").trim() || path.dirname(VAULT_SQLITE_FILE);
+const VAULT_KEY_FILE = path.join(VAULT_KEY_DIR, ".vault_master.key");
+const VAULT_KEY_BACKUP_FILE = path.join(VAULT_KEY_DIR, ".vault_master.key.bak");
+const VAULT_KEY_SAFE_FILE = path.join(VAULT_KEY_DIR, ".vault_master.key.vault_backup");
 
 // Known historical master encryption keys — STRICTLY READ-ONLY migration decrypt fallbacks.
 // Never used to encrypt new records or written as active .vault_master.key.
@@ -140,13 +143,18 @@ export function getAllCandidateEncryptionKeys(): Buffer[] {
     }
   }
 
-  // 3. Local key files (primary + backups)
-  const candidateFiles = [
-    VAULT_KEY_FILE,
-    VAULT_KEY_BACKUP_FILE,
-    VAULT_KEY_SAFE_FILE,
-    path.join(process.cwd(), "data", ".vault_master.key"),
-  ];
+  // 3. Local key files (vault dir + legacy process.cwd() fallbacks for zero-downtime migration)
+  const candidateFiles = Array.from(
+    new Set([
+      VAULT_KEY_FILE,
+      VAULT_KEY_BACKUP_FILE,
+      VAULT_KEY_SAFE_FILE,
+      path.join(process.cwd(), ".vault_master.key"),
+      path.join(process.cwd(), ".vault_master.key.bak"),
+      path.join(process.cwd(), ".vault_master.key.vault_backup"),
+      path.join(process.cwd(), "data", ".vault_master.key"),
+    ])
+  );
 
   for (const fPath of candidateFiles) {
     if (fs.existsSync(fPath)) {
@@ -200,8 +208,8 @@ export function getOrCreateMasterEncryptionKey(): Buffer {
 
   const envKey = process.env.CRM_VAULT_ENCRYPTION_KEY;
   if (envKey && envKey.trim().length >= 32 && !isLegacyMasterKeyString(envKey)) {
+    // Keep explicit .env master key exclusively in environment memory (never mirror plaintext secret onto disk)
     masterEncryptionKey = crypto.createHash("sha256").update(envKey.trim()).digest();
-    saveKeyBackups(envKey.trim());
     return masterEncryptionKey;
   }
 
@@ -562,6 +570,8 @@ export function mergeAuthoritativeVaultUsers(incomingUsers: any[]): any[] {
       merged.twoFactorRecoveryCodes = existing.twoFactorRecoveryCodes;
       merged.twoFactorEnabledAt = existing.twoFactorEnabledAt;
       merged.isActive = existing.isActive;
+      merged.role = existing.role;
+      merged.portalApproved = existing.portalApproved;
       merged.password = existing.password;
       merged.securityUpdatedAt = existing.securityUpdatedAt;
     }

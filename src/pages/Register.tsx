@@ -53,7 +53,7 @@ const registerSchema = z
     address: z.string().optional().or(z.literal("")),
     city: z.string().optional().or(z.literal("")),
     username: z.string().min(3, "Gebruikersnaam moet minimaal 3 tekens zijn"),
-    password: z.string().min(6, "Wachtwoord moet minimaal 6 tekens zijn"),
+    password: z.string().min(12, "Wachtwoord moet minimaal 12 tekens zijn"),
     confirmPassword: z.string().min(1, "Wachtwoord herhalen is verplicht"),
     remarks: z.string().optional(),
     directDebit: z.boolean().default(false),
@@ -86,7 +86,7 @@ interface MembershipConfig {
 
 function calculatePasswordStrength(pwd: string) {
   const checks = {
-    length: pwd.length >= 8,
+    length: pwd.length >= 12,
     hasUpper: /[A-Z]/.test(pwd),
     hasLower: /[a-z]/.test(pwd),
     hasNumber: /[0-9]/.test(pwd),
@@ -94,7 +94,7 @@ function calculatePasswordStrength(pwd: string) {
   };
 
   let score = 0;
-  if (pwd.length >= 6) score += 1;
+  if (pwd.length >= 8) score += 1;
   if (checks.length) score += 1;
   if (checks.hasUpper && checks.hasLower) score += 1;
   if (checks.hasNumber) score += 1;
@@ -695,7 +695,7 @@ export default function Register() {
                       <div className="relative">
                         <Input
                           type={showPassword ? "text" : "password"}
-                          placeholder="Minimaal 6 tekens"
+                          placeholder="Minimaal 12 tekens"
                           className="pr-10"
                           {...field}
                         />
@@ -804,7 +804,7 @@ export default function Register() {
                         passwordStrength.checks.length ? "opacity-100" : "opacity-30"
                       }`}
                     />
-                    <span>Min. 8 tekens</span>
+                    <span>Min. 12 tekens</span>
                   </div>
                   <div
                     className={`flex items-center gap-1.5 text-[11px] ${

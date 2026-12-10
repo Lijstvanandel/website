@@ -88,7 +88,7 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
       setIsLoading(true);
       const cleanSrc = src.trim();
       const targetUrl =
-        cleanSrc.startsWith("/uploads/") && (cleanSrc.endsWith(".html") || cleanSrc.endsWith(".htm"))
+        cleanSrc.startsWith("/uploads/") && /\.html?$/i.test(cleanSrc)
           ? `/api/dataproduct/view?file=${encodeURIComponent(cleanSrc)}`
           : cleanSrc;
 
@@ -625,6 +625,7 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
   // Height sync & smooth anchor scroll listener
   useEffect(() => {
     const handleMessage = (e: MessageEvent) => {
+      if (e.source !== frameRef.current?.contentWindow) return;
       if (!e.data || e.data.frameId !== frameId) return;
 
       if (
@@ -799,7 +800,7 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
             srcDoc={compiledHtml}
             title={title || "Interactief artikel"}
             scrolling="no"
-            sandbox="allow-scripts allow-popups allow-forms allow-downloads"
+            sandbox="allow-scripts allow-popups allow-forms"
             className="w-full border-0 block bg-transparent"
             style={{
               height: `${frameHeight}px`,
@@ -850,7 +851,7 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
             <iframe
               srcDoc={standaloneHtml}
               title="Interactief artikel volledig scherm"
-              sandbox="allow-scripts allow-popups allow-forms allow-downloads"
+              sandbox="allow-scripts allow-popups allow-forms"
               className="w-full h-full border-0"
             />
           </div>

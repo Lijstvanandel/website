@@ -27,6 +27,7 @@ import {
   PRESET_LOGIN_IMAGES,
 } from "../../data/loginBenefits.js";
 import { saveVaultItem, deleteVaultItem } from "../sqliteDatabase.js";
+import { validateUploadedFileOnDisk, resolveSafePublicUploadPath } from "../uploadValidation.js";
 import type { ServerRouteContext } from "../serverContext.js";
 
 const ALLOWED_USER_ROLES = new Set([
@@ -109,8 +110,8 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     if (typeof username !== "string" || username.trim().length < 2 || username.trim().length > 100) {
       return res.status(400).json({ error: "Gebruikersnaam moet tussen de 2 en 100 tekens zijn." });
     }
-    if (typeof password !== "string" || password.length < 6 || password.length > 200) {
-      return res.status(400).json({ error: "Wachtwoord moet tussen de 6 en 200 tekens zijn." });
+    if (typeof password !== "string" || password.trim().length < 12 || password.length > 128) {
+      return res.status(400).json({ error: "Wachtwoord moet tussen de 12 en 128 tekens zijn." });
     }
     if (typeof fullName !== "string" || fullName.trim().length < 2 || fullName.trim().length > 150) {
       return res.status(400).json({ error: "Vul een geldige volledige naam in (2 tot 150 tekens)." });
@@ -143,7 +144,19 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     }
     const hashedPassword = await bcrypt.hash(password, 12);
     const isFirstUser = db.users.length === 0;
-    const isAdminUser = isFirstUser;
+    const configuredBootstrapSecret = (process.env.ADMIN_BOOTSTRAP_SECRET || "").trim();
+    const suppliedBootstrapSecret =
+      typeof req.body?.adminBootstrapSecret === "string"
+        ? req.body.adminBootstrapSecret.trim()
+        : typeof req.headers["x-admin-bootstrap-secret"] === "string"
+          ? req.headers["x-admin-bootstrap-secret"].trim()
+          : "";
+    // Never auto-escalate the first user to admin on an empty DB without an explicit ADMIN_BOOTSTRAP_SECRET
+    const isAdminUser =
+      isFirstUser &&
+      configuredBootstrapSecret.length >= 16 &&
+      suppliedBootstrapSecret.length > 0 &&
+      timingSafeStringEqual(configuredBootstrapSecret, suppliedBootstrapSecret);
 
     const assignedMunicipality = "steenwijkerland";
 
@@ -162,7 +175,7 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
       : (settings.enabled && settings.requirePaymentAtRegistration ? 'pending' : 'paid');
 
     const newUser: any = {
-      id: Date.now().toString(),
+      id: crypto.randomUUID(),
       salutation: typeof salutation === "string" ? salutation.trim().slice(0, 30) : "",
       fullName: cleanFullName,
       address: typeof address === "string" ? address.trim().slice(0, 200) : "",
@@ -545,7 +558,12 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
 
   // Reset Password Execution Endpoint
   router.post("/api/auth/reset-password", loginLimiter, async (req: any, res: any) => {
-    const { token, newPassword } = req.body;
+    const spamCheck = await verifyAntiSpamSubmission(req);
+    if (!spamCheck.ok) {
+      return res.status(spamCheck.status).json({ error: spamCheck.error, code: spamCheck.code });
+    }
+
+    const { token, newPassword } = req.body || {};
     if (!token || !newPassword) {
       return res.status(400).json({ error: "Ongeldige gegevens opgegeven." });
     }
@@ -596,6 +614,7 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     saveVaultItem("users", user);
     saveDb(db);
 
+    clearSessionCookie(res, req);
     console.log(`[PASSWORD RESET] Wachtwoord succesvol gewijzigd voor gebruiker ${user.username}`);
     return res.status(200).json({
       success: true,
@@ -626,7 +645,10 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
 
     user.billingStatus = billingStatus;
     if (billingStatus === "paid") {
-      user.paidAmount = paidAmount !== undefined ? parseFloat(paidAmount) : (db.membershipSettings?.amount || 12);
+      const parsedAmount = paidAmount !== undefined ? parseFloat(paidAmount) : Number(db.membershipSettings?.amount || 12);
+      user.paidAmount = Number.isFinite(parsedAmount) && parsedAmount >= 0 && parsedAmount <= 100000
+        ? parsedAmount
+        : Number(db.membershipSettings?.amount || 12);
       user.paidAt = user.paidAt || new Date().toISOString();
       const nextYear = new Date();
       nextYear.setFullYear(nextYear.getFullYear() + 1);
@@ -637,7 +659,10 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
       user.paidUntil = null;
     }
     if (notes !== undefined) {
-      user.billingNotes = notes;
+      if (typeof notes !== "string") {
+        return res.status(400).json({ error: "Facturatienotitie moet tekst zijn." });
+      }
+      user.billingNotes = notes.trim().slice(0, 1000);
     }
 
     saveVaultItem("users", user);
@@ -748,7 +773,13 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
         }
       }
     }
-    if (municipality !== undefined) user.municipality = String(municipality).trim().slice(0, 80);
+    if (municipality !== undefined) {
+      if (typeof municipality !== "string") {
+        return res.status(400).json({ error: "Ongeldige gemeentenaam opgegeven." });
+      }
+      const cleanMun = municipality.trim().slice(0, 80);
+      if (cleanMun) user.municipality = cleanMun;
+    }
     saveVaultItem("users", user);
     res.json({ message: "Rol bijgewerkt", user: getSafeUserWithMembership(user) });
   });
@@ -756,11 +787,15 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
   // (POST /api/admin/users/:id/reset-2fa is now mounted via createTwoFactorRouter)
 
   router.patch("/api/admin/users/:id/municipality", requireAuth, requireBoardOrAdmin, (req: any, res: any) => {
-    const { municipality } = req.body;
+    const { municipality } = req.body || {};
+    if (municipality !== undefined && typeof municipality !== "string") {
+      return res.status(400).json({ error: "Ongeldige gemeentenaam opgegeven." });
+    }
     const db = getDb();
     const user = db.users.find((u: any) => u.id === req.params.id);
     if (!user) return res.status(404).json({ error: "Gebruiker niet gevonden" });
-    user.municipality = municipality || "steenwijkerland";
+    const cleanMunicipality = typeof municipality === "string" ? municipality.trim().slice(0, 80) : "";
+    user.municipality = cleanMunicipality || "steenwijkerland";
     saveVaultItem("users", user);
     res.json({ message: "Gemeente bijgewerkt", user: getSafeUserWithMembership(user) });
   });
@@ -884,6 +919,10 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
         if (!req.file) {
           return res.status(400).json({ error: "Geen afbeeldingsbestand ontvangen." });
         }
+        const validation = validateUploadedFileOnDisk(req.file.path, req.file.originalname, "image");
+        if (!validation.valid) {
+          return res.status(400).json({ error: validation.reason || "Ongeldig afbeeldingsbestand." });
+        }
         const relUrl = `/uploads/login/${req.file.filename}`;
         mirrorUploadToDist(relUrl);
 
@@ -893,8 +932,8 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
         }
 
         const rawLabel =
-          (req.body && req.body.label && String(req.body.label).trim()) ||
-          path.basename(req.file.originalname, path.extname(req.file.originalname)).replace(/[-_]+/g, " ");
+          (req.body && req.body.label && String(req.body.label).trim().slice(0, 120)) ||
+          path.basename(req.file.originalname, path.extname(req.file.originalname)).replace(/[-_]+/g, " ").slice(0, 120);
 
         const newImage = {
           id: `login-img-${Date.now()}-${Math.round(Math.random() * 1000)}`,
@@ -918,7 +957,7 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     }
   );
 
-  // Delete a custom uploaded image from the /login image library
+  // Delete a custom uploaded image from the /login image library (and remove file from disk)
   const handleDeleteLoginImage = (req: any, res: any) => {
     try {
       const imageId = String(req.params.id || "").trim();
@@ -926,8 +965,30 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
       if (!Array.isArray(db.loginImages)) {
         db.loginImages = [];
       }
+      const targetImage = db.loginImages.find((img: any) => String(img.id) === imageId);
       db.loginImages = db.loginImages.filter((img: any) => String(img.id) !== imageId);
       saveDb(db);
+
+      if (targetImage && typeof targetImage.url === "string" && !targetImage.isPreset) {
+        const safePublicPath = resolveSafePublicUploadPath(targetImage.url, ["login"]);
+        if (safePublicPath) {
+          try {
+            if (fs.existsSync(safePublicPath)) fs.unlinkSync(safePublicPath);
+          } catch {
+            /* ignore cleanup error */
+          }
+          const distLoginRoot = path.resolve(process.cwd(), "dist", "uploads", "login");
+          const distCandidate = path.resolve(distLoginRoot, path.basename(safePublicPath));
+          if (distCandidate.startsWith(distLoginRoot + path.sep)) {
+            try {
+              if (fs.existsSync(distCandidate)) fs.unlinkSync(distCandidate);
+            } catch {
+              /* ignore dist cleanup error */
+            }
+          }
+        }
+      }
+
       return res.json({
         success: true,
         ...getNormalizedLoginPayload(db),

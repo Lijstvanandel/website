@@ -37,16 +37,28 @@ export default function ResetPassword() {
       return;
     }
 
+    if (!captchaToken) {
+      toast.error("Bevestig eerst de beveiligingscontrole ('Ik ben geen robot').");
+      return;
+    }
+
     setIsLoading(true);
     try {
       const res = await fetch("/api/auth/reset-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, newPassword: password }),
+        body: JSON.stringify({
+          token,
+          newPassword: password,
+          captchaToken,
+          website: honeypot,
+          formStartedAt: formStartedAtRef.current,
+        }),
       });
 
       const data = await safeJson(res, {});
       if (!res.ok) {
+        setCaptchaResetKey((k) => k + 1);
         throw new Error(data.error || "Wachtwoord herstellen mislukt");
       }
 
@@ -54,6 +66,7 @@ export default function ResetPassword() {
       toast.success("Wachtwoord succesvol gewijzigd!");
     } catch (err: unknown) {
       const error = err as Error;
+      setCaptchaResetKey((k) => k + 1);
       toast.error(error.message || "Er is een fout opgetreden");
     } finally {
       setIsLoading(false);
@@ -214,7 +227,7 @@ export default function ResetPassword() {
               <div className="relative">
                 <Input
                   type={showPassword ? "text" : "password"}
-                  placeholder="Minimaal 6 tekens"
+                  placeholder="Minimaal 12 tekens"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
@@ -242,6 +255,9 @@ export default function ResetPassword() {
                 required
               />
             </div>
+
+            <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+            <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
 
             <Button type="submit" disabled={isLoading} className="w-full h-11 text-sm font-semibold">
               {isLoading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Bezig met opslaan...</> : "Wachtwoord opslaan"}

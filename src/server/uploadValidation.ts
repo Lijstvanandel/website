@@ -84,7 +84,7 @@ export function isExtensionAllowedForKind(filename: string, kind: UploadKind): b
   return ALLOWED_EXTENSIONS_BY_KIND[kind].has(ext);
 }
 
-function readHeaderBytes(filePath: string, length = 512): Buffer {
+function readHeaderBytes(filePath: string, length = 4096): Buffer {
   const fd = fs.openSync(filePath, "r");
   try {
     const buf = Buffer.alloc(length);
@@ -96,18 +96,35 @@ function readHeaderBytes(filePath: string, length = 512): Buffer {
 }
 
 export function looksLikeSvgOrHtml(buf: Buffer): boolean {
-  const head = buf
-    .toString("utf8", 0, Math.min(buf.length, 512))
+  const rawHead = buf
+    .toString("utf8", 0, Math.min(buf.length, 4096))
     .replace(/^\uFEFF/, "")
     .trimStart()
     .toLowerCase();
+  // Strip leading XML declarations and HTML/XML comments so long comment preambles cannot bypass detection
+  const strippedHead = rawHead
+    .replace(/^(?:\s*(?:<!--[\s\S]*?-->|<\?xml[\s\S]*?\?>))*\s*/i, "")
+    .trimStart();
+
+  const checkHead = (h: string) =>
+    h.startsWith("<svg") ||
+    h.startsWith("<!doctype html") ||
+    h.startsWith("<!doctype svg") ||
+    h.startsWith("<html") ||
+    h.startsWith("<script") ||
+    h.startsWith("<iframe");
+
+  if (checkHead(rawHead) || checkHead(strippedHead)) {
+    return true;
+  }
+
   return (
-    head.startsWith("<svg") ||
-    head.startsWith("<!doctype html") ||
-    head.startsWith("<html") ||
-    head.startsWith("<script") ||
-    head.startsWith("<iframe") ||
-    (head.startsWith("<?xml") && (head.includes("<svg") || head.includes("<html") || head.includes("<script")))
+    (rawHead.startsWith("<?xml") || rawHead.startsWith("<!--")) &&
+    (rawHead.includes("<svg") ||
+      rawHead.includes("<!doctype html") ||
+      rawHead.includes("<html") ||
+      rawHead.includes("<script") ||
+      rawHead.includes("<iframe"))
   );
 }
 
@@ -308,7 +325,7 @@ export function validateUploadedFileOnDisk(
     if (!filePath || !fs.existsSync(filePath)) {
       return { valid: false, reason: "Geüpload bestand niet gevonden." };
     }
-    const header = readHeaderBytes(filePath, 512);
+    const header = readHeaderBytes(filePath, 4096);
     const result = validateUploadedFileBuffer(header, originalName || path.basename(filePath), expectedKind);
     if (!result.valid && deleteOnFailure) {
       try {
@@ -336,11 +353,17 @@ export function isPathStrictlyInsideDir(candidatePath: string, allowedDir: strin
   return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(resolvedRoot + path.sep);
 }
 
+const DISALLOWED_PUBLIC_SUBDIRS = new Set(["fractiestukken", "private-uploads"]);
+
 export function resolveSafePublicUploadPath(rawSubpath: string, allowedSubdirs?: string[]): string | null {
   if (!rawSubpath || typeof rawSubpath !== "string" || rawSubpath.includes("\0")) return null;
   const clean = rawSubpath.split("?")[0].split("#")[0].replace(/^\/+/, "");
   const normalized = clean.replace(/^(public\/)?(uploads\/)?/i, "");
   if (!normalized || normalized.includes("..")) return null;
+
+  // Confidential/private subdirs must never be resolved inside public/uploads
+  const firstSegment = normalized.split(/[\\/]/)[0]?.toLowerCase() || "";
+  if (DISALLOWED_PUBLIC_SUBDIRS.has(firstSegment)) return null;
 
   const uploadsRoot = path.resolve(path.join(process.cwd(), "public", "uploads"));
   const candidate = path.resolve(uploadsRoot, normalized);
@@ -349,6 +372,31 @@ export function resolveSafePublicUploadPath(rawSubpath: string, allowedSubdirs?:
   if (allowedSubdirs && allowedSubdirs.length > 0) {
     const allowed = allowedSubdirs.some((sub) => {
       const subRoot = path.resolve(uploadsRoot, sub);
+      return candidate.startsWith(subRoot + path.sep);
+    });
+    if (!allowed) return null;
+  }
+
+  return candidate;
+}
+
+/**
+ * Resolves a safe storage path for confidential/private documents strictly OUTSIDE public/uploads
+ * (stored under data/private-uploads/<subdir>/...).
+ */
+export function resolveSafePrivateUploadPath(rawSubpath: string, allowedSubdirs?: string[]): string | null {
+  if (!rawSubpath || typeof rawSubpath !== "string" || rawSubpath.includes("\0")) return null;
+  const clean = rawSubpath.split("?")[0].split("#")[0].replace(/^\/+/, "");
+  const normalized = clean.replace(/^(data\/)?(private-uploads\/)?/i, "");
+  if (!normalized || normalized.includes("..")) return null;
+
+  const privateRoot = path.resolve(path.join(process.cwd(), "data", "private-uploads"));
+  const candidate = path.resolve(privateRoot, normalized);
+  if (!candidate.startsWith(privateRoot + path.sep)) return null;
+
+  if (allowedSubdirs && allowedSubdirs.length > 0) {
+    const allowed = allowedSubdirs.some((sub) => {
+      const subRoot = path.resolve(privateRoot, sub);
       return candidate.startsWith(subRoot + path.sep);
     });
     if (!allowed) return null;

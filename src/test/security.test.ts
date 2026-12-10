@@ -19,7 +19,12 @@ import {
   verifyFederationSignature,
   clearFederationReplayCacheForTests,
 } from "../server/partnerFederation.js";
-import { validateUploadedFileBuffer } from "../server/uploadValidation.js";
+import {
+  validateUploadedFileBuffer,
+  validateUploadedFileOnDisk,
+  resolveSafePublicUploadPath,
+  resolveSafePrivateUploadPath,
+} from "../server/uploadValidation.js";
 import {
   generateCryptoTicketCode,
   buildSignedTicketQrUrl,
@@ -35,7 +40,14 @@ import {
   getOrCreateMasterEncryptionKey,
   reencryptLegacyVaultRows,
   decryptVaultPayload,
+  initVaultDatabase,
+  saveVaultItem,
+  deleteVaultItem,
+  mergeAuthoritativeVaultUsers,
 } from "../server/vaultDatabase.js";
+import { createAuthUsersRouter } from "../server/routes/authUsersRoutes.js";
+import os from "node:os";
+import { createRequire } from "node:module";
 import initSqlJs from "sql.js";
 import {
   resolveConfinedFile,
@@ -2400,6 +2412,237 @@ describe("Security: Hardening Suite — Magic-Byte Uploads, Signed QR, Push IDOR
     // Also verify decryptVaultPayload reads it cleanly
     expect(decryptVaultPayload({ ciphertext: String(newCt), iv: String(newIv), authTag: String(newTag) })).toEqual(legacyPayload);
     memDb.close();
+  });
+
+  it("blocks first-user admin takeover without ADMIN_BOOTSTRAP_SECRET, enforces 12-char password & UUID, and clears cookie on password reset", async () => {
+    const prevCaptcha = process.env.CAPTCHA_PROVIDER;
+    const prevBootstrap = process.env.ADMIN_BOOTSTRAP_SECRET;
+    process.env.CAPTCHA_PROVIDER = "off";
+    delete process.env.ADMIN_BOOTSTRAP_SECRET;
+
+    const mockDb: any = {
+      users: [],
+      passwordResetTokens: [],
+      membershipSettings: { enabled: false, requirePaymentAtRegistration: false },
+    };
+
+    const noopMw = (_req: any, _res: any, next: any) => next();
+    const app = express();
+    app.use(express.json());
+    app.use(
+      createAuthUsersRouter({
+        getDb: () => mockDb,
+        saveDb: () => {},
+        jwtSecret: "unit-test-jwt-secret-key-2026-abcdef",
+        getStripe: () => null,
+        getEmailTransporter: () => null,
+        resolveRequestOrigin: () => "https://onafhankelijksteenwijkerland.nl",
+        sendTransactionalEmail: async () => ({ success: true }),
+        upload: { single: () => noopMw } as any,
+        mirrorUploadToDist: () => {},
+        requireAuth: noopMw,
+        requireAdmin: noopMw,
+        requireTreasurerOrAdmin: noopMw,
+        requireSecretaryOrAdmin: noopMw,
+        requireBoardOrAdmin: noopMw,
+        requireKeyUserOrAdmin: noopMw,
+        requireNewsletterEnabled: noopMw,
+        loginLimiter: noopMw,
+        forgotPasswordLimiter: noopMw,
+        registerLimiter: noopMw,
+        getSafeUserWithMembership: (u: any) => ({
+          id: u.id,
+          username: u.username,
+          role: u.role,
+          portalApproved: u.portalApproved,
+        }),
+      } as any)
+    );
+
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+
+    try {
+      const addr = server.address() as any;
+      const base = `http://127.0.0.1:${addr.port}`;
+
+      // 1. Short (< 12 char) password must be rejected
+      const shortRes = await fetch(`${base}/api/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fullName: "Eerste Bezoeker",
+          username: "bezoeker1",
+          email: "bezoeker1@example.nl",
+          password: "short6",
+        }),
+      });
+      expect(shortRes.status).toBe(400);
+
+      // 2. First user on empty DB WITHOUT ADMIN_BOOTSTRAP_SECRET must get role="member" and UUID id
+      const firstRes = await fetch(`${base}/api/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fullName: "Eerste Bezoeker",
+          username: "bezoeker1",
+          email: "bezoeker1@example.nl",
+          password: "SterkWachtwoord2026!",
+        }),
+      });
+      expect(firstRes.status).toBe(201);
+      const firstBody = await firstRes.json();
+      expect(firstBody.user.role).toBe("member");
+      expect(firstBody.user.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+      // 3. First user WITH matching ADMIN_BOOTSTRAP_SECRET is allowed to bootstrap admin
+      mockDb.users = [];
+      process.env.ADMIN_BOOTSTRAP_SECRET = "bootstrap-secret-at-least-16-chars-2026";
+      const bootRes = await fetch(`${base}/api/register`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-admin-bootstrap-secret": process.env.ADMIN_BOOTSTRAP_SECRET,
+        },
+        body: JSON.stringify({
+          fullName: "Hoofd Beheerder",
+          username: "admin_init",
+          email: "admin@example.nl",
+          password: "SterkBeheerWachtwoord2026!",
+        }),
+      });
+      expect(bootRes.status).toBe(201);
+      const bootBody = await bootRes.json();
+      expect(bootBody.user.role).toBe("admin");
+
+      // 4. Reset password clears session cookie and bumps tokenVersion
+      const rawResetToken = crypto.randomBytes(32).toString("hex");
+      const tokenHash = crypto.createHash("sha256").update(rawResetToken).digest("hex");
+      mockDb.passwordResetTokens.push({
+        token: tokenHash,
+        tokenHash,
+        userId: bootBody.user.id,
+        email: "admin@example.nl",
+        expiresAt: Date.now() + 60_000,
+      });
+      const resetRes = await fetch(`${base}/api/auth/reset-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: rawResetToken,
+          newPassword: "NieuwSterkWachtwoord2026!",
+        }),
+      });
+      expect(resetRes.status).toBe(200);
+      const setCookie = resetRes.headers.get("set-cookie") || "";
+      expect(setCookie).toContain(SESSION_COOKIE_NAME);
+    } finally {
+      server.close();
+      if (prevCaptcha === undefined) delete process.env.CAPTCHA_PROVIDER;
+      else process.env.CAPTCHA_PROVIDER = prevCaptcha;
+      if (prevBootstrap === undefined) delete process.env.ADMIN_BOOTSTRAP_SECRET;
+      else process.env.ADMIN_BOOTSTRAP_SECRET = prevBootstrap;
+    }
+  });
+
+  it("preserves authoritative role and portalApproved in mergeAuthoritativeVaultUsers against stale snapshots", async () => {
+    const SQL = await initSqlJs();
+    await initVaultDatabase(SQL);
+
+    const testId = `vault-merge-test-${crypto.randomUUID()}`;
+    const authoritativeUser = {
+      id: testId,
+      username: `user_${testId.slice(0, 8)}`,
+      role: "member", // Admin role was just revoked
+      portalApproved: false, // Portal access was revoked
+      isActive: true,
+      tokenVersion: 5,
+      password: "new-password-hash",
+    };
+    saveVaultItem("users", authoritativeUser);
+    try {
+      // Stale in-memory snapshot from 10 seconds earlier still had role="admin" and portalApproved=true
+      const staleSnapshot = [
+        {
+          ...authoritativeUser,
+          role: "admin",
+          portalApproved: true,
+          tokenVersion: 4,
+          securityUpdatedAt: new Date(Date.now() - 10_000).toISOString(),
+        },
+      ];
+
+      const merged = mergeAuthoritativeVaultUsers(staleSnapshot);
+      expect(merged[0].role).toBe("member");
+      expect(merged[0].portalApproved).toBe(false);
+      expect(merged[0].tokenVersion).toBe(5);
+    } finally {
+      deleteVaultItem("users", testId);
+    }
+  });
+
+  it("blocks SVG/HTML hidden after >1KB XML comment header and separates private upload paths from public/uploads", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "osl-upload-test-"));
+    try {
+      const longComment = `<!-- ${"x".repeat(1200)} -->\n<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`;
+      const disguisedTxt = path.join(tmpDir, "disguised.txt");
+      fs.writeFileSync(disguisedTxt, longComment, "utf8");
+
+      const check = validateUploadedFileOnDisk(disguisedTxt, "disguised.txt", "document", true);
+      expect(check.valid).toBe(false);
+      // Malicious file must be deleted on failure
+      expect(fs.existsSync(disguisedTxt)).toBe(false);
+
+      // Private/confidential subdirs must never resolve through resolveSafePublicUploadPath
+      expect(resolveSafePublicUploadPath("/uploads/fractiestukken/geheim.pdf")).toBeNull();
+      expect(resolveSafePublicUploadPath("/uploads/private-uploads/geheim.pdf")).toBeNull();
+      expect(resolveSafePublicUploadPath("/uploads/login/banner.png", ["login"])).toContain(
+        path.join("public", "uploads", "login", "banner.png")
+      );
+
+      // Private documents resolve strictly outside public/uploads (under data/private-uploads)
+      const privatePath = resolveSafePrivateUploadPath("fractiestukken/geheim.pdf", ["fractiestukken"]);
+      expect(privatePath).not.toBeNull();
+      expect(privatePath).toContain(path.join("data", "private-uploads", "fractiestukken", "geheim.pdf"));
+      expect(privatePath).not.toContain(path.join("public", "uploads"));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("loads external ENV_FILE and strips inline # comments in ecosystem.config.cjs", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "osl-env-test-"));
+    const envFile = path.join(tmpDir, "website.env");
+    fs.writeFileSync(
+      envFile,
+      [
+        "# Full line comment",
+        "PRIMARY_DOMAIN=onafhankelijksteenwijkerland.nl # inline comment",
+        'QUOTED_COLOR="#143627" # trailing comment after quote',
+        "SINGLE_QUOTED='secret#value' # comment",
+        "export EXPORTED_KEY=abc123 # exported inline",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const prevEnvFile = process.env.ENV_FILE;
+    process.env.ENV_FILE = envFile;
+    try {
+      const req = createRequire(import.meta.url);
+      const cfgPath = path.resolve(process.cwd(), "ecosystem.config.cjs");
+      delete req.cache[cfgPath];
+      const cfg = req(cfgPath);
+      const env = cfg.apps[0].env;
+      expect(env.PRIMARY_DOMAIN).toBe("onafhankelijksteenwijkerland.nl");
+      expect(env.QUOTED_COLOR).toBe("#143627");
+      expect(env.SINGLE_QUOTED).toBe("secret#value");
+      expect(env.EXPORTED_KEY).toBe("abc123");
+    } finally {
+      if (prevEnvFile === undefined) delete process.env.ENV_FILE;
+      else process.env.ENV_FILE = prevEnvFile;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
