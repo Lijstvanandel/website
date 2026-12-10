@@ -44,6 +44,8 @@ import {
   consumeAuthorizationCode,
   issueTokensForUser,
   verifySsoOrPortalAccessToken,
+  getSsoAnalyticsSummary,
+  resetSsoAnalytics,
 } from "../server/ssoService.js";
 import { createSsoRouter } from "../server/routes/ssoRoutes.js";
 import { createAccountRouter } from "../server/routes/accountRoutes.js";
@@ -54,7 +56,16 @@ import {
 } from "../server/routes/documentRoutes.js";
 import { createBelafspraakRouter } from "../server/routes/belafspraakRoutes.js";
 import { createDonationRouter } from "../server/routes/donationRoutes.js";
-import { isAllowedCaptchaHostname } from "../server/antiSpamService.js";
+import {
+  isAllowedCaptchaHostname,
+  getClientIp,
+  isCloudflareProxyIp,
+  issueBuiltinChallenge,
+} from "../server/antiSpamService.js";
+import {
+  sanitizeNavigationUrl,
+  isTrustedCrossOriginEmbed,
+} from "../components/InteractiveArticleRenderer.js";
 import {
   getAvgRetentionConfig,
   shouldRunAvgRetentionOnThisWorker,
@@ -544,11 +555,12 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
     if (closeServer) await closeServer();
   });
 
-  it("strictly rejects wildcards, untrusted .run.app, prefix spoofing, fragments, credentials, non-HTTPS, and non-standard ports", () => {
+  it("strictly rejects wildcards, untrusted .run.app, unlisted subdomains, prefix spoofing, fragments, credentials, non-HTTPS, and non-standard ports", () => {
     expect(isAllowedRedirectUri("https://*.onafhankelijksteenwijkerland.nl/callback")).toBe(false);
     expect(isAllowedRedirectUri("https://attacker.run.app/callback")).toBe(false);
     expect(isAllowedRedirectUri("https://onafhankelijksteenwijkerland.nl.evil.com/callback")).toBe(false);
     expect(isAllowedRedirectUri("https://notonafhankelijksteenwijkerland.nl/callback")).toBe(false);
+    expect(isAllowedRedirectUri("https://unlisted-random.onafhankelijksteenwijkerland.nl/callback")).toBe(false);
     expect(isAllowedRedirectUri("http://brandstofprijs.onafhankelijksteenwijkerland.nl/callback")).toBe(false);
     expect(isAllowedRedirectUri("https://brandstofprijs.onafhankelijksteenwijkerland.nl:8443/callback")).toBe(false);
     expect(isAllowedRedirectUri("https://radar.onafhankelijksteenwijkerland.nl/callback#frag")).toBe(false);
@@ -556,27 +568,52 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
     expect(isAllowedSsoOrigin("https://*.onafhankelijksteenwijkerland.nl")).toBe(false);
     expect(isAllowedSsoOrigin("https://evil.run.app")).toBe(false);
     expect(isAllowedSsoOrigin("https://onafhankelijksteenwijkerland.nl.evil.com")).toBe(false);
+    expect(isAllowedSsoOrigin("https://unlisted-random.onafhankelijksteenwijkerland.nl")).toBe(false);
 
-    // Valid first-party HTTPS origins & subdomains (including brandstofprijs & new dashboards) are accepted
+    // Explicit allowlisted first-party dashboard origins are accepted
     expect(isAllowedRedirectUri("https://radar.onafhankelijksteenwijkerland.nl/callback")).toBe(true);
     expect(isAllowedRedirectUri("https://brandstofprijs.onafhankelijksteenwijkerland.nl/callback")).toBe(true);
-    expect(isAllowedRedirectUri("https://nieuw-dashboard.onafhankelijksteenwijkerland.nl/auth/callback")).toBe(true);
     expect(isAllowedSsoOrigin("https://radar.onafhankelijksteenwijkerland.nl")).toBe(true);
     expect(isAllowedSsoOrigin("https://brandstofprijs.onafhankelijksteenwijkerland.nl")).toBe(true);
-    expect(isAllowedSsoOrigin("https://nieuw-dashboard.onafhankelijksteenwijkerland.nl")).toBe(true);
   });
 
-  it("requires exact redirect_uri match and single-use consumption for authorization codes", () => {
+  it("enforces mandatory PKCE S256, safe verifier comparison, exact redirect_uri match, and single-use authorization codes", () => {
     const exactUri = "https://radar.onafhankelijksteenwijkerland.nl/callback";
+    const verifier = "v".repeat(64);
+    const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+
+    // Plain PKCE and missing codeChallenge must be rejected
+    expect(() =>
+      createAuthorizationCode({
+        userId: "user-1",
+        clientId: "vliegverkeer-radar",
+        redirectUri: exactUri,
+        codeChallenge: challenge,
+        codeChallengeMethod: "plain",
+      })
+    ).toThrow();
+    expect(() =>
+      createAuthorizationCode({
+        userId: "user-1",
+        clientId: "vliegverkeer-radar",
+        redirectUri: exactUri,
+        codeChallenge: "",
+        codeChallengeMethod: "S256",
+      })
+    ).toThrow();
+
     const code1 = createAuthorizationCode({
       userId: "user-1",
       clientId: "vliegverkeer-radar",
       redirectUri: exactUri,
+      codeChallenge: challenge,
+      codeChallengeMethod: "S256",
     });
     const wrongUri = consumeAuthorizationCode({
       code: code1,
       clientId: "vliegverkeer-radar",
       redirectUri: "https://radar.onafhankelijksteenwijkerland.nl/other",
+      codeVerifier: verifier,
     });
     expect(wrongUri.ok).toBe(false);
 
@@ -584,23 +621,30 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
       userId: "user-1",
       clientId: "vliegverkeer-radar",
       redirectUri: exactUri,
+      codeChallenge: challenge,
+      codeChallengeMethod: "S256",
     });
-    const emptyUri = consumeAuthorizationCode({
+    // Short / mismatched verifier must return false cleanly without RangeError crash
+    const shortVerifier = consumeAuthorizationCode({
       code: code2,
       clientId: "vliegverkeer-radar",
-      redirectUri: "",
+      redirectUri: exactUri,
+      codeVerifier: "short",
     });
-    expect(emptyUri.ok).toBe(false);
+    expect(shortVerifier.ok).toBe(false);
 
     const code3 = createAuthorizationCode({
       userId: "user-1",
       clientId: "vliegverkeer-radar",
       redirectUri: exactUri,
+      codeChallenge: challenge,
+      codeChallengeMethod: "S256",
     });
     const exactOk = consumeAuthorizationCode({
       code: code3,
       clientId: "vliegverkeer-radar",
       redirectUri: exactUri,
+      codeVerifier: verifier,
     });
     expect(exactOk.ok).toBe(true);
 
@@ -609,6 +653,7 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
       code: code3,
       clientId: "vliegverkeer-radar",
       redirectUri: exactUri,
+      codeVerifier: verifier,
     });
     expect(secondUse.ok).toBe(false);
   });
@@ -651,7 +696,7 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
     expect(corsBlocked.headers["access-control-allow-origin"]).toBeUndefined();
   });
 
-  it("rejects pre-auth 2fa_challenge tokens in verifySsoOrPortalAccessToken", () => {
+  it("rejects pre-auth 2fa_challenge tokens, rejects id_token as access_token, and prevents username-reuse account takeover", () => {
     const preAuthToken = jwt.sign(
       { id: "admin-1", username: "admin", purpose: "2fa_challenge" },
       testJwtSecret,
@@ -664,6 +709,62 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
       (u) => u
     );
     expect(res.valid).toBe(false);
+
+    // Issue real SSO token pair for old user id="old-user-1" with username="jan"
+    const issued = issueTokensForUser({
+      user: { id: "old-user-1", username: "jan", fullName: "Jan Oud", role: "member", isActive: true, tokenVersion: 1 },
+      safeUser: { id: "old-user-1", username: "jan", isLid: true },
+      clientId: "brandstofprijs",
+    });
+
+    // id_token must NOT be accepted as an access_token
+    const idAsAccess = verifySsoOrPortalAccessToken(
+      issued.id_token,
+      testJwtSecret,
+      [{ id: "old-user-1", username: "jan", role: "member", isActive: true, tokenVersion: 1 }],
+      (u) => u
+    );
+    expect(idAsAccess.valid).toBe(false);
+
+    // If old user deleted account and a NEW user registered with the same username="jan" (new id="new-user-2"),
+    // the old token MUST NOT match the new user
+    const usernameTakeover = verifySsoOrPortalAccessToken(
+      issued.access_token,
+      testJwtSecret,
+      [{ id: "new-user-2", username: "jan", role: "member", isActive: true, tokenVersion: 1 }],
+      (u) => u
+    );
+    expect(usernameTakeover.valid).toBe(false);
+  });
+
+  it("blocks spoofed unauthenticated SSO telemetry and never stores personal names in analytics (AVG Art. 9)", async () => {
+    resetSsoAnalytics();
+
+    // Attacker spoofing body.origin + known client_id without a real allowlisted HTTP Origin header must be blocked (403)
+    const spoofed = await rawRequest(baseUrl, "POST", "/api/sso/telemetry", {
+      body: {
+        client_id: "brandstofprijs",
+        origin: "https://brandstofprijs.onafhankelijksteenwijkerland.nl",
+        event_type: "export_attempt",
+        actor_status: "member",
+      },
+    });
+    expect(spoofed.status).toBe(403);
+
+    // Legitimate request from allowlisted HTTP Origin header succeeds and records anonymized label only
+    const legit = await rawRequest(baseUrl, "POST", "/api/sso/telemetry", {
+      headers: { Origin: "https://brandstofprijs.onafhankelijksteenwijkerland.nl" },
+      body: {
+        client_id: "brandstofprijs",
+        event_type: "export_attempt",
+        actor_status: "member", // unauthenticated claim must NOT escalate to member
+      },
+    });
+    expect(legit.status).toBe(202);
+    expect(legit.json?.actor_status).toBe("anonymous");
+
+    const summary = getSsoAnalyticsSummary();
+    expect(summary.recentEvents[0]?.userLabel).toBe("Anonieme bezoeker");
   });
 });
 
@@ -1250,7 +1351,115 @@ describe("Security: Turnstile hostname validation, SSO revocation & CORS, Belafs
     expect(mockDb.belafspraken[0].status).toBe("afgehandeld");
   });
 
-  it("blocks substring sessionId spoofing on /api/donations/verify-session and never leaks donorEmail", async () => {
+  it("blocks CF-Ray/CF-Connecting-IP spoofing from non-Cloudflare peers and accepts verified Cloudflare edge hops", () => {
+    expect(isCloudflareProxyIp("173.245.48.10")).toBe(true);
+    expect(isCloudflareProxyIp("203.0.113.55")).toBe(false);
+
+    // Direct attacker spoofing CF-Ray + CF-Connecting-IP via Nginx must NOT spoof IP
+    const spoofedViaNginx: any = {
+      headers: {
+        "cf-ray": "fake-ray-123",
+        "cf-connecting-ip": "1.2.3.4",
+        "x-real-ip": "203.0.113.55",
+      },
+      socket: { remoteAddress: "::ffff:127.0.0.1" },
+      ip: "203.0.113.55",
+    };
+    expect(getClientIp(spoofedViaNginx)).toBe("203.0.113.55");
+
+    // Authentic Cloudflare Edge -> Nginx -> Node hop trusts CF-Connecting-IP
+    const validViaCloudflare: any = {
+      headers: {
+        "cf-ray": "8c1234567890abcd-AMS",
+        "cf-connecting-ip": "198.51.100.42",
+        "x-real-ip": "173.245.48.10",
+      },
+      socket: { remoteAddress: "127.0.0.1" },
+      ip: "173.245.48.10",
+    };
+    expect(getClientIp(validViaCloudflare)).toBe("198.51.100.42");
+  });
+
+  it("blocks javascript:/data: navigation URLs and excludes apex/www from trusted cross-origin embeds", () => {
+    expect(sanitizeNavigationUrl("javascript:alert(1)")).toBeUndefined();
+    expect(sanitizeNavigationUrl("data:text/html,<script>alert(1)</script>")).toBeUndefined();
+    expect(sanitizeNavigationUrl("//evil.example/payload")).toBeUndefined();
+    expect(sanitizeNavigationUrl("https://onafhankelijksteenwijkerland.nl/nieuws")).toBe(
+      "https://onafhankelijksteenwijkerland.nl/nieuws"
+    );
+    expect(sanitizeNavigationUrl("/api/dataproduct/view?file=%2Fuploads%2Ftest.html")).toBe(
+      "/api/dataproduct/view?file=%2Fuploads%2Ftest.html"
+    );
+
+    expect(isTrustedCrossOriginEmbed("https://brandstofprijs.onafhankelijksteenwijkerland.nl/?embed=true")).toBe(true);
+    expect(isTrustedCrossOriginEmbed("https://www.onafhankelijksteenwijkerland.nl/")).toBe(false);
+    expect(isTrustedCrossOriginEmbed("https://onafhankelijksteenwijkerland.nl/")).toBe(false);
+    expect(isTrustedCrossOriginEmbed("https://unlisted.onafhankelijksteenwijkerland.nl/")).toBe(false);
+    expect(isTrustedCrossOriginEmbed("/api/dataproduct/view?file=%2Fuploads%2Ftest.html")).toBe(false);
+  });
+
+  it("enforces refresh-token rotation and rejects client_id mismatch on /api/auth/token", async () => {
+    const issued = issueTokensForUser({
+      user: ssoUser,
+      safeUser: { ...ssoUser, isLid: true },
+      clientId: "brandstofprijs",
+    });
+
+    // Mismatched client_id must fail with 400
+    const mismatchRes = await rawRequest(baseUrl, "POST", "/api/auth/token", {
+      body: {
+        grant_type: "refresh_token",
+        refresh_token: issued.refresh_token,
+        client_id: "vliegverkeer-radar",
+      },
+    });
+    expect(mismatchRes.status).toBe(400);
+
+    // Valid rotation succeeds and returns a fresh refresh_token
+    const rotated = await rawRequest(baseUrl, "POST", "/api/auth/token", {
+      body: {
+        grant_type: "refresh_token",
+        refresh_token: issued.refresh_token,
+        client_id: "brandstofprijs",
+      },
+    });
+    expect(rotated.status).toBe(200);
+    expect(rotated.json?.refresh_token).toBeTruthy();
+    expect(rotated.json?.refresh_token).not.toBe(issued.refresh_token);
+
+    // Replaying the old rotated refresh_token must be rejected (401)
+    const replay = await rawRequest(baseUrl, "POST", "/api/auth/token", {
+      body: {
+        grant_type: "refresh_token",
+        refresh_token: issued.refresh_token,
+        client_id: "brandstofprijs",
+      },
+    });
+    expect(replay.status).toBe(401);
+  });
+
+  it("validates belafspraak datum/tijd formats cleanly without HTTP 500 crashes", async () => {
+    const adminToken = signSessionToken(
+      { id: "admin-bel-1", username: "secretaris", role: "secretaris", isActive: true, tokenVersion: 1 },
+      secret,
+      false
+    );
+    mockDb.users.push({
+      id: "admin-bel-1",
+      username: "secretaris",
+      role: "secretaris",
+      isActive: true,
+      tokenVersion: 1,
+    });
+
+    const badDateRes = await rawRequest(baseUrl, "PATCH", "/api/admin/belafspraken/bel-secret-1", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { datum: "niet-een-datum", startTijd: "99:99" },
+    });
+    expect(badDateRes.status).toBe(400);
+  });
+
+  it("blocks substring sessionId spoofing, requires anti-spam, and enforces AVG Art. 9 opt-in on donations", async () => {
     // Substring attack trying to match donation ID via sim_don_session_<id> must return 404
     const spoofRes = await rawRequest(
       baseUrl,
@@ -1260,26 +1469,89 @@ describe("Security: Turnstile hostname validation, SSO revocation & CORS, Belafs
     expect(spoofRes.status).toBe(404);
     expect(mockDb.donations[0].status).toBe("pending");
 
-    // Legitimate dev checkout creates an unguessable sim_don_ token and strips donorEmail in verify response
-    const createRes = await rawRequest(baseUrl, "POST", "/api/donations/create-checkout-session", {
+    // Checkout without anti-spam token must be rejected
+    const noCaptchaRes = await rawRequest(baseUrl, "POST", "/api/donations/create-checkout-session", {
       body: {
         amount: 15,
-        donorName: "Test Gever",
-        donorEmail: "privemail@example.nl",
+        donorName: "Bot Gever",
         agreedToTerms: true,
       },
     });
-    expect(createRes.status).toBe(200);
-    expect(String(createRes.json?.sessionId)).toMatch(/^sim_don_[a-f0-9]{32}$/);
+    expect(noCaptchaRes.status).toBe(403);
 
-    const verifyRes = await rawRequest(
+    // Solve a real built-in PoW challenge for loopback client IP
+    const solvePowToken = () => {
+      const challenge = issueBuiltinChallenge("127.0.0.1");
+      const payload = JSON.parse(Buffer.from(challenge.split(".")[0], "base64url").toString("utf8"));
+      const prefix = "0".repeat(payload.diff);
+      let solution = 0;
+      while (true) {
+        const digest = crypto.createHash("sha256").update(`${challenge}:${solution}`).digest("hex");
+        if (digest.startsWith(prefix)) {
+          return `bw:1:${challenge}:${solution}`;
+        }
+        solution += 1;
+      }
+    };
+
+    // Donation WITHOUT publishPublicly stays anonymous in public responses (AVG Art. 9)
+    const createAnonRes = await rawRequest(baseUrl, "POST", "/api/donations/create-checkout-session", {
+      body: {
+        amount: 15,
+        donorName: "Geheime Gever",
+        donorEmail: "privemail@example.nl",
+        message: "Steunbericht privé",
+        agreedToTerms: true,
+        captchaToken: solvePowToken(),
+        formStartedAt: Date.now() - 5000,
+      },
+    });
+    expect(createAnonRes.status).toBe(200);
+    expect(String(createAnonRes.json?.sessionId)).toMatch(/^sim_don_[a-f0-9]{32}$/);
+
+    const verifyAnonRes = await rawRequest(
       baseUrl,
       "GET",
-      `/api/donations/verify-session?sessionId=${encodeURIComponent(createRes.json.sessionId)}`
+      `/api/donations/verify-session?sessionId=${encodeURIComponent(createAnonRes.json.sessionId)}`
     );
-    expect(verifyRes.status).toBe(200);
-    expect(verifyRes.json?.success).toBe(true);
-    expect(verifyRes.json?.donation?.donorEmail).toBeUndefined();
+    expect(verifyAnonRes.status).toBe(200);
+    expect(verifyAnonRes.json?.success).toBe(true);
+    expect(verifyAnonRes.json?.donation?.donorEmail).toBeUndefined();
+    expect(verifyAnonRes.json?.donation?.donorName).toBe("Anoniem");
+    expect(verifyAnonRes.json?.donation?.message).toBeNull();
+
+    // Donation WITH explicit publishPublicly: true displays name & message publicly
+    const createPublicRes = await rawRequest(baseUrl, "POST", "/api/donations/create-checkout-session", {
+      body: {
+        amount: 25,
+        donorName: "Openbare Gever",
+        donorEmail: "public@example.nl",
+        message: "Succes met de verkiezingen!",
+        publishPublicly: true,
+        agreedToTerms: true,
+        captchaToken: solvePowToken(),
+        formStartedAt: Date.now() - 5000,
+      },
+    });
+    expect(createPublicRes.status).toBe(200);
+
+    const verifyPublicRes = await rawRequest(
+      baseUrl,
+      "GET",
+      `/api/donations/verify-session?sessionId=${encodeURIComponent(createPublicRes.json.sessionId)}`
+    );
+    expect(verifyPublicRes.status).toBe(200);
+    expect(verifyPublicRes.json?.donation?.donorName).toBe("Openbare Gever");
+    expect(verifyPublicRes.json?.donation?.message).toBe("Succes met de verkiezingen!");
+
+    const listRes = await rawRequest(baseUrl, "GET", "/api/donations");
+    expect(listRes.status).toBe(200);
+    const anonEntry = listRes.json.donations.find((d: any) => d.id === createAnonRes.json.donationId);
+    const publicEntry = listRes.json.donations.find((d: any) => d.id === createPublicRes.json.donationId);
+    expect(anonEntry?.donorName).toBe("Anoniem");
+    expect(anonEntry?.message).toBeNull();
+    expect(publicEntry?.donorName).toBe("Openbare Gever");
+    expect(publicEntry?.message).toBe("Succes met de verkiezingen!");
   });
 });
 

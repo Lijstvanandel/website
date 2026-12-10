@@ -203,7 +203,9 @@ export function createBelafspraakRouter(deps: BelafspraakRouterDeps): express.Ro
   router.get("/api/belafspraken", requireAuth, (req: any, res: any) => {
     try {
       const db = getDb();
-      checkAndUpdateExpiredBelafspraken(db);
+      if (checkAndUpdateExpiredBelafspraken(db)) {
+        saveDb(db);
+      }
 
       const currentUser = req.user;
       const all = db.belafspraken || [];
@@ -259,7 +261,9 @@ export function createBelafspraakRouter(deps: BelafspraakRouterDeps): express.Ro
   // Admin & Secretaris: Get all belafspraken with vertical column counts
   router.get("/api/admin/belafspraken", requireAuth, requireSecretaryOrAdmin, (_req: any, res: any) => {
     const db = getDb();
-    checkAndUpdateExpiredBelafspraken(db);
+    if (checkAndUpdateExpiredBelafspraken(db)) {
+      saveDb(db);
+    }
 
     const all = (db.belafspraken || []).slice().sort((a: any, b: any) => {
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
@@ -306,16 +310,48 @@ export function createBelafspraakRouter(deps: BelafspraakRouterDeps): express.Ro
         appt.linkedUsername = fl.linkedUsername || null;
       }
     }
-    if (datum !== undefined) appt.datum = datum;
-    if (startTijd !== undefined) appt.startTijd = startTijd;
-    if (eindTijd !== undefined) appt.eindTijd = eindTijd;
+    if (datum !== undefined) {
+      if (typeof datum !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(datum.trim())) {
+        return res.status(400).json({ error: "Ongeldig datumformaat. Gebruik JJJJ-MM-DD." });
+      }
+    }
+    if (startTijd !== undefined) {
+      if (typeof startTijd !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(startTijd.trim())) {
+        return res.status(400).json({ error: "Ongeldige starttijd. Gebruik UU:MM." });
+      }
+    }
+    if (eindTijd !== undefined) {
+      if (typeof eindTijd !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(eindTijd.trim())) {
+        return res.status(400).json({ error: "Ongeldige eindtijd. Gebruik UU:MM." });
+      }
+    }
 
-    if (appt.datum && appt.startTijd) {
-      appt.startDateTime = new Date(`${appt.datum}T${appt.startTijd}:00`).toISOString();
+    const nextDatum = datum !== undefined ? datum.trim() : appt.datum;
+    const nextStart = startTijd !== undefined ? startTijd.trim() : appt.startTijd;
+    const nextEnd = eindTijd !== undefined ? eindTijd.trim() : appt.eindTijd;
+
+    let nextStartIso: string | undefined;
+    let nextEndIso: string | undefined;
+    if (nextDatum && nextStart) {
+      const parsedStart = new Date(`${nextDatum}T${nextStart}:00`);
+      if (Number.isNaN(parsedStart.getTime())) {
+        return res.status(400).json({ error: "Ongeldige combinatie van datum en starttijd." });
+      }
+      nextStartIso = parsedStart.toISOString();
     }
-    if (appt.datum && appt.eindTijd) {
-      appt.endDateTime = new Date(`${appt.datum}T${appt.eindTijd}:00`).toISOString();
+    if (nextDatum && nextEnd) {
+      const parsedEnd = new Date(`${nextDatum}T${nextEnd}:00`);
+      if (Number.isNaN(parsedEnd.getTime())) {
+        return res.status(400).json({ error: "Ongeldige combinatie van datum en eindtijd." });
+      }
+      nextEndIso = parsedEnd.toISOString();
     }
+
+    if (datum !== undefined) appt.datum = nextDatum;
+    if (startTijd !== undefined) appt.startTijd = nextStart;
+    if (eindTijd !== undefined) appt.eindTijd = nextEnd;
+    if (nextStartIso) appt.startDateTime = nextStartIso;
+    if (nextEndIso) appt.endDateTime = nextEndIso;
 
     saveDb(db);
     res.json({ success: true, message: "Belafspraak bijgewerkt", data: appt });

@@ -1,11 +1,12 @@
 import express from "express";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { getClientIp } from "../antiSpamService.js";
 import {
   getJwksResponse,
   getIssuerBaseUrl,
   isAllowedRedirectUri,
   isAllowedSsoOrigin,
-  isKnownSsoClient,
+  isValidPkceS256Challenge,
   resolveSsoClientInfo,
   createAuthorizationCode,
   consumeAuthorizationCode,
@@ -52,11 +53,24 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
 
   const ssoTelemetryLimiter = rateLimit({
     windowMs: 60 * 1000,
-    max: 120,
+    max: 60,
+    keyGenerator: (req) => ipKeyGenerator(getClientIp(req)),
     standardHeaders: true,
     legacyHeaders: false,
     message: {
       error: "Te veel telemetrieverzoeken vanaf dit IP-adres.",
+      code: "RATE_LIMIT_EXCEEDED",
+    },
+  });
+
+  const ssoVerifyLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 120,
+    keyGenerator: (req) => ipKeyGenerator(getClientIp(req)),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: "Te veel token-verificatieverzoeken vanaf dit IP-adres.",
       code: "RATE_LIMIT_EXCEEDED",
     },
   });
@@ -117,7 +131,7 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
       grant_types_supported: ["authorization_code", "refresh_token"],
       subject_types_supported: ["public"],
       id_token_signing_alg_values_supported: ["RS256"],
-      code_challenge_methods_supported: ["S256", "plain"],
+      code_challenge_methods_supported: ["S256"],
       scopes_supported: ["openid", "profile", "email", "export:csv", "export:json"],
       token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
     });
@@ -158,6 +172,13 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
       return res.status(400).json({ error: "Ongeldige of niet-toegestane redirect_uri." });
     }
 
+    const normalizedPkceMethod = String(code_challenge_method || "S256").trim().toUpperCase();
+    if (normalizedPkceMethod !== "S256" || !isValidPkceS256Challenge(code_challenge)) {
+      return res.status(400).json({
+        error: "PKCE met code_challenge_method=S256 en een geldige code_challenge is verplicht voor OSL SSO.",
+      });
+    }
+
     const user = req.user;
     if (!user || user.isActive === false) {
       return res.status(403).json({ error: "Account is gedeactiveerd." });
@@ -172,8 +193,8 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
       userId: String(user.id),
       clientId: effectiveClientId,
       redirectUri: redirect_uri,
-      codeChallenge: typeof code_challenge === "string" ? code_challenge : undefined,
-      codeChallengeMethod: typeof code_challenge_method === "string" ? code_challenge_method : undefined,
+      codeChallenge: String(code_challenge).trim(),
+      codeChallengeMethod: "S256",
       scope: typeof scope === "string" ? scope : undefined,
       nonce: typeof nonce === "string" ? nonce : undefined,
     });
@@ -233,11 +254,22 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
             error_description: "Account wacht nog op goedkeuring.",
           });
         }
+        const tokenClientId = String(verified.payload.client_id || "osl-dataproduct");
+        if (body.client_id && String(body.client_id).trim() !== tokenClientId) {
+          return res.status(400).json({
+            error: "invalid_client",
+            error_description: "client_id komt niet overeen met het refresh token.",
+          });
+        }
+
+        // Rotate refresh token: revoke the consumed token immediately before issuing the replacement pair
+        revokeRefreshToken(refreshToken);
+
         const safeUser = getSafeUserWithMembership(user);
         const tokens = issueTokensForUser({
           user,
           safeUser,
-          clientId: String(body.client_id || verified.payload.client_id || "osl-dataproduct"),
+          clientId: tokenClientId,
           scope: verified.payload.scope,
         });
         return res.json(tokens);
@@ -299,7 +331,6 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
         eventType: "sso_login_completed",
         actorStatus: tokens.user.is_member ? "member" : "non_member",
         scope: consumed.entry.scope,
-        userLabel: `${tokens.user.name} (${tokens.user.is_member ? "Lid" : "Geen lid"})`,
         note: "SSO autorisatiecode omgewisseld",
       });
 
@@ -308,6 +339,7 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
   );
 
   // Publiek CORS & sendBeacon telemetry-endpoint voor gekoppelde dataproducten
+  // Vereist een geverifieerde Origin- of Referer-header van een toegestaan OSL-dashboard
   router.post(
     "/api/sso/telemetry",
     requireSsoEnabled,
@@ -328,50 +360,40 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
 
       const clientId = String(body.client_id || body.clientId || "").trim();
       const redirectUri = typeof body.redirect_uri === "string" ? body.redirect_uri : undefined;
-      const originHeader =
-        (typeof body.origin === "string" && body.origin) ||
-        (typeof req.headers.origin === "string" && req.headers.origin) ||
-        (typeof req.headers.referer === "string" && req.headers.referer) ||
-        redirectUri ||
-        undefined;
 
-      const allowedOrigin = isAllowedSsoOrigin(originHeader) || isAllowedSsoOrigin(redirectUri);
-      if (!allowedOrigin && !isKnownSsoClient(clientId)) {
-        return res.status(403).json({ error: "Herkomst of client_id is niet geregistreerd voor OSL SSO-telemetrie." });
-      }
+      // Strictly read HTTP Origin / Referer headers first (never trust body.origin over HTTP headers)
+      const headerOrigin =
+        (typeof req.headers.origin === "string" && req.headers.origin.trim()) ||
+        (typeof req.headers.referer === "string" && req.headers.referer.trim()) ||
+        "";
 
       const authHeader = String(req.headers.authorization || "");
       const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
       const candidateToken = bearerToken || (typeof body.access_token === "string" ? body.access_token.trim() : "");
 
-      let actorStatus: SsoActorStatus = "anonymous";
-      let userLabel = "Anonieme bezoeker";
-
+      let verifiedTokenResult: ReturnType<typeof verifySsoOrPortalAccessToken> | null = null;
       if (candidateToken) {
         const db = getDb();
-        const verified = verifySsoOrPortalAccessToken(
+        verifiedTokenResult = verifySsoOrPortalAccessToken(
           candidateToken,
           jwtSecret,
           db.users || [],
           getSafeUserWithMembership
         );
-        if (verified.valid) {
-          actorStatus = verified.claims.is_member ? "member" : "non_member";
-          userLabel = `${verified.claims.name} (${verified.claims.is_member ? "Lid" : "Geen lid"})`;
-        } else {
-          actorStatus = "anonymous";
-          userLabel = "Anonieme bezoeker (verlopen sessie)";
-        }
-      } else if (
-        body.actor_status === "non_member" ||
-        body.status === "non_member" ||
-        (body.authenticated === true && body.is_member === false)
-      ) {
-        actorStatus = "non_member";
-        userLabel = "Ingelogde gebruiker (geen lid)";
-      } else if (body.actor_status === "member" || (body.authenticated === true && body.is_member === true)) {
-        actorStatus = "member";
-        userLabel = "Ingelogd partijlid";
+      }
+
+      // Reject unauthenticated telemetry unless the browser Origin/Referer matches an explicitly allowlisted dashboard
+      const hasTrustedHeaderOrigin = Boolean(headerOrigin && isAllowedSsoOrigin(headerOrigin));
+      const hasValidAuthToken = Boolean(verifiedTokenResult && verifiedTokenResult.valid);
+      if (!hasTrustedHeaderOrigin && !hasValidAuthToken) {
+        return res.status(403).json({
+          error: "Herkomst is niet toegestaan voor OSL SSO-telemetrie.",
+        });
+      }
+
+      let actorStatus: SsoActorStatus = "anonymous";
+      if (verifiedTokenResult && verifiedTokenResult.valid) {
+        actorStatus = verifiedTokenResult.claims.is_member ? "member" : "non_member";
       }
 
       const rawEventType = String(body.event_type || body.eventType || "export_attempt").toLowerCase();
@@ -388,13 +410,12 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
 
       recordSsoTelemetryEvent({
         clientId: clientId || "osl-dataproduct",
-        redirectUri,
-        origin: originHeader,
+        redirectUri: redirectUri && isAllowedRedirectUri(redirectUri) ? redirectUri : undefined,
+        origin: hasTrustedHeaderOrigin ? headerOrigin : undefined,
         eventType,
         actorStatus,
         format,
         scope,
-        userLabel,
         note,
       });
 
@@ -419,7 +440,6 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
     const authHeader = String(req.headers.authorization || "");
     const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
     let actorStatus: SsoActorStatus = "anonymous";
-    let userLabel = "Anonieme bezoeker";
 
     if (bearerToken) {
       const db = getDb();
@@ -431,7 +451,6 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
       );
       if (verified.valid) {
         actorStatus = verified.claims.is_member ? "member" : "non_member";
-        userLabel = `${verified.claims.name} (${verified.claims.is_member ? "Lid" : "Geen lid"})`;
       }
     }
 
@@ -446,7 +465,6 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
       actorStatus,
       format,
       scope,
-      userLabel,
       note: action === "export" ? "SSO geopend via exportknop" : "SSO inlogscherm geopend",
     });
 
@@ -458,7 +476,6 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
         actorStatus,
         format,
         scope,
-        userLabel,
         note: actorStatus === "anonymous" ? "Export aangeklikt (niet ingelogd -> naar SSO)" : "Export aangeklikt via SSO",
       });
     }
@@ -537,7 +554,6 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
         eventType: "export_attempt",
         actorStatus: result.claims.is_member ? "member" : "non_member",
         format,
-        userLabel: `${result.claims.name} (${result.claims.is_member ? "Lid" : "Geen lid"})`,
         note: "Export geverifieerd via /api/auth/verify",
       });
     } else if (clientId) {
@@ -547,7 +563,6 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
         eventType: "token_verified",
         actorStatus: result.claims.is_member ? "member" : "non_member",
         format,
-        userLabel: `${result.claims.name} (${result.claims.is_member ? "Lid" : "Geen lid"})`,
       });
     }
 
@@ -559,11 +574,11 @@ export function createSsoRouter(deps: SsoRouterDeps): express.Router {
     });
   };
 
-  // Live verificatie en gebruikersinfo voor gekoppelde dashboard-backends of SPAs
-  router.get("/api/auth/verify", requireSsoEnabled, handleSsoVerify);
-  router.post("/api/auth/verify", requireSsoEnabled, handleSsoVerify);
+  // Live verificatie en gebruikersinfo voor gekoppelde dashboard-backends of SPAs (rate-limited)
+  router.get("/api/auth/verify", requireSsoEnabled, ssoVerifyLimiter, handleSsoVerify);
+  router.post("/api/auth/verify", requireSsoEnabled, ssoVerifyLimiter, handleSsoVerify);
 
-  router.get("/api/auth/userinfo", requireSsoEnabled, (req: any, res: any) => {
+  router.get("/api/auth/userinfo", requireSsoEnabled, ssoVerifyLimiter, (req: any, res: any) => {
     applySsoCors(req, res, false);
     const authHeader = String(req.headers.authorization || "");
     const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";

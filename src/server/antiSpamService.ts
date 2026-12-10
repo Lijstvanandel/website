@@ -41,21 +41,91 @@ function getChallengeSigningSecret(): string {
   );
 }
 
+// Official Cloudflare Edge IPv4 & IPv6 CIDR ranges (https://www.cloudflare.com/ips/)
+const CLOUDFLARE_IPV4_CIDRS: Array<[string, number]> = [
+  ["173.245.48.0", 20],
+  ["103.21.244.0", 22],
+  ["103.22.200.0", 22],
+  ["103.31.4.0", 22],
+  ["141.101.64.0", 18],
+  ["108.162.192.0", 18],
+  ["190.93.240.0", 20],
+  ["188.114.96.0", 20],
+  ["197.234.240.0", 22],
+  ["198.41.128.0", 17],
+  ["162.158.0.0", 15],
+  ["104.16.0.0", 13],
+  ["104.24.0.0", 14],
+  ["172.64.0.0", 13],
+  ["131.0.72.0", 22],
+];
+
+const CLOUDFLARE_IPV6_CIDRS: Array<[string, number]> = [
+  ["2400:cb00::", 32],
+  ["2606:4700::", 32],
+  ["2803:f800::", 32],
+  ["2405:b500::", 32],
+  ["2405:8100::", 32],
+  ["2a06:98c0::", 29],
+  ["2c0f:f248::", 32],
+];
+
+const cloudflareIpBlockList = new net.BlockList();
+for (const [addr, prefix] of CLOUDFLARE_IPV4_CIDRS) {
+  cloudflareIpBlockList.addSubnet(addr, prefix, "ipv4");
+}
+for (const [addr, prefix] of CLOUDFLARE_IPV6_CIDRS) {
+  cloudflareIpBlockList.addSubnet(addr, prefix, "ipv6");
+}
+
+function normalizeIp(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.trim().replace(/^::ffff:/i, "");
+  return net.isIP(cleaned) ? cleaned : "";
+}
+
+function isLoopbackIp(ip: string): boolean {
+  return ip === "127.0.0.1" || ip === "::1";
+}
+
+export function isCloudflareProxyIp(ip: string): boolean {
+  const normalized = normalizeIp(ip);
+  if (!normalized) return false;
+  const family = net.isIP(normalized);
+  if (family === 4) return cloudflareIpBlockList.check(normalized, "ipv4");
+  if (family === 6) return cloudflareIpBlockList.check(normalized, "ipv6");
+  return false;
+}
+
 export function getClientIp(req: Request): string {
-  // Trust CF-Connecting-IP ONLY when Cloudflare CF-Ray header is present & IP is valid
-  const cfRay = req.headers["cf-ray"];
-  const cfIpRaw = req.headers["cf-connecting-ip"];
-  if (cfRay && typeof cfIpRaw === "string") {
-    const candidate = cfIpRaw.trim().replace(/^::ffff:/, "");
-    if (net.isIP(candidate)) {
-      return candidate;
-    }
+  const socketIp = normalizeIp(req.socket?.remoteAddress);
+  const realIpHeader = normalizeIp(req.headers["x-real-ip"]);
+  const cfRay = typeof req.headers["cf-ray"] === "string" && req.headers["cf-ray"].trim().length > 0;
+  const cfIp = normalizeIp(req.headers["cf-connecting-ip"]);
+
+  // Trust CF-Connecting-IP ONLY when the upstream network hop is cryptographically/network-verified
+  // to be an official Cloudflare Edge IP (either directly or via local Nginx X-Real-IP).
+  // Prevents spoofed CF-Ray + CF-Connecting-IP headers from bypassing rate limits or PoW bindings.
+  const arrivedViaVerifiedCloudflareEdge =
+    isCloudflareProxyIp(socketIp) ||
+    (isLoopbackIp(socketIp) && isCloudflareProxyIp(realIpHeader));
+
+  if (cfRay && cfIp && arrivedViaVerifiedCloudflareEdge) {
+    return cfIp;
   }
 
-  const expressIp = (req.ip || req.socket?.remoteAddress || "127.0.0.1")
-    .trim()
-    .replace(/^::ffff:/, "");
-  return net.isIP(expressIp) ? expressIp : "127.0.0.1";
+  // If connected via local Nginx reverse proxy (including when Nginx already resolved
+  // Cloudflare via set_real_ip_from + real_ip_header CF-Connecting-IP), prefer X-Real-IP.
+  if (isLoopbackIp(socketIp) && realIpHeader) {
+    return realIpHeader;
+  }
+
+  const expressIp = normalizeIp(req.ip);
+  if (isLoopbackIp(socketIp) && expressIp && !isLoopbackIp(expressIp)) {
+    return expressIp;
+  }
+
+  return socketIp || expressIp || "127.0.0.1";
 }
 
 function hashIp(ip: string): string {
@@ -455,8 +525,8 @@ async function verifyExternalSiteverify(
       };
     }
 
-    // Verify hostname returned by Turnstile / reCAPTCHA to prevent cross-domain token replay
-    if (result.hostname !== undefined && !isAllowedCaptchaHostname(result.hostname, requestHost)) {
+    // Verify hostname returned by Turnstile / reCAPTCHA (mandatory: missing hostname is rejected)
+    if (!isAllowedCaptchaHostname(result.hostname, requestHost)) {
       return {
         ok: false,
         code: "CAPTCHA_HOSTNAME_MISMATCH",

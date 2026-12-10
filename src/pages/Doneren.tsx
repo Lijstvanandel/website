@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import { toast } from "sonner";
 import { safeJson } from "@/lib/api";
+import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 import {
   Heart,
   ShieldCheck,
@@ -37,7 +38,12 @@ export default function Doneren() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
+  const [publishPublicly, setPublishPublicly] = useState(false);
   const [agreedToTerms, setAgreedToTerms] = useState(true);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
+  const [honeypot, setHoneypot] = useState("");
+  const formStartedAtRef = useRef(Date.now());
   const [isLoading, setIsLoading] = useState(false);
   const [showRegulations, setShowRegulations] = useState(false);
 
@@ -133,6 +139,11 @@ export default function Doneren() {
       return;
     }
 
+    if (!captchaToken) {
+      toast.error("Bevestig eerst de beveiligingscontrole voordat u doorgaat naar Stripe.");
+      return;
+    }
+
     setIsLoading(true);
     try {
       const res = await fetch("/api/donations/create-checkout-session", {
@@ -143,12 +154,20 @@ export default function Doneren() {
           donorName: name,
           donorEmail: email,
           message,
+          publishPublicly,
           agreedToTerms,
+          captchaToken,
+          website: honeypot,
+          formStartedAt: formStartedAtRef.current,
         }),
       });
 
       const data = await safeJson(res, {});
-      if (!res.ok) throw new Error(data.error || "Kon donatie niet starten");
+      if (!res.ok) {
+        setCaptchaToken(null);
+        setCaptchaResetKey((k) => k + 1);
+        throw new Error(data.error || "Kon donatie niet starten");
+      }
 
       if (data.checkoutUrl) {
         setPaymentModal({
@@ -338,8 +357,21 @@ export default function Doneren() {
               </div>
             </div>
 
-            {/* Giftenreglement Akkoord */}
+            {/* AVG Opt-in & Giftenreglement Akkoord */}
             <div className="space-y-3 pt-2 border-t border-border">
+              <div className="flex items-start gap-3 p-3.5 rounded-xl bg-secondary/20 border border-border/80 text-xs">
+                <input
+                  type="checkbox"
+                  id="publish-publicly"
+                  checked={publishPublicly}
+                  onChange={(e) => setPublishPublicly(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-border text-primary focus:ring-primary"
+                />
+                <label htmlFor="publish-publicly" className="text-muted-foreground leading-snug cursor-pointer select-none">
+                  Toon mijn naam en steunbericht openbaar op de website (optioneel — zonder dit vinkje blijft uw gift volledig anoniem conform AVG).
+                </label>
+              </div>
+
               <div className="flex items-start gap-3 p-3.5 rounded-xl bg-secondary/30 border border-border text-xs">
                 <input
                   type="checkbox"
@@ -361,12 +393,20 @@ export default function Doneren() {
                   .
                 </label>
               </div>
+
+              <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+              <AntiSpamCaptcha
+                variant="compact"
+                onTokenChange={setCaptchaToken}
+                resetKey={captchaResetKey}
+                className="pt-1"
+              />
             </div>
 
             {/* Betaalknop */}
             <Button
               type="submit"
-              disabled={isLoading || effectiveAmount < 1 || !agreedToTerms}
+              disabled={isLoading || effectiveAmount < 1 || !agreedToTerms || !captchaToken}
               className="w-full h-12 bg-primary hover:bg-primary/90 text-primary-foreground font-semibold text-base shadow flex items-center justify-center gap-2"
             >
               {isLoading ? (

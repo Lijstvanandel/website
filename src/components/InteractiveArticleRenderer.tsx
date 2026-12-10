@@ -33,11 +33,6 @@ interface DataProductMeta {
   type?: "map" | "chart" | "data" | "article" | "interactive_article";
 }
 
-const TRUSTED_CROSS_ORIGIN_EMBED_ROOTS = [
-  "onafhankelijksteenwijkerland.nl",
-  "scientiarum.nl",
-];
-
 const TRUSTED_VIDEO_EMBED_HOSTS = new Set([
   "www.youtube.com",
   "youtube.com",
@@ -45,25 +40,114 @@ const TRUSTED_VIDEO_EMBED_HOSTS = new Set([
   "player.vimeo.com",
 ]);
 
+const DEFAULT_TRUSTED_DASHBOARD_SUBDOMAINS = [
+  "brandstofprijs.onafhankelijksteenwijkerland.nl",
+  "vliegverkeer.onafhankelijksteenwijkerland.nl",
+  "luchtverkeer.onafhankelijksteenwijkerland.nl",
+  "radar.onafhankelijksteenwijkerland.nl",
+  "bekendmakingen.onafhankelijksteenwijkerland.nl",
+  "fietsveiligheid.onafhankelijksteenwijkerland.nl",
+  "mobiliteit.onafhankelijksteenwijkerland.nl",
+  "landbouw.onafhankelijksteenwijkerland.nl",
+  "verkeersveiligheid.onafhankelijksteenwijkerland.nl",
+  "data.onafhankelijksteenwijkerland.nl",
+  "brandstofprijs.scientiarum.nl",
+  "vliegverkeer.scientiarum.nl",
+  "radar.scientiarum.nl",
+  "bekendmakingen.scientiarum.nl",
+  "fietsveiligheid.scientiarum.nl",
+  "mobiliteit.scientiarum.nl",
+  "landbouw.scientiarum.nl",
+  "verkeersveiligheid.scientiarum.nl",
+  "data.scientiarum.nl",
+];
+
+// Apex & www hosts of the main site must NEVER receive allow-same-origin inside an iframe
+const EXCLUDED_MAIN_SITE_HOSTS = new Set([
+  "onafhankelijksteenwijkerland.nl",
+  "www.onafhankelijksteenwijkerland.nl",
+  "scientiarum.nl",
+  "www.scientiarum.nl",
+]);
+
+function buildTrustedDashboardSubdomainSet(): Set<string> {
+  const hosts = new Set<string>(DEFAULT_TRUSTED_DASHBOARD_SUBDOMAINS);
+  const extraRaw =
+    (typeof import.meta !== "undefined" && (import.meta as any).env?.VITE_TRUSTED_EMBED_HOSTS) || "";
+  if (typeof extraRaw === "string" && extraRaw.trim()) {
+    for (const entry of extraRaw.split(",")) {
+      const cleaned = entry
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, "")
+        .split("/")[0]
+        .split(":")[0];
+      if (cleaned && !cleaned.includes("*") && !EXCLUDED_MAIN_SITE_HOSTS.has(cleaned)) {
+        hosts.add(cleaned);
+      }
+    }
+  }
+  return hosts;
+}
+
+const TRUSTED_DASHBOARD_SUBDOMAINS = buildTrustedDashboardSubdomainSet();
+
 /**
- * Returns true ONLY for HTTPS cross-origin embeds hosted on trusted first-party subdomains
- * (e.g. https://brandstofprijs.onafhankelijksteenwijkerland.nl) or trusted video players.
- * Same-origin URLs (/api/dataproduct/view, /uploads/..., or matching window.location.origin)
- * ALWAYS return false so uploaded HTML files remain strictly isolated without allow-same-origin.
+ * Strictly validates navigation/embed URLs so javascript:, data:, vbscript: and
+ * protocol-relative (//) payloads can never be injected into href or src attributes.
  */
-function isTrustedCrossOriginEmbed(rawSrc: string): boolean {
+export function sanitizeNavigationUrl(rawUrl?: string): string | undefined {
+  if (!rawUrl || typeof rawUrl !== "string") return undefined;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+  // Reject control characters or whitespace tricks before scheme
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return undefined;
+  }
+  if (trimmed.startsWith("/")) {
+    return trimmed.startsWith("//") ? undefined : trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Returns true ONLY for HTTPS cross-origin embeds hosted on the explicit dashboard allowlist
+ * (excluding apex & www. of the main site) or trusted video players.
+ * Same-origin URLs (/api/dataproduct/view, /uploads/..., apex or www.) ALWAYS return false
+ * so uploaded HTML files remain strictly isolated without allow-same-origin.
+ */
+export function isTrustedCrossOriginEmbed(rawSrc: string): boolean {
   if (!rawSrc || !rawSrc.startsWith("https://")) return false;
   try {
     const parsed = new URL(rawSrc);
     if (parsed.protocol !== "https:") return false;
-    if (typeof window !== "undefined" && parsed.origin === window.location.origin) {
-      return false;
-    }
     const host = parsed.hostname.toLowerCase();
-    if (TRUSTED_VIDEO_EMBED_HOSTS.has(host)) return true;
-    return TRUSTED_CROSS_ORIGIN_EMBED_ROOTS.some(
-      (root) => host === root || host.endsWith(`.${root}`)
-    );
+    if (EXCLUDED_MAIN_SITE_HOSTS.has(host)) return false;
+    if (typeof window !== "undefined") {
+      const currentHost = window.location.hostname.toLowerCase().replace(/^www\./, "");
+      if (parsed.origin === window.location.origin || host.replace(/^www\./, "") === currentHost) {
+        return false;
+      }
+    }
+    return TRUSTED_VIDEO_EMBED_HOSTS.has(host) || TRUSTED_DASHBOARD_SUBDOMAINS.has(host);
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedDashboardEmbed(rawSrc: string): boolean {
+  if (!isTrustedCrossOriginEmbed(rawSrc)) return false;
+  try {
+    return TRUSTED_DASHBOARD_SUBDOMAINS.has(new URL(rawSrc).hostname.toLowerCase());
   } catch {
     return false;
   }
@@ -86,17 +170,17 @@ export const InteractiveDataProductEmbed: React.FC<DataProductMeta> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
-  // Guarantee that data products route through /api/dataproduct/view so Nginx proxy will never 404
+  // Guarantee that data products have safe URLs and route /uploads/ through /api/dataproduct/view
   const effectiveSrc = useMemo(() => {
-    if (!src) return "";
-    const clean = src.trim();
+    const safeUrl = sanitizeNavigationUrl(src);
+    if (!safeUrl) return "";
     if (
-      clean.startsWith("/uploads/dataproducts/") ||
-      (clean.startsWith("/uploads/") && (clean.endsWith(".html") || clean.endsWith(".htm")))
+      safeUrl.startsWith("/uploads/dataproducts/") ||
+      (safeUrl.startsWith("/uploads/") && (safeUrl.endsWith(".html") || safeUrl.endsWith(".htm")))
     ) {
-      return `/api/dataproduct/view?file=${encodeURIComponent(clean)}`;
+      return `/api/dataproduct/view?file=${encodeURIComponent(safeUrl)}`;
     }
-    return clean;
+    return safeUrl;
   }, [src]);
 
   const iframeSandbox = useMemo(() => {
@@ -132,9 +216,12 @@ export const InteractiveDataProductEmbed: React.FC<DataProductMeta> = ({
     setIsLoading(false);
   };
 
-  // Auto-resize listener for dynamic height adjustment
+  // Auto-resize listener for dynamic height adjustment (strictly bound to this iframe instance)
   useEffect(() => {
     const handleMessage = (e: MessageEvent) => {
+      if (!iframeRef.current?.contentWindow || e.source !== iframeRef.current.contentWindow) {
+        return;
+      }
       if (
         e.data &&
         (e.data.type === "dataproduct-resize" || e.data.type === "resize") &&
@@ -188,6 +275,10 @@ export const InteractiveDataProductEmbed: React.FC<DataProductMeta> = ({
   const parsedDefaultHeight = parseInt(height, 10) || 520;
   const effectiveHeight = height.endsWith("px") || height.endsWith("%") || height.endsWith("vh") ? height : `${parsedDefaultHeight}px`;
   const containerStyleHeight = autoResize && contentHeight ? `${Math.min(contentHeight, 850)}px` : effectiveHeight;
+
+  if (!effectiveSrc) {
+    return null;
+  }
 
   return (
     <>
@@ -285,7 +376,7 @@ export const InteractiveDataProductEmbed: React.FC<DataProductMeta> = ({
                 scrolling="auto"
                 className="w-full h-full border-0 overflow-auto"
                 sandbox={iframeSandbox}
-                allow={isTrustedCrossOriginEmbed(effectiveSrc) ? "geolocation; fullscreen" : undefined}
+                allow={isTrustedDashboardEmbed(effectiveSrc) ? "geolocation; fullscreen" : undefined}
                 loading="lazy"
               />
             </>
@@ -396,7 +487,7 @@ export const InteractiveDataProductEmbed: React.FC<DataProductMeta> = ({
               title={title || "Dataproduct Fullscreen"}
               className="w-full h-full border-0"
               sandbox={iframeSandbox}
-              allow={isTrustedCrossOriginEmbed(effectiveSrc) ? "geolocation; fullscreen" : undefined}
+              allow={isTrustedDashboardEmbed(effectiveSrc) ? "geolocation; fullscreen" : undefined}
             />
           </div>
         </div>
@@ -512,7 +603,7 @@ export const InteractiveArticleRenderer: React.FC<InteractiveArticleRendererProp
       const triggerContent = m[1].replace(/<[^>]+>/g, "").replace(/\*$/, "").trim();
       const cardHtml = m[2];
       const linkMatch = cardHtml.match(/<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
-      const url = linkMatch ? linkMatch[1] : undefined;
+      const url = linkMatch ? sanitizeNavigationUrl(linkMatch[1]) : undefined;
       const title = linkMatch
         ? linkMatch[2].replace(/<[^>]+>/g, "").trim()
         : cardHtml.replace(/<[^>]+>/g, "").replace(/^Bron:\s*/i, "").replace(/✕/g, "").trim();
@@ -770,7 +861,6 @@ export const InteractiveArticleRenderer: React.FC<InteractiveArticleRendererProp
               "width",
               "height",
               "frameborder",
-              "allow",
               "allowfullscreen",
               "loading",
               "sandbox",
@@ -785,7 +875,7 @@ export const InteractiveArticleRenderer: React.FC<InteractiveArticleRendererProp
               "data-source-text",
             ],
             FORBID_TAGS: ["script", "object", "embed", "applet", "form", "input", "base"],
-            FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "onfocus", "onblur"],
+            FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "onfocus", "onblur", "allow"],
           });
 
           if (typeof window === "undefined" || typeof DOMParser === "undefined") {
@@ -798,28 +888,44 @@ export const InteractiveArticleRenderer: React.FC<InteractiveArticleRendererProp
             if (!root) return purified;
 
             root.querySelectorAll("iframe").forEach((el) => {
-              const rawSrc = (el.getAttribute("src") || "").trim();
+              const rawSrc = sanitizeNavigationUrl(el.getAttribute("src") || "") || "";
+              let normalizedSrc = rawSrc;
+
+              // Rewrite local /uploads/ dataproducts to the hardened /api/dataproduct/view endpoint
+              if (
+                rawSrc.startsWith("/uploads/dataproducts/") ||
+                (rawSrc.startsWith("/uploads/") && (rawSrc.endsWith(".html") || rawSrc.endsWith(".htm")))
+              ) {
+                normalizedSrc = `/api/dataproduct/view?file=${encodeURIComponent(rawSrc)}`;
+                el.setAttribute("src", normalizedSrc);
+              }
+
               const isSafeSrc =
-                rawSrc.startsWith("https://") ||
-                rawSrc.startsWith("/api/dataproduct/view") ||
-                rawSrc.startsWith("/uploads/");
+                normalizedSrc.startsWith("https://") ||
+                normalizedSrc.startsWith("/api/dataproduct/view");
               if (!isSafeSrc) {
                 el.remove();
                 return;
               }
-              // Strictly isolate uploaded / same-origin iframes (NEVER allow-same-origin).
-              // For cross-origin first-party subdomain embeds (e.g. brandstofprijs.onafhankelijksteenwijkerland.nl),
-              // the browser Same-Origin Policy + host-only HttpOnly cookies already isolate the main site's session,
-              // while allow-same-origin lets the embedded dashboard use its own storage, API calls and geolocation.
-              if (isTrustedCrossOriginEmbed(rawSrc)) {
+
+              // Strictly isolate uploaded / same-origin iframes (NEVER allow-same-origin, NEVER arbitrary allow).
+              // Only explicitly allowlisted cross-origin first-party dashboards & trusted video hosts receive
+              // cross-origin privileges (apex & www. are explicitly excluded).
+              if (isTrustedCrossOriginEmbed(normalizedSrc)) {
                 el.setAttribute(
                   "sandbox",
                   "allow-scripts allow-same-origin allow-popups allow-forms allow-popups-to-escape-sandbox"
                 );
                 el.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
+                if (isTrustedDashboardEmbed(normalizedSrc)) {
+                  el.setAttribute("allow", "geolocation; fullscreen");
+                } else {
+                  el.setAttribute("allow", "fullscreen; picture-in-picture");
+                }
               } else {
                 el.setAttribute("sandbox", "allow-scripts allow-popups allow-forms");
                 el.setAttribute("referrerpolicy", "no-referrer");
+                el.removeAttribute("allow");
               }
               el.setAttribute("loading", "lazy");
 

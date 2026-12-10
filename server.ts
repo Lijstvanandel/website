@@ -433,10 +433,39 @@ function getStripe(): Stripe | null {
 }
 
 function resolveRequestOrigin(req: any): string {
+  // Prefer canonical configured public base URL to prevent Host/Origin header poisoning
+  const configuredBase = (process.env.PUBLIC_BASE_URL || "").trim().replace(/\/+$/, "");
+  if (configuredBase) {
+    try {
+      const parsed = new URL(configuredBase);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.origin;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    const primaryDomain = (process.env.PRIMARY_DOMAIN || "onafhankelijksteenwijkerland.nl")
+      .trim()
+      .replace(/^https?:\/\//i, "")
+      .replace(/\/+$/, "")
+      .toLowerCase();
+    if (primaryDomain && /^[a-z0-9.-]+$/.test(primaryDomain)) {
+      return `https://${primaryDomain}`;
+    }
+  }
+
   const forwardedProto = req.headers["x-forwarded-proto"];
-  const proto = (typeof forwardedProto === "string" ? forwardedProto.split(",")[0].trim() : null) || (req.secure ? "https" : "http");
-  const host = req.headers["x-forwarded-host"] || req.headers.host || "localhost:3000";
-  let origin = req.headers.origin || `${proto}://${host}`;
+  const proto =
+    (typeof forwardedProto === "string" ? forwardedProto.split(",")[0].trim() : null) ||
+    (req.secure ? "https" : "http");
+  const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "localhost:3000")
+    .split(",")[0]
+    .trim();
+  const safeHost = /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost) ? rawHost : "localhost:3000";
+  let origin = `${proto === "https" ? "https" : "http"}://${safeHost}`;
   if (origin.includes("run.app") && origin.startsWith("http://")) {
     origin = origin.replace("http://", "https://");
   }
@@ -6013,21 +6042,46 @@ async function startServer() {
 
     if (event?.type === "checkout.session.completed") {
       const session = event.data?.object;
-      const userId = session?.client_reference_id || session?.metadata?.userId;
-      if (userId) {
+      const isPartyDonation =
+        session?.metadata?.type === "party_donation" ||
+        String(session?.client_reference_id || "").startsWith("don_");
+
+      if (isPartyDonation) {
+        const donationId = session?.client_reference_id || session?.metadata?.donationId;
         const db = getDb();
-        const user = db.users.find((u: any) => String(u.id) === String(userId));
-        if (user && user.isActive !== false) {
-          user.billingStatus = "paid";
-          user.paidAmount = session.amount_total ? session.amount_total / 100 : (db.membershipSettings?.amount || 12);
-          user.paidAt = new Date().toISOString();
-          const nextYear = new Date();
-          nextYear.setFullYear(nextYear.getFullYear() + 1);
-          user.paidUntil = nextYear.toISOString();
-          if (session.customer) user.stripeCustomerId = session.customer;
-          user.stripeSessionId = null;
-          saveVaultItem("users", user);
-          console.log(`Lidmaatschap succesvol geactiveerd voor ${user.username} via webhook.`);
+        if (!Array.isArray(db.donations)) db.donations = [];
+        const donation = db.donations.find(
+          (d: any) =>
+            (session?.id && typeof d.stripeSessionId === "string" && d.stripeSessionId === session.id) ||
+            (donationId && String(d.id) === String(donationId))
+        );
+        if (donation && donation.status !== "completed" && session?.payment_status === "paid") {
+          donation.status = "completed";
+          donation.completedAt = new Date().toISOString();
+          if (typeof session.amount_total === "number" && session.amount_total > 0) {
+            donation.amount = session.amount_total / 100;
+          }
+          saveVaultItem("donations", donation);
+          saveDb(db);
+          console.log(`Donatie ${donation.id} succesvol afgerond via ondertekende Stripe-webhook.`);
+        }
+      } else {
+        const userId = session?.client_reference_id || session?.metadata?.userId;
+        if (userId) {
+          const db = getDb();
+          const user = db.users.find((u: any) => String(u.id) === String(userId));
+          if (user && user.isActive !== false) {
+            user.billingStatus = "paid";
+            user.paidAmount = session.amount_total ? session.amount_total / 100 : (db.membershipSettings?.amount || 12);
+            user.paidAt = new Date().toISOString();
+            const nextYear = new Date();
+            nextYear.setFullYear(nextYear.getFullYear() + 1);
+            user.paidUntil = nextYear.toISOString();
+            if (session.customer) user.stripeCustomerId = session.customer;
+            user.stripeSessionId = null;
+            saveVaultItem("users", user);
+            console.log(`Lidmaatschap succesvol geactiveerd voor ${user.username} via webhook.`);
+          }
         }
       }
     }

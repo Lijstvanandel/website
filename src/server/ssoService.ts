@@ -159,8 +159,15 @@ const PRIMARY_KNOWN_CLIENT_IDS = [
 
 let cachedKeypair: StoredRsaKeypair | null = null;
 const authCodeStore = new Map<string, AuthorizationCodeEntry>();
-const revokedRefreshJtis = new Set<string>();
+// Map of jti -> expiration timestamp in ms (pruned strictly by exp, never truncated by fixed count)
+const revokedRefreshJtis = new Map<string, number>();
 let analyticsStore: StoredSsoAnalytics | null = null;
+
+export function anonymizeSsoUserLabel(actorStatus: SsoActorStatus, expiredOrInvalid = false): string {
+  if (actorStatus === "member") return "Actief partijlid";
+  if (actorStatus === "non_member") return "Ingelogde gebruiker (geen lid)";
+  return expiredOrInvalid ? "Anonieme bezoeker (verlopen/ongeldige sessie)" : "Anonieme bezoeker";
+}
 
 function createEmptyAnalyticsStore(): StoredSsoAnalytics {
   return {
@@ -176,13 +183,32 @@ function ensureAnalyticsStore(): StoredSsoAnalytics {
   if (analyticsStore) return analyticsStore;
   const existing = loadVaultKv<StoredSsoAnalytics>(KV_SSO_ANALYTICS_KEY);
   if (existing && typeof existing === "object" && existing.clients && existing.daily) {
+    let scrubbedLegacyNames = false;
+    const sanitizedEvents = (Array.isArray(existing.recentEvents) ? existing.recentEvents : []).map((evt: any) => {
+      const status: SsoActorStatus =
+        evt?.actorStatus === "member" || evt?.actorStatus === "non_member" ? evt.actorStatus : "anonymous";
+      const safeLabel = anonymizeSsoUserLabel(status);
+      if (evt?.userLabel !== safeLabel) {
+        scrubbedLegacyNames = true;
+      }
+      return {
+        ...evt,
+        actorStatus: status,
+        userLabel: safeLabel,
+      };
+    });
+
     analyticsStore = {
       version: existing.version || 1,
       updatedAt: existing.updatedAt || new Date().toISOString(),
       clients: existing.clients || {},
       daily: existing.daily || {},
-      recentEvents: Array.isArray(existing.recentEvents) ? existing.recentEvents : [],
+      recentEvents: sanitizedEvents,
     };
+
+    if (scrubbedLegacyNames) {
+      persistAnalyticsStore();
+    }
   } else {
     analyticsStore = createEmptyAnalyticsStore();
   }
@@ -268,10 +294,19 @@ export function initSsoService(): void {
     console.log(`[SSO] Nieuw RS256 sleutelpaar aangemaakt en veilig opgeslagen (kid=${kid}).`);
   }
 
-  const revokedList = loadVaultKv<string[]>(KV_REVOKED_REFRESH_KEY);
+  const now = Date.now();
+  const revokedList = loadVaultKv<Array<string | { jti: string; exp: number }>>(KV_REVOKED_REFRESH_KEY);
   if (Array.isArray(revokedList)) {
-    for (const jti of revokedList) {
-      if (typeof jti === "string" && jti) revokedRefreshJtis.add(jti);
+    const fallbackExp = now + 30 * 24 * 60 * 60 * 1000;
+    for (const item of revokedList) {
+      if (typeof item === "string" && item) {
+        revokedRefreshJtis.set(item, fallbackExp);
+      } else if (item && typeof item === "object" && typeof item.jti === "string" && item.jti) {
+        const expMs = Number(item.exp);
+        if (Number.isFinite(expMs) && expMs > now) {
+          revokedRefreshJtis.set(item.jti, expMs);
+        }
+      }
     }
   }
 }
@@ -315,42 +350,6 @@ const EXACT_FIRST_PARTY_SSO_HOSTS = new Set<string>([
   "brandstofprijs.scientiarum.nl",
   "data.scientiarum.nl",
 ]);
-
-const FIRST_PARTY_ROOT_DOMAINS = ["onafhankelijksteenwijkerland.nl", "scientiarum.nl"];
-const VALID_DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-
-/**
- * Validates that a hostname belongs strictly to one of the party's own root domains
- * (apex or valid DNS subdomain) over standard HTTPS (no wildcards, no prefix spoofing,
- * no non-standard ports).
- */
-function isAllowedFirstPartyHttpsHost(hostname: string, port: string): boolean {
-  if (!hostname || hostname.includes("*")) return false;
-  if (port && port !== "443") return false;
-  const normalized = hostname.toLowerCase();
-  const labels = normalized.split(".");
-  if (labels.length < 2 || labels.some((label) => !VALID_DNS_LABEL_RE.test(label))) {
-    return false;
-  }
-
-  const allowedRoots = new Set<string>(FIRST_PARTY_ROOT_DOMAINS);
-  const configuredPrimary = (process.env.PRIMARY_DOMAIN || "").trim().toLowerCase();
-  if (
-    configuredPrimary &&
-    !configuredPrimary.includes("*") &&
-    !configuredPrimary.includes("/") &&
-    configuredPrimary.includes(".")
-  ) {
-    allowedRoots.add(configuredPrimary.replace(/^www\./, ""));
-  }
-
-  for (const root of allowedRoots) {
-    if (normalized === root || normalized.endsWith(`.${root}`)) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function buildExactAllowedOriginSet(): Set<string> {
   const origins = new Set<string>();
@@ -441,10 +440,7 @@ export function isAllowedSsoOrigin(originOrUrl?: string | null): boolean {
     }
 
     const exactOrigin = parsed.origin.toLowerCase();
-    return (
-      buildExactAllowedOriginSet().has(exactOrigin) ||
-      isAllowedFirstPartyHttpsHost(hostname, parsed.port)
-    );
+    return buildExactAllowedOriginSet().has(exactOrigin);
   } catch {
     return false;
   }
@@ -454,8 +450,8 @@ export function isAllowedSsoOrigin(originOrUrl?: string | null): boolean {
  * Validates redirect_uri strictly with NO wildcard support:
  * - Rejects wildcards, embedded credentials, URL fragments (#), and non-HTTPS schemes (except dev localhost)
  * - If SSO_ALLOWED_REDIRECT_URIS is set, requires an EXACT origin+pathname match
- * - Otherwise requires either an exact match in the configured origin allowlist OR a valid
- *   first-party HTTPS subdomain of onafhankelijksteenwijkerland.nl / scientiarum.nl
+ * - Otherwise requires an EXACT match against the explicit allowlist of known first-party dashboards
+ *   (extensible via SSO_ALLOWED_ORIGINS in .env)
  */
 export function isAllowedRedirectUri(redirectUri?: string | null): boolean {
   if (!redirectUri || typeof redirectUri !== "string") return false;
@@ -484,10 +480,7 @@ export function isAllowedRedirectUri(redirectUri?: string | null): boolean {
       return explicitRedirectUris.has(normalizedKey);
     }
 
-    return (
-      buildExactAllowedOriginSet().has(parsed.origin.toLowerCase()) ||
-      isAllowedFirstPartyHttpsHost(hostname, parsed.port)
-    );
+    return buildExactAllowedOriginSet().has(parsed.origin.toLowerCase());
   } catch {
     return false;
   }
@@ -664,12 +657,8 @@ export function recordSsoTelemetryEvent(params: {
     }
   }
 
-  const defaultUserLabel =
-    params.actorStatus === "anonymous"
-      ? "Anonieme bezoeker"
-      : params.actorStatus === "non_member"
-      ? "Ingelogd (geen partijlid)"
-      : "Actief partijlid";
+  // AVG Artikel 9 compliance: NEVER store personal names or individual user identities in SSO analytics
+  const anonymizedUserLabel = anonymizeSsoUserLabel(params.actorStatus);
 
   const event: SsoTelemetryEvent = {
     id: crypto.randomUUID(),
@@ -680,7 +669,7 @@ export function recordSsoTelemetryEvent(params: {
     actorStatus: params.actorStatus,
     format: effectiveFormat,
     originHost,
-    userLabel: String(params.userLabel || defaultUserLabel).slice(0, 100),
+    userLabel: anonymizedUserLabel,
     note: params.note ? String(params.note).slice(0, 140) : undefined,
   };
 
@@ -784,31 +773,35 @@ export function resetSsoAnalytics() {
   return getSsoAnalyticsSummary();
 }
 
+export function isValidPkceS256Challenge(codeChallenge?: string | null): boolean {
+  if (!codeChallenge || typeof codeChallenge !== "string") return false;
+  const trimmed = codeChallenge.trim();
+  return trimmed.length >= 43 && trimmed.length <= 128 && /^[A-Za-z0-9_-]+$/.test(trimmed);
+}
+
 export function createAuthorizationCode(params: {
   userId: string;
   clientId: string;
   redirectUri: string;
-  codeChallenge?: string;
+  codeChallenge: string;
   codeChallengeMethod?: string;
   scope?: string;
   nonce?: string;
 }): string {
   cleanupExpiredCodes();
-  const code = crypto.randomBytes(32).toString("base64url");
-  const method =
-    params.codeChallengeMethod && params.codeChallengeMethod.toLowerCase() === "plain"
-      ? "plain"
-      : params.codeChallenge
-      ? "S256"
-      : undefined;
+  const normalizedMethod = String(params.codeChallengeMethod || "S256").toUpperCase();
+  if (normalizedMethod !== "S256" || !isValidPkceS256Challenge(params.codeChallenge)) {
+    throw new Error("PKCE S256 code_challenge is verplicht voor OSL SSO.");
+  }
 
+  const code = crypto.randomBytes(32).toString("base64url");
   authCodeStore.set(code, {
     code,
     userId: String(params.userId),
     clientId: String(params.clientId || "osl-dataproduct"),
     redirectUri: params.redirectUri,
-    codeChallenge: params.codeChallenge || undefined,
-    codeChallengeMethod: method,
+    codeChallenge: params.codeChallenge.trim(),
+    codeChallengeMethod: "S256",
     scope: params.scope || "openid profile email export:csv export:json",
     nonce: params.nonce || undefined,
     expiresAt: Date.now() + 5 * 60 * 1000, // 5 minutes
@@ -818,18 +811,21 @@ export function createAuthorizationCode(params: {
 }
 
 function verifyPkce(codeVerifier: string | undefined, entry: AuthorizationCodeEntry): boolean {
-  if (!entry.codeChallenge) {
-    return true;
-  }
-  if (!codeVerifier || typeof codeVerifier !== "string" || codeVerifier.length < 16) {
+  // Mandatory PKCE S256 for public SPA clients (RFC 7636)
+  if (!entry.codeChallenge || entry.codeChallengeMethod !== "S256") {
     return false;
   }
-  if (entry.codeChallengeMethod === "plain") {
-    return crypto.timingSafeEqual(Buffer.from(codeVerifier), Buffer.from(entry.codeChallenge));
+  if (
+    !codeVerifier ||
+    typeof codeVerifier !== "string" ||
+    codeVerifier.length < 43 ||
+    codeVerifier.length > 128
+  ) {
+    return false;
   }
   const expected = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
-  const a = Buffer.from(expected);
-  const b = Buffer.from(entry.codeChallenge);
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(entry.codeChallenge, "utf8");
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
@@ -979,15 +975,25 @@ export function consumeAuthorizationCode(params: {
   return { ok: true, entry };
 }
 
+function pruneExpiredRevokedRefreshJtis(now: number): void {
+  for (const [jti, expMs] of revokedRefreshJtis.entries()) {
+    if (!Number.isFinite(expMs) || expMs <= now) {
+      revokedRefreshJtis.delete(jti);
+    }
+  }
+}
+
 export function verifyRefreshToken(refreshToken: string): { ok: true; payload: any } | { ok: false; error: string } {
   const pair = ensureKeypair();
   try {
     const decoded = jwt.verify(refreshToken, pair.publicKeyPem, {
       algorithms: ["RS256"],
+      issuer: getIssuerBaseUrl(),
     }) as any;
     if (!decoded || decoded.token_use !== "refresh" || !decoded.sub) {
       return { ok: false, error: "Ongeldig refresh token type." };
     }
+    pruneExpiredRevokedRefreshJtis(Date.now());
     if (decoded.jti && revokedRefreshJtis.has(decoded.jti)) {
       return { ok: false, error: "Refresh token is ingetrokken." };
     }
@@ -1003,12 +1009,21 @@ export function revokeRefreshToken(refreshToken?: string | null): boolean {
   try {
     const decoded = jwt.verify(refreshToken, pair.publicKeyPem, {
       algorithms: ["RS256"],
+      issuer: getIssuerBaseUrl(),
       ignoreExpiration: true,
     }) as any;
     if (decoded?.jti) {
-      revokedRefreshJtis.add(decoded.jti);
-      const list = Array.from(revokedRefreshJtis).slice(-500);
-      saveVaultKv(KV_REVOKED_REFRESH_KEY, list);
+      const now = Date.now();
+      const expMs =
+        typeof decoded.exp === "number" && Number.isFinite(decoded.exp)
+          ? decoded.exp * 1000
+          : now + 30 * 24 * 60 * 60 * 1000;
+      if (expMs > now) {
+        revokedRefreshJtis.set(String(decoded.jti), expMs);
+      }
+      pruneExpiredRevokedRefreshJtis(now);
+      const serialized = Array.from(revokedRefreshJtis.entries()).map(([jti, exp]) => ({ jti, exp }));
+      saveVaultKv(KV_REVOKED_REFRESH_KEY, serialized);
       return true;
     }
   } catch {
@@ -1026,12 +1041,14 @@ export function verifySsoOrPortalAccessToken(
   const pair = ensureKeypair();
   let decoded: any = null;
 
-  // 1. Try RS256 SSO token first
-  let isPortalHsToken = false;
+  // 1. Try RS256 SSO access_token first (strict issuer + token_use === "access" pinning)
   try {
-    decoded = jwt.verify(token, pair.publicKeyPem, { algorithms: ["RS256"] });
-    if (decoded?.token_use === "refresh") {
-      return { valid: false, error: "Refresh tokens kunnen niet als access_token worden gebruikt." };
+    decoded = jwt.verify(token, pair.publicKeyPem, {
+      algorithms: ["RS256"],
+      issuer: getIssuerBaseUrl(),
+    });
+    if (decoded?.token_use !== "access") {
+      return { valid: false, error: "Alleen SSO access_tokens zijn toegestaan voor deze aanvraag." };
     }
   } catch (_rsErr) {
     // 2. Fallback to HS256 Portal session token (pinned algorithm, rejecting pre-auth 2FA challenges)
@@ -1040,16 +1057,17 @@ export function verifySsoOrPortalAccessToken(
       if (decoded?.purpose === "2fa_challenge") {
         return { valid: false, error: "Tweestapsverificatie nog niet afgerond." };
       }
-      isPortalHsToken = true;
+      if (decoded?.token_use && decoded.token_use !== "access") {
+        return { valid: false, error: "Ongeldig token type." };
+      }
     } catch (hsErr: any) {
       return { valid: false, error: hsErr?.message || "Token ongeldig of verlopen." };
     }
   }
 
-  const lookupId = String(decoded?.sub || decoded?.id || "");
-  const user = users.find(
-    (u: any) => String(u.id) === lookupId || (decoded?.username && u.username === decoded.username)
-  );
+  // Strictly match by immutable user ID only (never fall back to username to prevent username-reuse takeover)
+  const lookupId = String(decoded?.sub || decoded?.id || "").trim();
+  const user = lookupId ? users.find((u: any) => String(u.id) === lookupId) : undefined;
   if (!user || user.isActive === false) {
     return { valid: false, error: "Gebruiker niet gevonden of account gedeactiveerd." };
   }
