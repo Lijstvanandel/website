@@ -13,7 +13,30 @@ import {
   isAllowedOfficialUrl,
   resolveAndValidateHostIp,
 } from "../server/safeOutboundFetch.js";
-import { validatePartnerUrl } from "../server/partnerFederation.js";
+import {
+  validatePartnerUrl,
+  resolveAbsoluteMediaUrl,
+  verifyFederationSignature,
+  clearFederationReplayCacheForTests,
+} from "../server/partnerFederation.js";
+import { validateUploadedFileBuffer } from "../server/uploadValidation.js";
+import {
+  generateCryptoTicketCode,
+  buildSignedTicketQrUrl,
+  verifyTicketQrSignature,
+} from "../server/ticketSecurity.js";
+import {
+  removePushSubscription,
+  sendPushNotificationToUser,
+} from "../server/pushService.js";
+import { isSafeZipEntryPath } from "../server/topicZipExportService.js";
+import {
+  isLegacyMasterKeyString,
+  getOrCreateMasterEncryptionKey,
+  reencryptLegacyVaultRows,
+  decryptVaultPayload,
+} from "../server/vaultDatabase.js";
+import initSqlJs from "sql.js";
 import {
   resolveConfinedFile,
   createDataproductRouter,
@@ -2145,6 +2168,9 @@ describe("Security: Full 18-Router Auth/RBAC Route-Table Guardrail & Ticket/Fede
       "/api/council/missing-documents",
       "/api/council/metadata/unprocessed.csv",
       "/api/council/classification-log/download",
+      "/api/council/catalog/all-documents",
+      "/api/council/metadata.csv",
+      "/api/council/metadata/download",
     ];
 
     for (const ep of internalCouncilEndpoints) {
@@ -2188,5 +2214,194 @@ describe("Security: Full 18-Router Auth/RBAC Route-Table Guardrail & Ticket/Fede
     expect((ownerMemberTopics.json?.myContributions || []).map((n: any) => n.id)).toEqual(["fb-1"]);
   });
 });
+
+describe("Security: Hardening Suite — Magic-Byte Uploads, Signed QR, Push IDOR, Federation Replay, ZIP & Vault Rotation", () => {
+  it("blocks SVG/HTML and spoofed polyglot payloads in public uploads while allowing real images, PDFs, and sandboxed dataproducts", () => {
+    const svgBuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "utf-8");
+    const htmlBuf = Buffer.from("<!DOCTYPE html><html><body><script>alert(1)</script></body></html>", "utf-8");
+    const pngBuf = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const pdfBuf = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n", "utf-8");
+
+    expect(validateUploadedFileBuffer(svgBuf, "logo.svg", "image").valid).toBe(false);
+    expect(validateUploadedFileBuffer(svgBuf, "spoofed.jpg", "image").valid).toBe(false);
+    expect(validateUploadedFileBuffer(htmlBuf, "page.html", "document").valid).toBe(false);
+    expect(validateUploadedFileBuffer(htmlBuf, "spoofed.pdf", "document").valid).toBe(false);
+    expect(validateUploadedFileBuffer(svgBuf, "spoofed.txt", "any-safe").valid).toBe(false);
+
+    expect(validateUploadedFileBuffer(pngBuf, "foto.png", "image").valid).toBe(true);
+    expect(validateUploadedFileBuffer(pdfBuf, "raadsvoorstel.pdf", "document").valid).toBe(true);
+    expect(validateUploadedFileBuffer(htmlBuf, "kaart.html", "dataproduct").valid).toBe(true);
+    expect(validateUploadedFileBuffer(Buffer.from([0x00, 0x01, 0x02]), "kaart.html", "dataproduct").valid).toBe(false);
+  });
+
+  it("generates high-entropy ticket codes and enforces HMAC-signed QR verification", () => {
+    const secret = "test-qr-signing-secret-2026-strong";
+    const randomPart = generateCryptoTicketCode();
+    expect(randomPart).toMatch(/^[A-F0-9]{10}$/);
+    const code = `OSL-LID-${randomPart}`;
+    const ticketA = { id: "tkt-a", ticketCode: code, email: "lid@osl.nl" };
+    const ticketB = { id: "tkt-b", ticketCode: "OSL-LID-DEADBEEF00", email: "ander@osl.nl" };
+
+    const signedUrl = buildSignedTicketQrUrl("https://onafhankelijksteenwijkerland.nl", ticketA, secret);
+    const parsed = new URL(signedUrl);
+    const token = parsed.searchParams.get("token") || "";
+    expect(token.length).toBeGreaterThanOrEqual(24);
+
+    expect(verifyTicketQrSignature(ticketA, token, secret)).toBe(true);
+    expect(verifyTicketQrSignature(ticketA, signedUrl, secret)).toBe(true);
+    expect(verifyTicketQrSignature(ticketA, `${token.slice(0, -1)}x`, secret)).toBe(false);
+    expect(verifyTicketQrSignature(ticketB, token, secret)).toBe(false);
+    expect(verifyTicketQrSignature(ticketA, "", secret)).toBe(false);
+  });
+
+  it("blocks push subscription IDOR deletion and respects AVG Art. 18 processingRestricted", async () => {
+    const mockDb: any = {
+      users: [
+        { id: "user-a", username: "a", isActive: true, processingRestricted: false },
+        { id: "user-b", username: "b", isActive: true, processingRestricted: true },
+      ],
+      pushSubscriptions: [
+        {
+          id: "sub-1",
+          userId: "user-a",
+          username: "a",
+          role: "member",
+          subscription: { endpoint: "https://push.example/endpoint-a", keys: { p256dh: "k", auth: "a" } },
+          createdAt: new Date().toISOString(),
+        },
+        {
+          id: "sub-2",
+          userId: "user-b",
+          username: "b",
+          role: "member",
+          subscription: { endpoint: "https://push.example/endpoint-b", keys: { p256dh: "k", auth: "a" } },
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    };
+
+    // User B tries to delete User A's subscription endpoint -> MUST be blocked
+    const idorAttempt = removePushSubscription(mockDb, "user-b", "https://push.example/endpoint-a");
+    expect(idorAttempt).toBe(false);
+    expect(mockDb.pushSubscriptions).toHaveLength(2);
+
+    // User A deletes own endpoint -> allowed
+    const ownDelete = removePushSubscription(mockDb, "user-a", "https://push.example/endpoint-a");
+    expect(ownDelete).toBe(true);
+    expect(mockDb.pushSubscriptions).toHaveLength(1);
+
+    // AVG Art. 18: User B has processingRestricted=true -> push dispatch returns 0 sent without throwing
+    const pushRes = await sendPushNotificationToUser(mockDb, "user-b", {
+      title: "Test",
+      body: "Mag niet worden verzonden",
+    });
+    expect(pushRes.sent).toBe(0);
+    expect(pushRes.failed).toBe(0);
+  });
+
+  it("blocks replayed partner federation requests and dangerous partner media URLs", () => {
+    const prevSecret = process.env.PARTNER_FEDERATION_SECRET;
+    process.env.PARTNER_FEDERATION_SECRET = "federation-replay-test-secret-2026";
+    clearFederationReplayCacheForTests();
+    try {
+      const bodyStr = JSON.stringify({ action: "upsert", event: { id: "e1" } });
+      const signed = signFederationRequest({
+        method: "POST",
+        path: "/api/federation/events/sync",
+        bodyString: bodyStr,
+        secret: process.env.PARTNER_FEDERATION_SECRET,
+      });
+
+      const first = verifyFederationSignature({
+        method: "POST",
+        path: "/api/federation/events/sync",
+        rawBody: bodyStr,
+        timestampHeader: signed.timestamp,
+        signatureHeader: signed.signature,
+        senderSiteId: "partner-alpha",
+      });
+      expect(first.ok).toBe(true);
+
+      // Exact replay of the same signed request must be blocked with 409
+      const replay = verifyFederationSignature({
+        method: "POST",
+        path: "/api/federation/events/sync",
+        rawBody: bodyStr,
+        timestampHeader: signed.timestamp,
+        signatureHeader: signed.signature,
+        senderSiteId: "partner-alpha",
+      });
+      expect(replay.ok).toBe(false);
+      expect(replay.status).toBe(409);
+
+      // Dangerous partner media URL schemes must be stripped
+      expect(resolveAbsoluteMediaUrl("data:text/html,<script>alert(1)</script>", "https://partner.nl")).toBe("");
+      expect(resolveAbsoluteMediaUrl("javascript:alert(1)", "https://partner.nl")).toBe("");
+      expect(resolveAbsoluteMediaUrl("vbscript:msgbox(1)", "https://partner.nl")).toBe("");
+      expect(resolveAbsoluteMediaUrl("/uploads/img.jpg", "https://partner.nl")).toBe("https://partner.nl/uploads/img.jpg");
+      expect(resolveAbsoluteMediaUrl("https://cdn.partner.nl/banner.webp", "https://partner.nl")).toBe("https://cdn.partner.nl/banner.webp");
+    } finally {
+      if (prevSecret === undefined) delete process.env.PARTNER_FEDERATION_SECRET;
+      else process.env.PARTNER_FEDERATION_SECRET = prevSecret;
+      clearFederationReplayCacheForTests();
+    }
+  });
+
+  it("blocks Zip-Slip traversal paths in topic ZIP exports", () => {
+    expect(isSafeZipEntryPath("Agendastukken/Raadsvoorstel.pdf")).toBe(true);
+    expect(isSafeZipEntryPath("../etc/passwd")).toBe(false);
+    expect(isSafeZipEntryPath("Agendastukken/../../evil.sh")).toBe(false);
+    expect(isSafeZipEntryPath("/etc/passwd")).toBe(false);
+    expect(isSafeZipEntryPath("Agendastukken\\evil.pdf")).toBe(false);
+    expect(isSafeZipEntryPath("C:/Windows/win.ini")).toBe(false);
+  });
+
+  it("never uses hardcoded legacy Vault key as active key and losslessly re-encrypts legacy rows", async () => {
+    const legacyHex = "9a2e13fab2bcda87911d0ddd90289bc954acd422e4b47facd6d00980bff01417";
+    expect(isLegacyMasterKeyString(legacyHex)).toBe(true);
+    expect(isLegacyMasterKeyString(crypto.randomBytes(32).toString("hex"))).toBe(false);
+
+    const activeKey = getOrCreateMasterEncryptionKey();
+    const legacySha256 = crypto.createHash("sha256").update(legacyHex).digest();
+    expect(activeKey.equals(legacySha256)).toBe(false);
+
+    // Create isolated in-memory SQLite vault table containing a row encrypted with the legacy key
+    const SQL = await initSqlJs();
+    const memDb = new SQL.Database();
+    memDb.run("CREATE TABLE IF NOT EXISTS vault_kv (key TEXT PRIMARY KEY, ciphertext TEXT, iv TEXT, authTag TEXT, updatedAt TEXT)");
+
+    const legacyPayload = { publicKey: "PUB_TEST", privateKey: "PRIV_SUPER_SECRET_123" };
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", legacySha256, iv);
+    let ct = cipher.update(JSON.stringify(legacyPayload), "utf8", "base64");
+    ct += cipher.final("base64");
+    const tag = cipher.getAuthTag().toString("base64");
+
+    memDb.run("INSERT INTO vault_kv (key, ciphertext, iv, authTag, updatedAt) VALUES (?, ?, ?, ?, ?)", [
+      "vapid_keys",
+      ct,
+      iv.toString("base64"),
+      tag,
+      new Date().toISOString(),
+    ]);
+
+    const res = reencryptLegacyVaultRows(memDb);
+    expect(res.reencryptedRows).toBe(1);
+
+    // Verify stored row now decrypts strictly with the active unique key AND has identical data
+    const rows = memDb.exec("SELECT ciphertext, iv, authTag FROM vault_kv WHERE key = 'vapid_keys'");
+    const [newCt, newIv, newTag] = rows[0].values[0];
+    const decipherActive = crypto.createDecipheriv("aes-256-gcm", activeKey, Buffer.from(String(newIv), "base64"));
+    decipherActive.setAuthTag(Buffer.from(String(newTag), "base64"));
+    let out = decipherActive.update(String(newCt), "base64", "utf8");
+    out += decipherActive.final("utf8");
+    expect(JSON.parse(out)).toEqual(legacyPayload);
+
+    // Also verify decryptVaultPayload reads it cleanly
+    expect(decryptVaultPayload({ ciphertext: String(newCt), iv: String(newIv), authTag: String(newTag) })).toEqual(legacyPayload);
+    memDb.close();
+  });
+});
+
 
 

@@ -26,8 +26,39 @@ import {
   DEFAULT_LOGIN_SETTINGS,
   PRESET_LOGIN_IMAGES,
 } from "../../data/loginBenefits.js";
-import { saveVaultItem } from "../sqliteDatabase.js";
+import { saveVaultItem, deleteVaultItem } from "../sqliteDatabase.js";
 import type { ServerRouteContext } from "../serverContext.js";
+
+const ALLOWED_USER_ROLES = new Set([
+  "member",
+  "lid",
+  "vrijwilliger",
+  "fractielid",
+  "raadslid",
+  "secretaris",
+  "penningmeester",
+  "voorzitter",
+  "bestuur",
+  "key-user",
+  "admin",
+]);
+
+function escapeHtmlBasic(str: string): string {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
   const router = express.Router();
@@ -36,6 +67,7 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     saveDb,
     jwtSecret: JWT_SECRET,
     getStripe,
+    getEmailTransporter,
     resolveRequestOrigin,
     sendTransactionalEmail,
     upload,
@@ -109,9 +141,9 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     if (db.users.find((u: any) => (u.username || "").toLowerCase() === cleanUsername.toLowerCase())) {
       return res.status(400).json({ error: "Gebruikersnaam is al in gebruik." });
     }
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await bcrypt.hash(password, 12);
     const isFirstUser = db.users.length === 0;
-    const isAdminUser = cleanUsername === 'admin' || isFirstUser;
+    const isAdminUser = isFirstUser;
 
     const assignedMunicipality = "steenwijkerland";
 
@@ -294,12 +326,18 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
       saveVaultItem("users", user);
     }
 
-    // Approval check for accounts awaiting activation
+    // Approval & active status check for accounts awaiting activation or deactivated
     const isPrivileged = user.role === "admin" || user.role === "key-user" || user.role === "voorzitter";
     if (user.portalApproved === false && !isPrivileged) {
       return res.status(403).json({
         error: "in afwachting van goedkeuring. De beheerder is op de hoogte.",
         pendingApproval: true
+      });
+    }
+    if (user.isActive === false) {
+      return res.status(403).json({
+        error: "Dit account is gedeactiveerd. Neem contact op met het bestuur.",
+        code: "ACCOUNT_DISABLED"
       });
     }
 
@@ -453,7 +491,7 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
               <h1>Onafhankelijk Steenwijkerland</h1>
               <p style="color: #64748b; font-size: 14px; margin: 0;">Ledenportaal Steenwijkerland</p>
             </div>
-            <p>Beste <strong>${user.name || user.username}</strong>,</p>
+            <p>Beste <strong>${escapeHtmlBasic(user.fullName || user.name || user.username)}</strong>,</p>
             <p>Er is een aanvraag gedaan om het wachtwoord van uw ledenaccount bij Onafhankelijk Steenwijkerland (OSL) opnieuw in te stellen.</p>
             <p>Klik op de onderstaande knop om een nieuw wachtwoord te kiezen:</p>
             <div style="text-align: center;">
@@ -525,10 +563,16 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     }
 
     const now = Date.now();
-    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-    const tokenRecordIndex = db.passwordResetTokens.findIndex(
-      (t: any) => (t.token === token || t.token === tokenHash || t.tokenHash === tokenHash) && t.expiresAt > now
-    );
+    const rawToken = typeof token === "string" ? token.trim() : "";
+    if (!rawToken || rawToken.length < 16 || rawToken.length > 256) {
+      return res.status(400).json({ error: "Deze herstellink is ongeldig of verlopen. Vraag een nieuwe herstellink aan." });
+    }
+    const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+    const tokenRecordIndex = db.passwordResetTokens.findIndex((t: any) => {
+      if (!t || typeof t.expiresAt !== "number" || t.expiresAt <= now) return false;
+      const storedHash = typeof t.tokenHash === "string" ? t.tokenHash : typeof t.token === "string" ? t.token : "";
+      return timingSafeStringEqual(storedHash, tokenHash);
+    });
 
     if (tokenRecordIndex === -1) {
       return res.status(400).json({ error: "Deze herstellink is ongeldig of verlopen. Vraag een nieuwe herstellink aan." });
@@ -539,11 +583,16 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     if (!user) {
       return res.status(404).json({ error: "De bijbehorende gebruiker kon niet worden gevonden." });
     }
+    if (user.isActive === false) {
+      return res.status(403).json({ error: "Dit account is gedeactiveerd. Neem contact op met het bestuur." });
+    }
 
     user.password = await bcrypt.hash(newPassword.trim(), 12);
     user.tokenVersion = Number(user.tokenVersion || 1) + 1;
-    // Remove used token
-    db.passwordResetTokens.splice(tokenRecordIndex, 1);
+    user.failedLoginAttempts = 0;
+    delete user.lockoutUntil;
+    // Remove ALL password reset tokens belonging to this user (single-use & prevent replay)
+    db.passwordResetTokens = db.passwordResetTokens.filter((t: any) => t.userId !== user.id);
     saveVaultItem("users", user);
     saveDb(db);
 
@@ -602,6 +651,12 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     const db = getDb();
     const user = db.users.find((u: any) => u.id === req.params.id);
     if (!user) return res.status(404).json({ error: "Gebruiker niet gevonden" });
+    const callerRole = String(req.user?.role || "").toLowerCase().trim();
+    const targetRole = String(user.role || "").toLowerCase().trim();
+    const callerIsAdmin = callerRole === "admin" || callerRole === "superadmin";
+    if ((targetRole === "admin" || targetRole === "superadmin") && !callerIsAdmin) {
+      return res.status(403).json({ error: "Alleen een hoofdbeheerder mag de status van een beheerder wijzigen." });
+    }
     user.isActive = Boolean(isActive);
     if (!user.isActive) {
       user.tokenVersion = Number(user.tokenVersion || 1) + 1;
@@ -660,26 +715,40 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
   });
 
   router.patch("/api/admin/users/:id/role", requireAuth, requireBoardOrAdmin, (req: any, res: any) => {
-    if (req.user.role !== 'admin' && req.user.role !== 'voorzitter') {
-      return res.status(403).json({ error: "Alleen de beheerder kan gebruikersrollen toekennen." });
+    const callerRole = String(req.user?.role || "").toLowerCase().trim();
+    const callerIsAdmin = callerRole === "admin" || callerRole === "superadmin";
+    if (!callerIsAdmin && callerRole !== "voorzitter") {
+      return res.status(403).json({ error: "Alleen de beheerder of voorzitter kan gebruikersrollen toekennen." });
     }
     const { role, municipality } = req.body;
     const db = getDb();
     const user = db.users.find((u: any) => u.id === req.params.id);
     if (!user) return res.status(404).json({ error: "Gebruiker niet gevonden" });
-    if (role !== undefined && role !== user.role) {
-      user.role = role;
-      user.tokenVersion = Number(user.tokenVersion || 1) + 1;
-      if (!isRoleEligibleForTwoFactor(role)) {
-        user.twoFactorEnabled = false;
-        delete user.twoFactorSecret;
-        delete user.twoFactorPendingSecret;
-        delete user.twoFactorRecoveryCodes;
-        delete user.twoFactorEnabledAt;
-        delete user.twoFactorLastUsedStep;
+
+    if (role !== undefined) {
+      const normalizedRole = String(role).toLowerCase().trim();
+      if (!ALLOWED_USER_ROLES.has(normalizedRole)) {
+        return res.status(400).json({ error: "Ongeldige gebruikersrol opgegeven." });
+      }
+      const targetCurrentRole = String(user.role || "").toLowerCase().trim();
+      const adminOnlyRoles = new Set(["admin", "superadmin", "key-user"]);
+      if (!callerIsAdmin && (adminOnlyRoles.has(normalizedRole) || adminOnlyRoles.has(targetCurrentRole))) {
+        return res.status(403).json({ error: "Alleen een hoofdbeheerder mag beheerdersrollen toekennen of wijzigen." });
+      }
+      if (normalizedRole !== user.role) {
+        user.role = normalizedRole;
+        user.tokenVersion = Number(user.tokenVersion || 1) + 1;
+        if (!isRoleEligibleForTwoFactor(normalizedRole)) {
+          user.twoFactorEnabled = false;
+          delete user.twoFactorSecret;
+          delete user.twoFactorPendingSecret;
+          delete user.twoFactorRecoveryCodes;
+          delete user.twoFactorEnabledAt;
+          delete user.twoFactorLastUsedStep;
+        }
       }
     }
-    if (municipality !== undefined) user.municipality = municipality;
+    if (municipality !== undefined) user.municipality = String(municipality).trim().slice(0, 80);
     saveVaultItem("users", user);
     res.json({ message: "Rol bijgewerkt", user: getSafeUserWithMembership(user) });
   });
@@ -711,10 +780,10 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     const db = getDb();
     const format = (req.query.format as string) || "csv";
     
-    // Select members who want the newsletter
+    // Select active members who want the newsletter and do not have AVG Art. 18 processing restriction
     const subscribers = db.users.filter((u: any) => {
       const isSubscribed = u.newsletterSubscribed !== undefined ? Boolean(u.newsletterSubscribed) : true;
-      return isSubscribed && u.isActive !== false;
+      return isSubscribed && u.isActive !== false && !u.processingRestricted;
     });
 
     if (format === "txt") {

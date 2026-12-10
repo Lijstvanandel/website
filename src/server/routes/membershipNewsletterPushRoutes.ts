@@ -1,9 +1,18 @@
 import express from "express";
+import path from "path";
 import crypto from "crypto";
 import {
   verifyAntiSpamSubmission,
   isValidEmailStrict,
+  checkDuplicateSubmissionFlood,
+  getClientIp,
 } from "../antiSpamService.js";
+import {
+  setSessionCookie,
+  signSessionToken,
+} from "../middleware/authMiddleware.js";
+import { isTwoFactorActiveForUser } from "../twoFactorService.js";
+import { saveVaultItem } from "../sqliteDatabase.js";
 import {
   generateNewsletterHtml,
   generateNewsletterText,
@@ -17,6 +26,14 @@ import {
 } from "../pushService.js";
 import type { ServerRouteContext } from "../serverContext.js";
 
+function timingSafeTokenMatch(provided: string, expected: string): boolean {
+  if (!provided || !expected || typeof provided !== "string" || typeof expected !== "string") return false;
+  const a = Buffer.from(provided.trim(), "utf8");
+  const b = Buffer.from(expected.trim(), "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): express.Router {
   const router = express.Router();
   const {
@@ -24,6 +41,7 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
     saveDb,
     jwtSecret: JWT_SECRET,
     getStripe,
+    getEmailTransporter,
     resolveRequestOrigin,
     sendTransactionalEmail,
     requireAuth,
@@ -457,32 +475,81 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
     });
   });
 
-  // Public: Unsubscribe from newsletter (POST)
-  router.post("/api/newsletter/unsubscribe", requireNewsletterEnabled, (req: any, res: any) => {
-    const { email, token } = req.body;
-    if (!email || typeof email !== "string" || !email.includes("@")) {
+  // Public: Unsubscribe from newsletter (POST) — requires valid HMAC token, matching authenticated user, or sends confirmation link
+  router.post("/api/newsletter/unsubscribe", requireNewsletterEnabled, newsletterLimiter, optionalAuth, async (req: any, res: any) => {
+    const { email, token } = req.body || {};
+    if (!email || typeof email !== "string" || !isValidEmailStrict(email.trim())) {
       return res.status(400).json({ error: "Vul een geldig e-mailadres in." });
     }
 
     const normalized = email.trim().toLowerCase();
     const db = getDb();
-    let modified = false;
+    const expectedHmacToken = getUnsubscribeToken(normalized);
+    // Legacy token compatibility for previously dispatched emails
+    const legacySha256Token = crypto
+      .createHash("sha256")
+      .update(normalized + JWT_SECRET)
+      .digest("hex")
+      .substring(0, 24);
 
-    // Check token if provided
-    const expectedToken = getUnsubscribeToken(normalized);
-    if (token && token !== expectedToken) {
-      const subWithToken = (db.newsletterSubscribers || []).find((s: any) => s.email?.toLowerCase() === normalized && s.unsubscribeToken === token);
-      if (!subWithToken && token.length < 8) {
-        return res.status(400).json({ error: "Ongeldige afmeldlink of token." });
-      }
+    const matchingSub = (db.newsletterSubscribers || []).find(
+      (s: any) => s.email?.toLowerCase() === normalized
+    );
+
+    const providedToken = typeof token === "string" ? token.trim() : "";
+    const hasValidToken =
+      Boolean(providedToken) &&
+      (timingSafeTokenMatch(providedToken, expectedHmacToken) ||
+        timingSafeTokenMatch(providedToken, legacySha256Token) ||
+        (matchingSub?.unsubscribeToken && timingSafeTokenMatch(providedToken, String(matchingSub.unsubscribeToken))));
+
+    const authUserEmail = String(
+      req.user?.email || (req.user?.username?.includes("@") ? req.user.username : "")
+    )
+      .trim()
+      .toLowerCase();
+    const isAuthenticatedOwner = Boolean(req.user && authUserEmail && authUserEmail === normalized);
+
+    if (providedToken && !hasValidToken && !isAuthenticatedOwner) {
+      return res.status(403).json({ error: "Ongeldige of verlopen afmeldlink. Vraag hieronder een nieuwe bevestigingslink aan." });
     }
 
-    // 1. Update matching users
+    // If unauthenticated and no token was provided, send a signed confirmation link rather than unsubscribing an arbitrary email directly
+    if (!hasValidToken && !isAuthenticatedOwner) {
+      const matchingUser = (db.users || []).find((u: any) => {
+        const uEmail = (u.email || (u.username?.includes("@") ? u.username : "")).toLowerCase();
+        return uEmail === normalized;
+      });
+      if (matchingSub || matchingUser) {
+        try {
+          const origin = resolveRequestOrigin(req);
+          const confirmUrl = `${origin}/nieuwsbrief/afmelden?email=${encodeURIComponent(normalized)}&token=${encodeURIComponent(expectedHmacToken)}`;
+          await sendTransactionalEmail(
+            normalized,
+            "Bevestig uw afmelding voor de OSL nieuwsbrief",
+            `<p>U heeft aangegeven zich te willen afmelden voor de nieuwsbrief van Onafhankelijk Steenwijkerland (OSL).</p><p><a href="${confirmUrl}" style="display:inline-block;padding:10px 20px;background:#143627;color:#fff;text-decoration:none;border-radius:6px;">Afmelding definitief bevestigen</a></p><p>Heeft u dit niet zelf aangevraagd? Dan kunt u deze e-mail negeren.</p>`,
+            `Bevestig uw afmelding voor de OSL nieuwsbrief via deze link:\n${confirmUrl}\n\nHeeft u dit niet zelf aangevraagd? Negeer deze e-mail.`
+          );
+        } catch (mailErr) {
+          console.warn("[NEWSLETTER UNSUBSCRIBE] Kon bevestigingsmail niet versturen:", mailErr);
+        }
+      }
+      return res.json({
+        success: true,
+        confirmationRequired: true,
+        message: "Als dit e-mailadres bij ons is ingeschreven, ontvangt u binnen enkele minuten een e-mail met een veilige bevestigingslink om uw afmelding af te ronden."
+      });
+    }
+
+    let modified = false;
+
+    // 1. Update matching users (and sync to encrypted vault)
     if (Array.isArray(db.users)) {
       db.users.forEach((u: any) => {
         const uEmail = (u.email || (u.username?.includes("@") ? u.username : "")).toLowerCase();
         if (uEmail === normalized) {
           u.newsletterSubscribed = false;
+          saveVaultItem("users", u);
           modified = true;
         }
       });
@@ -506,7 +573,7 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
         name: "",
         createdAt: new Date().toISOString(),
         unsubscribedAt: new Date().toISOString(),
-        unsubscribeToken: expectedToken,
+        unsubscribeToken: expectedHmacToken,
         source: "unsubscribe"
       });
       modified = true;
@@ -549,7 +616,7 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
       email: (u.email && u.email.trim()) || u.username,
       name: u.fullName || u.username,
       createdAt: u.createdAt,
-      isSubscribed: u.newsletterSubscribed !== false && u.isActive !== false,
+      isSubscribed: u.newsletterSubscribed !== false && u.isActive !== false && !u.processingRestricted,
       role: u.role || "member",
       type: "member"
     }));
@@ -877,6 +944,10 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
 
   router.post("/api/push/subscribe", requireAuth, (req: any, res: any) => {
     const db = getDb();
+    const userRecord = (db.users || []).find((u: any) => u.id === req.user?.id);
+    if (userRecord && (userRecord.processingRestricted || userRecord.isActive === false)) {
+      return res.status(403).json({ error: "Pushmeldingen kunnen niet worden geactiveerd zolang uw verwerking is beperkt of uw account inactief is." });
+    }
     const { subscription, userAgent } = req.body;
     if (!subscription || !subscription.endpoint) {
       return res.status(400).json({ error: "Ongeldige push subscription gegevens" });

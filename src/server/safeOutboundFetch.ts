@@ -514,3 +514,135 @@ export async function safeFetchText(
     status: res.status,
   };
 }
+
+export interface SafeOutboundFetchOptions extends SafeFetchOptions {
+  /** Optional list of allowed hostnames or suffix domains (e.g. ["nominatim.openstreetmap.org", "notubiz.nl"]). Defaults to ALLOWED_OFFICIAL_DOMAINS when omitted. */
+  allowedHosts?: readonly string[];
+  /** Allow http:// in addition to https:// (default: false — HTTPS only). */
+  allowHttp?: boolean;
+}
+
+export interface SafeOutboundResponse {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  finalUrl: string;
+  headers: Headers;
+  buffer: Buffer;
+  arrayBuffer: () => Promise<ArrayBuffer>;
+  text: () => Promise<string>;
+  json: <T = any>() => Promise<T>;
+}
+
+function isHostInAllowlist(hostname: string, allowlist: readonly string[]): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return allowlist.some((entry) => {
+    const clean = String(entry || "").trim().toLowerCase();
+    if (!clean) return false;
+    return host === clean || host.endsWith(`.${clean}`);
+  });
+}
+
+/**
+ * General-purpose SSRF-hardened outbound GET helper with:
+ * - Strict protocol & host allowlist check
+ * - DNS pre-resolution check blocking ALL private/loopback/link-local/metadata/IPv4-mapped IPs
+ * - Pinned TCP socket IP connection (prevents DNS rebinding TOCTOU)
+ * - Manual redirect re-validation on every hop
+ * - Streaming maxBytes cap and request timeout
+ */
+export async function safeOutboundFetch(
+  rawUrl: string,
+  options?: SafeOutboundFetchOptions
+): Promise<SafeOutboundResponse> {
+  const maxBytes = options?.maxBytes ?? DEFAULT_MAX_PDF_BYTES;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const maxRedirects = Math.max(0, Math.min(options?.maxRedirects ?? DEFAULT_MAX_REDIRECTS, 5));
+  const allowlist = options?.allowedHosts && options.allowedHosts.length > 0 ? options.allowedHosts : ALLOWED_OFFICIAL_DOMAINS;
+  const allowHttp = Boolean(options?.allowHttp);
+
+  let currentUrl = String(rawUrl || "").trim();
+  const baseHeaders: Record<string, string> = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OnafhankelijkSteenwijkerland/1.0",
+    ...(options?.headers || {}),
+  };
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(currentUrl);
+    } catch {
+      throw new Error("Ongeldige uitgaande URL.");
+    }
+
+    if (parsedUrl.protocol !== "https:" && !(allowHttp && parsedUrl.protocol === "http:")) {
+      throw new Error(`Protocol niet toegestaan voor uitgaand verzoek: ${parsedUrl.protocol}`);
+    }
+    if (parsedUrl.username || parsedUrl.password) {
+      throw new Error("URL-inloggegevens zijn niet toegestaan.");
+    }
+
+    const host = parsedUrl.hostname.toLowerCase();
+    if (isPrivateOrInternalHost(host) || !isHostInAllowlist(host, allowlist)) {
+      throw new Error(`Uitgaand domein geblokkeerd door SSRF-beleid: ${host}`);
+    }
+
+    const dnsCheck = await resolveAndValidateHostIp(host, { allowPrivate: false });
+    if (!dnsCheck.ok) {
+      throw new Error(`DNS/IP-validatie geblokkeerd voor ${host}: ${dnsCheck.reason}`);
+    }
+
+    const hopResp = await requestWithPinnedIp({
+      url: parsedUrl,
+      pinnedIp: dnsCheck.address,
+      pinnedFamily: dnsCheck.family,
+      headers: baseHeaders,
+      timeoutMs,
+      maxBytes,
+    });
+
+    if (!hopResp) {
+      throw new Error(`Uitgaand verzoek naar ${host} is mislukt of verlopen.`);
+    }
+
+    if (hopResp.status >= 300 && hopResp.status < 400) {
+      const locHeader = hopResp.headers.location;
+      const location = Array.isArray(locHeader) ? locHeader[0] : locHeader;
+      if (!location || hop === maxRedirects) {
+        throw new Error("Te veel of ongeldige doorverwijzingen bij uitgaand verzoek.");
+      }
+      try {
+        currentUrl = new URL(location, currentUrl).toString();
+      } catch {
+        throw new Error("Ongeldige redirect-URL bij uitgaand verzoek.");
+      }
+      continue;
+    }
+
+    if (hopResp.tooLarge) {
+      throw new Error(`Uitgaand antwoord overschrijdt de maximale grootte van ${maxBytes} bytes.`);
+    }
+
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(hopResp.headers)) {
+      if (typeof v === "string") headers.set(k, v);
+      else if (Array.isArray(v)) headers.set(k, v.join(", "));
+    }
+
+    const buf = hopResp.buffer || Buffer.alloc(0);
+    return {
+      ok: hopResp.status >= 200 && hopResp.status < 300,
+      status: hopResp.status,
+      statusText: http.STATUS_CODES[hopResp.status] || "",
+      finalUrl: currentUrl,
+      headers,
+      buffer: buf,
+      arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer,
+      text: async () => buf.toString("utf-8"),
+      json: async <T = any>() => JSON.parse(buf.toString("utf-8")) as T,
+    };
+  }
+
+  throw new Error("Uitgaand verzoek kon niet worden voltooid.");
+}
+

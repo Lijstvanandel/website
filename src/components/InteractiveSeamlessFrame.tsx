@@ -694,10 +694,33 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
     setIsLoading(true);
   };
 
+  const safeSandboxedTabUrl = useMemo(() => {
+    if (!src || typeof src !== "string") return null;
+    const cleanSrc = src.trim();
+    if (!cleanSrc || cleanSrc.includes("..") || cleanSrc.includes("\0")) return null;
+    if (cleanSrc.startsWith("/uploads/") && /\.html?$/i.test(cleanSrc)) {
+      return `/api/dataproduct/view?file=${encodeURIComponent(cleanSrc)}`;
+    }
+    if (cleanSrc.startsWith("/api/dataproduct/view?")) {
+      return cleanSrc;
+    }
+    return null;
+  }, [src]);
+
   const handleOpenInNewTab = () => {
-    const blob = new Blob([standaloneHtml], { type: "text/html" });
-    const url = URL.createObjectURL(blob);
-    window.open(url, "_blank");
+    // Never create a same-origin blob: URL (which executes scripts under the main site's origin).
+    // If backed by a server dataproduct file, open the CSP-sandboxed route; otherwise open the sandboxed fullscreen overlay.
+    if (safeSandboxedTabUrl) {
+      const link = document.createElement("a");
+      link.href = safeSandboxedTabUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
+    setIsFullscreen(true);
   };
 
   // Keep badge concise so long article titles don't wrap across 3 lines in the toolbar
@@ -734,17 +757,19 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
               <span className="hidden sm:inline">Herladen</span>
             </Button>
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={handleOpenInNewTab}
-              className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-              title="Open volledig artikel in nieuw venster"
-            >
-              <ExternalLink className="w-3 h-3 mr-1" />
-              <span className="hidden sm:inline">Nieuw tabblad</span>
-            </Button>
+            {safeSandboxedTabUrl && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleOpenInNewTab}
+                className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                title="Open gesandboxte weergave in nieuw tabblad"
+              >
+                <ExternalLink className="w-3 h-3 mr-1" />
+                <span className="hidden sm:inline">Nieuw tabblad</span>
+              </Button>
+            )}
 
             <Button
               type="button"
@@ -798,15 +823,17 @@ export const InteractiveSeamlessFrame: React.FC<InteractiveSeamlessFrameProps> =
               </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleOpenInNewTab}
-                className="h-8 text-xs bg-zinc-800 hover:bg-zinc-700 text-white border-zinc-700"
-              >
-                <ExternalLink className="w-3.5 h-3.5 mr-1" /> Nieuw tabblad
-              </Button>
+              {safeSandboxedTabUrl && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleOpenInNewTab}
+                  className="h-8 text-xs bg-zinc-800 hover:bg-zinc-700 text-white border-zinc-700"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 mr-1" /> Nieuw tabblad
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="default"

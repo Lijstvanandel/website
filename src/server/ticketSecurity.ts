@@ -54,6 +54,51 @@ export function verifyTicketAccessToken(
   return crypto.timingSafeEqual(a, b);
 }
 
+/**
+ * Generates a high-entropy cryptographic ticket code (10 uppercase hex chars = 40 bits).
+ */
+export function generateCryptoTicketCode(): string {
+  return crypto.randomBytes(5).toString("hex").toUpperCase();
+}
+
+/**
+ * Builds a cryptographically signed QR URL embedding the HMAC-SHA256 ticket token.
+ */
+export function buildSignedTicketQrUrl(
+  origin: string,
+  ticket: TicketIdentityFields,
+  secret: string
+): string {
+  const cleanOrigin = String(origin || "").replace(/\/+$/, "");
+  const code = encodeURIComponent(String(ticket?.ticketCode || "").trim());
+  const sig = createTicketAccessToken(ticket, secret);
+  return `${cleanOrigin}/ticket/${code}?token=${encodeURIComponent(sig)}`;
+}
+
+/**
+ * Constant-time verification of a signed QR ticket payload or token.
+ */
+export function verifyTicketQrSignature(
+  ticket: TicketIdentityFields,
+  candidateTokenOrUrl: unknown,
+  secret: string
+): boolean {
+  if (typeof candidateTokenOrUrl !== "string") return false;
+  const raw = candidateTokenOrUrl.trim();
+  if (!raw) return false;
+  let tokenCandidate = raw;
+  if (raw.includes("token=")) {
+    try {
+      const parsed = new URL(raw.startsWith("http") ? raw : `https://local.invalid${raw.startsWith("/") ? "" : "/"}${raw}`);
+      tokenCandidate = parsed.searchParams.get("token") || "";
+    } catch {
+      const m = raw.match(/[?&]token=([^&#]+)/);
+      tokenCandidate = m ? decodeURIComponent(m[1]) : "";
+    }
+  }
+  return verifyTicketAccessToken(ticket, tokenCandidate, secret);
+}
+
 export function isTicketStaffRole(role?: string | null): boolean {
   return Boolean(role && STAFF_ROLES.has(String(role).trim().toLowerCase()));
 }

@@ -17,10 +17,34 @@ import {
   deleteVaultItem,
 } from "../sqliteDatabase.js";
 import { getPrebakedThumbnailStats, prebakeAllVideoThumbnails } from "../videoThumbnailService.js";
-import { getEventLoopLagMetrics } from "../workers/pdfWorkerPool.js";
+import { getEventLoopLagMetrics, globalPdfWorkerPool } from "../workers/pdfWorkerPool.js";
 import { getAllScraperHealth, resetScraperCircuitBreaker } from "../scraperContractValidator.js";
 import { globalBackgroundJobQueue } from "../backgroundJobQueue.js";
+import { BUURTKAART_43_WIJKEN } from "../../data/defaultWijken.js";
 import type { ServerRouteContext } from "../serverContext.js";
+
+const SAFE_GIT_BRANCH_RE = /^[a-zA-Z0-9._/-]{1,80}$/;
+const ALLOWED_BACKUP_TABLES = new Set([
+  "news", "videos", "podcasts", "events", "eventTickets", "eventCancellations",
+  "wijken", "fractieleden", "speerpunten", "categories", "faqs", "stemgedrag",
+  "documents", "organizationDocs", "stellingen", "polls", "externalNews",
+  "councilAgendaTopics", "councilDossiers", "councilResearch", "councilWrittenQuestions",
+  "newsletterSubscribers", "newsletters", "donations", "membershipSettings",
+  "bestuur", "secretary", "treasurer", "chairman", "loginBenefits", "loginSettings",
+]);
+
+function stripPrototypePollution(value: any, depth = 0): any {
+  if (depth > 12 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => stripPrototypePollution(item, depth + 1));
+  }
+  const clean: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    clean[k] = stripPrototypePollution(v, depth + 1);
+  }
+  return clean;
+}
 
 export function createSystemAdminRouter(ctx: ServerRouteContext): express.Router {
   const router = express.Router();
@@ -466,15 +490,16 @@ export function createSystemAdminRouter(ctx: ServerRouteContext): express.Router
     let localGitBehindCount: number | null = null;
     let localGitCommits: any[] = [];
     if (isGitRepo) {
-      const fetchRes = await runCmd(`git fetch origin ${branch}`, 25000);
+      const safeBranch = SAFE_GIT_BRANCH_RE.test(branch) ? branch : "main";
+      const fetchRes = await runCmd(`git fetch origin ${safeBranch}`, 25000);
       fetchOutput = fetchRes.stdout || fetchRes.stderr;
-      const countRes = await runCmd(`git rev-list --count HEAD..origin/${branch}`);
+      const countRes = await runCmd(`git rev-list --count HEAD..origin/${safeBranch}`);
       if (countRes.success && countRes.stdout) {
         localGitBehindCount = parseInt(countRes.stdout, 10);
         if (isNaN(localGitBehindCount)) localGitBehindCount = null;
       }
       if (localGitBehindCount && localGitBehindCount > 0) {
-        const commitsRes = await runCmd(`git log HEAD..origin/${branch} --pretty=format:"%h||%H||%s||%an||%cr" -n 15`);
+        const commitsRes = await runCmd(`git log HEAD..origin/${safeBranch} --pretty=format:"%h||%H||%s||%an||%cr" -n 15`);
         if (commitsRes.success && commitsRes.stdout) {
           localGitCommits = commitsRes.stdout.split("\n").filter(Boolean).map(line => {
             const [h, fh, msg, author, time] = line.split("||");
@@ -600,7 +625,8 @@ export function createSystemAdminRouter(ctx: ServerRouteContext): express.Router
 
     if (isGitRepo) {
       const branchRes = await runCmd("git rev-parse --abbrev-ref HEAD");
-      branch = (branchRes.success && branchRes.stdout && branchRes.stdout !== "HEAD") ? branchRes.stdout : "main";
+      const detectedBranch = (branchRes.success && branchRes.stdout && branchRes.stdout !== "HEAD") ? branchRes.stdout.trim() : "main";
+      branch = SAFE_GIT_BRANCH_RE.test(detectedBranch) ? detectedBranch : "main";
       log(`Actieve branch op de server: ${branch}`);
 
       log(`Stap 2: Wijzigingen ophalen van GitHub (git pull origin ${branch})...`);
@@ -730,13 +756,18 @@ export function createSystemAdminRouter(ctx: ServerRouteContext): express.Router
       const db = getDb();
       let importedTables = 0;
 
-      for (const [key, val] of Object.entries(backupData)) {
-        if (!Array.isArray(val) && (typeof val !== "object" || val === null)) continue;
+      for (const [key, rawVal] of Object.entries(backupData)) {
+        if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+        if (!ALLOWED_BACKUP_TABLES.has(key)) continue;
+        if (!Array.isArray(rawVal) && (typeof rawVal !== "object" || rawVal === null)) continue;
+
+        const val = stripPrototypePollution(rawVal);
 
         if (Array.isArray(val)) {
           if (mergeMode === "merge" && Array.isArray(db[key])) {
             const existingMap = new Map((db[key] as any[]).map((item: any) => [String(item?.id || item?.slug || item?.key), item]));
             for (const item of val) {
+              if (!item || typeof item !== "object") continue;
               const id = String(item?.id || item?.slug || item?.key);
               if (id) {
                 existingMap.set(id, { ...(existingMap.get(id) || {}), ...item });

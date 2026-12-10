@@ -274,14 +274,45 @@ export function getConfiguredPartners(): PartnerSiteConfig[] {
   return results;
 }
 
+function hasControlChars(str: string): boolean {
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 32 || c === 127) return true;
+  }
+  return false;
+}
+
 export function resolveAbsoluteMediaUrl(rawUrl: string | undefined, originBaseUrl: string): string {
   if (!rawUrl || typeof rawUrl !== "string") return "";
   const trimmed = rawUrl.trim();
-  if (!trimmed) return "";
-  if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("data:")) {
-    return trimmed;
+  if (!trimmed || hasControlChars(trimmed)) return "";
+  const lower = trimmed.toLowerCase();
+  // Explicitly block dangerous schemes (data:, javascript:, vbscript:, file:, blob:) from remote partners
+  if (
+    lower.startsWith("data:") ||
+    lower.startsWith("javascript:") ||
+    lower.startsWith("vbscript:") ||
+    lower.startsWith("file:") ||
+    lower.startsWith("blob:")
+  ) {
+    return "";
   }
+  if (lower.startsWith("https://") || lower.startsWith("http://")) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.href;
+      }
+      return "";
+    } catch {
+      return "";
+    }
+  }
+  if (trimmed.startsWith("//")) return "";
   const cleanOrigin = originBaseUrl.replace(/\/+$/, "");
+  if (!cleanOrigin || (!cleanOrigin.startsWith("https://") && !cleanOrigin.startsWith("http://"))) {
+    return "";
+  }
   return trimmed.startsWith("/") ? `${cleanOrigin}${trimmed}` : `${cleanOrigin}/${trimmed}`;
 }
 
@@ -302,6 +333,33 @@ export function signFederationRequest(params: {
   const canonical = `${timestamp}.${method}.${cleanPath}.${bodyHash}`;
   const hmac = crypto.createHmac("sha256", params.secret).update(canonical, "utf8").digest("hex");
   return { timestamp, signature: `sha256=${hmac}` };
+}
+
+// In-memory replay protection cache for signed federation requests (5-minute TTL matching timestamp window)
+const FEDERATION_REPLAY_TTL_MS = 5 * 60 * 1000;
+const FEDERATION_REPLAY_MAX_ENTRIES = 10_000;
+const usedFederationSignatures = new Map<string, number>();
+
+export function clearFederationReplayCacheForTests(): void {
+  usedFederationSignatures.clear();
+}
+
+function pruneFederationReplayCache(now: number): void {
+  if (usedFederationSignatures.size < 256) return;
+  for (const [key, expiresAt] of usedFederationSignatures.entries()) {
+    if (expiresAt <= now) {
+      usedFederationSignatures.delete(key);
+    }
+  }
+  if (usedFederationSignatures.size > FEDERATION_REPLAY_MAX_ENTRIES) {
+    const excess = usedFederationSignatures.size - FEDERATION_REPLAY_MAX_ENTRIES;
+    let removed = 0;
+    for (const key of usedFederationSignatures.keys()) {
+      usedFederationSignatures.delete(key);
+      removed++;
+      if (removed >= excess) break;
+    }
+  }
 }
 
 export function verifyFederationSignature(params: {
@@ -336,8 +394,9 @@ export function verifyFederationSignature(params: {
     return { ok: false, status: 401, error: "Ontbrekende partner-handtekening of tijdstempel." };
   }
 
+  const now = Date.now();
   const tsNum = Number(tsStr);
-  if (!Number.isFinite(tsNum) || Math.abs(Date.now() - tsNum) > 5 * 60 * 1000) {
+  if (!Number.isFinite(tsNum) || Math.abs(now - tsNum) > FEDERATION_REPLAY_TTL_MS) {
     return { ok: false, status: 401, error: "Partnerverzoek verlopen of ongeldige tijdstempel." };
   }
 
@@ -353,6 +412,13 @@ export function verifyFederationSignature(params: {
     const a = Buffer.from(expected, "utf8");
     const b = Buffer.from(sigStr, "utf8");
     if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      pruneFederationReplayCache(now);
+      const replayKey = `${sanitizeSlugToken(params.senderSiteId || "global")}:${tsStr}:${sigStr}`;
+      const existingExpiry = usedFederationSignatures.get(replayKey);
+      if (existingExpiry && existingExpiry > now) {
+        return { ok: false, status: 409, error: "Partnerverzoek is reeds verwerkt (replay geblokkeerd)." };
+      }
+      usedFederationSignatures.set(replayKey, now + FEDERATION_REPLAY_TTL_MS);
       return { ok: true, status: 200 };
     }
   }

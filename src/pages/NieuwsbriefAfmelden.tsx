@@ -19,6 +19,7 @@ export default function NieuwsbriefAfmelden() {
   const [loading, setLoading] = useState(false);
   const [resubscribing, setResubscribing] = useState(false);
   const [isUnsubscribed, setIsUnsubscribed] = useState(false);
+  const [confirmationSent, setConfirmationSent] = useState(false);
   const [resubscribed, setResubscribed] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
@@ -26,9 +27,9 @@ export default function NieuwsbriefAfmelden() {
   const [honeypot, setHoneypot] = useState("");
   const formStartedAtRef = useRef(Date.now());
 
-  // Automatically process unsubscribe if email is passed from link
+  // Automatically process unsubscribe if email and token are passed from link
   useEffect(() => {
-    if (emailParam && features.newsletter) {
+    if (emailParam && tokenParam && features.newsletter) {
       handleUnsubscribe(emailParam, tokenParam);
     }
   }, [emailParam, tokenParam, features.newsletter]);
@@ -50,9 +51,17 @@ export default function NieuwsbriefAfmelden() {
       const data = await safeJson(res, {});
       if (!res.ok) throw new Error(data.error || "Kon afmelding niet verwerken.");
 
-      setIsUnsubscribed(true);
-      setResubscribed(false);
-      toast.success("U bent succesvol afgemeld voor de nieuwsbrief.");
+      if (data.confirmationRequired) {
+        setConfirmationSent(true);
+        setIsUnsubscribed(false);
+        setResubscribed(false);
+        toast.success("Bevestigingslink verzonden per e-mail.");
+      } else {
+        setIsUnsubscribed(true);
+        setConfirmationSent(false);
+        setResubscribed(false);
+        toast.success("U bent succesvol afgemeld voor de nieuwsbrief.");
+      }
     } catch (err: any) {
       setErrorMsg(err.message || "Er is een fout opgetreden bij het afmelden.");
     } finally {
@@ -137,6 +146,8 @@ export default function NieuwsbriefAfmelden() {
           <CardTitle className="font-display text-2xl">
             {isUnsubscribed
               ? "U bent afgemeld"
+              : confirmationSent
+              ? "Controleer uw e-mail"
               : resubscribed
               ? "Opnieuw aangemeld!"
               : "Afmelden voor de nieuwsbrief"}
@@ -144,9 +155,11 @@ export default function NieuwsbriefAfmelden() {
           <CardDescription className="text-sm">
             {isUnsubscribed
               ? "U ontvangt voortaan geen algemene nieuwsbrieven meer van Onafhankelijk Steenwijkerland (OSL)."
+              : confirmationSent
+              ? "Als dit e-mailadres is ingeschreven, hebben wij een veilige bevestigingslink gestuurd om uw afmelding af te ronden."
               : resubscribed
               ? "Fijn dat u verbonden blijft! U ontvangt voortaan weer onze periodieke updates."
-              : "Vul uw e-mailadres in om uw uitschrijving direct te bevestigen."}
+              : "Vul uw e-mailadres in om een bevestigingslink voor afmelding te ontvangen."}
           </CardDescription>
         </CardHeader>
 
@@ -158,7 +171,19 @@ export default function NieuwsbriefAfmelden() {
             </div>
           )}
 
-          {isUnsubscribed ? (
+          {confirmationSent ? (
+            <div className="space-y-4">
+              <div className="bg-muted/40 p-3.5 rounded border border-border/60 text-xs text-muted-foreground space-y-1">
+                <div>Aangevraagd voor: <strong className="text-foreground">{email}</strong></div>
+                <div>Open de link in uw mailbox om uw afmelding definitief te maken.</div>
+              </div>
+              <Link to="/" className="w-full block">
+                <Button variant="outline" className="w-full text-xs">
+                  <ArrowLeft className="w-3.5 h-3.5 mr-2" /> Terug naar de website
+                </Button>
+              </Link>
+            </div>
+          ) : isUnsubscribed ? (
             <div className="space-y-4">
               <div className="bg-muted/40 p-3.5 rounded border border-border/60 text-xs text-muted-foreground space-y-1">
                 <div>Afmeldingsbevestiging voor: <strong className="text-foreground">{email}</strong></div>

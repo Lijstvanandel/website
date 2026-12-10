@@ -11,6 +11,7 @@ import {
 import { LEGAL_DOCUMENTS } from "../data/legalDocuments.js";
 import { invalidatePublicSiteSnapshot } from "./siteSnapshotCache.js";
 import { getDbFromSqlite, saveDbToSqlite } from "./sqliteDatabase.js";
+import { ensureBestuurDocumentPdf } from "./organizationDocService.js";
 
 let isInitialDbSeeded = false;
 

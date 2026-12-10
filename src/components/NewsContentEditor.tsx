@@ -54,6 +54,48 @@ interface NewsContentEditorProps {
   required?: boolean;
 }
 
+function escapeHtmlAttr(raw: string): string {
+  return String(raw || "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function escapeHtmlText(raw: string): string {
+  return String(raw || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function hasControlChars(str: string): boolean {
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 32 || c === 127) return true;
+  }
+  return false;
+}
+
+function sanitizeEditorUrl(raw: string, allowRelative = true): string | null {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return null;
+  if (hasControlChars(trimmed)) return null;
+  if (allowRelative && trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "mailto:") {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export const NewsContentEditor: React.FC<NewsContentEditorProps> = ({
   value,
   onChange,
@@ -162,15 +204,20 @@ export const NewsContentEditor: React.FC<NewsContentEditorProps> = ({
 
   // Insert a custom link with URL prompt
   const insertLink = () => {
-    const url = prompt("Voer de link-URL in (bijv. https://www.voorbeeld.nl):", "https://");
-    if (!url) return;
+    const rawUrl = prompt("Voer de link-URL in (bijv. https://www.voorbeeld.nl):", "https://");
+    if (!rawUrl) return;
+    const safeUrl = sanitizeEditorUrl(rawUrl, true);
+    if (!safeUrl) {
+      toast.error("Ongeldige link-URL. Gebruik alleen https://, http://, mailto: of een relatief pad (/).");
+      return;
+    }
 
     const textarea = textareaRef.current;
     const start = textarea?.selectionStart ?? value.length;
     const end = textarea?.selectionEnd ?? value.length;
     const selectedText = value.substring(start, end) || "Klik hier";
 
-    const linkHtml = `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-accent underline font-medium hover:text-accent/80">${selectedText}</a>`;
+    const linkHtml = `<a href="${escapeHtmlAttr(safeUrl)}" target="_blank" rel="noopener noreferrer" class="text-accent underline font-medium hover:text-accent/80">${selectedText}</a>`;
     const newValue = value.substring(0, start) + linkHtml + value.substring(end);
     onChange(newValue);
   };
@@ -314,40 +361,52 @@ export const NewsContentEditor: React.FC<NewsContentEditorProps> = ({
     }
 
     const title = sourceTitle.trim();
-    const url = sourceUrl.trim();
+    const rawUrl = sourceUrl.trim();
     const note = sourceNote.trim();
 
-    if (!title && !url) {
+    if (!title && !rawUrl) {
       toast.error("Geef a.u.b. minimaal een brontitel of bron-URL op.");
       return;
     }
 
+    let safeUrl = "";
+    if (rawUrl) {
+      const validated = sanitizeEditorUrl(rawUrl, true);
+      if (!validated) {
+        toast.error("Ongeldige bron-URL. Gebruik alleen https://, http:// of een relatief pad (/).");
+        return;
+      }
+      safeUrl = escapeHtmlAttr(validated);
+    }
+
     const uniqueId = `src-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`;
-    const effectiveTitle = title || url;
+    const safeTextToAnnotate = escapeHtmlText(textToAnnotate);
+    const effectiveTitle = escapeHtmlText(title || rawUrl);
+    const safeNote = note ? escapeHtmlText(note) : "";
 
     let snippet = "";
 
     if (sourceVariant === "asterisk") {
       // De Correspondent style: Text with asterisk (*) that expands an inline source card
-      snippet = `<span class="token-source__wrapper" data-source-id="${uniqueId}"><a class="token-source__trigger" role="button" tabindex="0" aria-expanded="false" aria-controls="${uniqueId}-card">${textToAnnotate}<sup aria-hidden="true" class="token-source__star">*</sup></a><div class="token-source__card" aria-live="polite" id="${uniqueId}-card" hidden><small><span class="source--label">Bron: </span>${
-        url
-          ? `<a href="${url}" target="_blank" rel="noopener noreferrer" class="source--link">${effectiveTitle} <svg class="w-3.5 h-3.5 inline ml-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg></a>`
+      snippet = `<span class="token-source__wrapper" data-source-id="${uniqueId}"><a class="token-source__trigger" role="button" tabindex="0" aria-expanded="false" aria-controls="${uniqueId}-card">${safeTextToAnnotate}<sup aria-hidden="true" class="token-source__star">*</sup></a><div class="token-source__card" aria-live="polite" id="${uniqueId}-card" hidden><small><span class="source--label">Bron: </span>${
+        safeUrl
+          ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="source--link">${effectiveTitle} <svg class="w-3.5 h-3.5 inline ml-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg></a>`
           : `<span class="source--title font-medium">${effectiveTitle}</span>`
-      }${note ? `<span class="source--note">${note}</span>` : ""}</small></div></span>`;
+      }${safeNote ? `<span class="source--note">${safeNote}</span>` : ""}</small></div></span>`;
     } else if (sourceVariant === "infocard") {
       // Infocard style with dropdown arrow
-      snippet = `<span class="token-source__wrapper" data-source-id="${uniqueId}"><a class="infocard-trigger" role="button" tabindex="0" aria-expanded="false" aria-controls="${uniqueId}-card">${textToAnnotate} <span class="text-xs text-accent">▼</span></a><div class="infocard-card" aria-live="polite" id="${uniqueId}-card" hidden><small><span class="source--label">Toelichting: </span><span class="source--title font-medium">${effectiveTitle}</span>${
-        url
-          ? `<div class="mt-1"><a href="${url}" target="_blank" rel="noopener noreferrer" class="source--link">Bekijk bron ↗</a></div>`
+      snippet = `<span class="token-source__wrapper" data-source-id="${uniqueId}"><a class="infocard-trigger" role="button" tabindex="0" aria-expanded="false" aria-controls="${uniqueId}-card">${safeTextToAnnotate} <span class="text-xs text-accent">▼</span></a><div class="infocard-card" aria-live="polite" id="${uniqueId}-card" hidden><small><span class="source--label">Toelichting: </span><span class="source--title font-medium">${effectiveTitle}</span>${
+        safeUrl
+          ? `<div class="mt-1"><a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="source--link">Bekijk bron ↗</a></div>`
           : ""
-      }${note ? `<span class="source--note">${note}</span>` : ""}</small></div></span>`;
+      }${safeNote ? `<span class="source--note">${safeNote}</span>` : ""}</small></div></span>`;
     } else {
       // Sidenote style with external link arrow
-      snippet = `<span class="token-source__wrapper" data-source-id="${uniqueId}"><a class="sidenote-trigger" role="button" tabindex="0" aria-expanded="false" aria-controls="${uniqueId}-card"><em>${textToAnnotate}</em> <span class="text-xs text-accent">↗</span></a><div class="sidenote-card" aria-live="polite" id="${uniqueId}-card" hidden><small><span class="source--label">Referentie: </span>${
-        url
-          ? `<a href="${url}" target="_blank" rel="noopener noreferrer" class="source--link">${effectiveTitle} ↗</a>`
+      snippet = `<span class="token-source__wrapper" data-source-id="${uniqueId}"><a class="sidenote-trigger" role="button" tabindex="0" aria-expanded="false" aria-controls="${uniqueId}-card"><em>${safeTextToAnnotate}</em> <span class="text-xs text-accent">↗</span></a><div class="sidenote-card" aria-live="polite" id="${uniqueId}-card" hidden><small><span class="source--label">Referentie: </span>${
+        safeUrl
+          ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="source--link">${effectiveTitle} ↗</a>`
           : `<span class="source--title font-medium">${effectiveTitle}</span>`
-      }${note ? `<span class="source--note">${note}</span>` : ""}</small></div></span>`;
+      }${safeNote ? `<span class="source--note">${safeNote}</span>` : ""}</small></div></span>`;
     }
 
     const textarea = textareaRef.current;
@@ -403,8 +462,9 @@ export const NewsContentEditor: React.FC<NewsContentEditorProps> = ({
       }
     }
 
-    if (!finalUrl) {
-      toast.error("Kies een afbeeldingsbestand of vul een afbeeldings-URL in.");
+    const safeImgUrl = sanitizeEditorUrl(finalUrl, true);
+    if (!safeImgUrl) {
+      toast.error("Ongeldige afbeeldings-URL. Gebruik alleen https://, http:// of een relatief uploadpad.");
       return;
     }
 
@@ -437,11 +497,11 @@ export const NewsContentEditor: React.FC<NewsContentEditorProps> = ({
     }
 
     const captionTag = imageCaption.trim()
-      ? `\n  <figcaption class="text-xs text-muted-foreground mt-2 italic font-normal text-center">${imageCaption.trim()}</figcaption>`
+      ? `\n  <figcaption class="text-xs text-muted-foreground mt-2 italic font-normal text-center">${escapeHtmlText(imageCaption.trim())}</figcaption>`
       : "";
 
     // Insert image WITH an explicit paragraph before AND after, so user can easily continue typing!
-    const figureSnippet = `\n<p class="mb-4 leading-relaxed"></p>\n<figure class="${containerClass}" data-image-size="${imageSize}" data-align="${imageAlign}">\n  <img src="${finalUrl}" alt="${imageAlt || imageCaption || "Afbeelding"}" class="w-full h-auto rounded-xl shadow-xs border border-border/80 object-cover" loading="lazy" />${captionTag}\n</figure>\n<p class="mb-4 leading-relaxed"></p>\n`;
+    const figureSnippet = `\n<p class="mb-4 leading-relaxed"></p>\n<figure class="${escapeHtmlAttr(containerClass)}" data-image-size="${escapeHtmlAttr(imageSize)}" data-align="${escapeHtmlAttr(imageAlign)}">\n  <img src="${escapeHtmlAttr(safeImgUrl)}" alt="${escapeHtmlAttr(imageAlt || imageCaption || "Afbeelding")}" class="w-full h-auto rounded-xl shadow-xs border border-border/80 object-cover" loading="lazy" />${captionTag}\n</figure>\n<p class="mb-4 leading-relaxed"></p>\n`;
 
     // Position cursor in the empty paragraph directly AFTER the figure
     insertAtCursor(figureSnippet);
@@ -489,8 +549,9 @@ export const NewsContentEditor: React.FC<NewsContentEditorProps> = ({
       }
     }
 
-    if (!finalSrc) {
-      toast.error("Kies een .html bestand of vul de URL/pad in.");
+    const safeDpSrc = sanitizeEditorUrl(finalSrc, true);
+    if (!safeDpSrc) {
+      toast.error("Ongeldige dataproduct-URL. Gebruik een geüpload .html-bestand of https://-adres.");
       return;
     }
 
@@ -506,12 +567,12 @@ export const NewsContentEditor: React.FC<NewsContentEditorProps> = ({
       (dpType === "article"
         ? "Met interactieve datavisualisaties, bronkaarten & kaart"
         : "Gegenereerd met Python (Pandas/Folium) o.b.v. gemeentelijke data");
-    const height = dpHeight.trim() || (dpType === "article" ? "850" : "520");
+    const height = (dpHeight.trim() || (dpType === "article" ? "850" : "520")).replace(/[^0-9]/g, "") || "520";
     const hoverAttr = dpHoverActivate ? "true" : "false";
     const autoResizeAttr = dpAutoResize ? "true" : "false";
 
     // Build the structured HTML container with paragraph before and after
-    const dpSnippet = `\n<p class="mb-4 leading-relaxed"></p>\n<div class="data-product-container my-8" data-dataproduct="true" data-src="${finalSrc}" data-title="${title}" data-caption="${caption}" data-height="${height}px" data-hover="${hoverAttr}" data-autoresize="${autoResizeAttr}" data-type="${dpType}">\n  <!-- Interactief dataproduct placeholder (geoptimaliseerd voor Core Web Vitals en SEO) -->\n  <div class="p-5 border border-border/80 rounded-xl bg-card text-center my-4">\n    <h4 class="font-display font-semibold text-foreground text-base">${title}</h4>\n    <p class="text-xs text-muted-foreground mt-1">${caption}</p>\n    <p class="text-xs text-accent mt-2 font-medium">Beweeg muis over dit vlak om interactieve weergave direct te laden</p>\n  </div>\n</div>\n<p class="mb-4 leading-relaxed"></p>\n`;
+    const dpSnippet = `\n<p class="mb-4 leading-relaxed"></p>\n<div class="data-product-container my-8" data-dataproduct="true" data-src="${escapeHtmlAttr(safeDpSrc)}" data-title="${escapeHtmlAttr(title)}" data-caption="${escapeHtmlAttr(caption)}" data-height="${height}px" data-hover="${hoverAttr}" data-autoresize="${autoResizeAttr}" data-type="${escapeHtmlAttr(dpType)}">\n  <!-- Interactief dataproduct placeholder (geoptimaliseerd voor Core Web Vitals en SEO) -->\n  <div class="p-5 border border-border/80 rounded-xl bg-card text-center my-4">\n    <h4 class="font-display font-semibold text-foreground text-base">${escapeHtmlText(title)}</h4>\n    <p class="text-xs text-muted-foreground mt-1">${escapeHtmlText(caption)}</p>\n    <p class="text-xs text-accent mt-2 font-medium">Beweeg muis over dit vlak om interactieve weergave direct te laden</p>\n  </div>\n</div>\n<p class="mb-4 leading-relaxed"></p>\n`;
 
     insertAtCursor(dpSnippet);
 
@@ -558,21 +619,22 @@ export const NewsContentEditor: React.FC<NewsContentEditorProps> = ({
       }
     }
 
-    if (!finalUrl) {
-      toast.error("Kies een videobestand (.mp4) of vul een video-URL in.");
+    const safeVideoUrl = sanitizeEditorUrl(finalUrl, true);
+    if (!safeVideoUrl) {
+      toast.error("Ongeldige video-URL. Gebruik een geüpload videobestand of https://-adres.");
       return;
     }
 
     const captionText = videoCaption.trim();
     const captionHtml = captionText
-      ? `<figcaption class="p-3 text-xs text-muted-foreground text-center italic bg-muted/40 border-t border-border/60">${captionText}</figcaption>`
+      ? `<figcaption class="p-3 text-xs text-muted-foreground text-center italic bg-muted/40 border-t border-border/60">${escapeHtmlText(captionText)}</figcaption>`
       : "";
 
-    const titleAttr = videoTitle.trim() ? `title="${videoTitle.trim().replace(/"/g, '&quot;')}"` : "";
+    const titleAttr = videoTitle.trim() ? `title="${escapeHtmlAttr(videoTitle.trim())}"` : "";
 
     const videoHtml = `\n<figure class="my-6 rounded-2xl overflow-hidden border border-border/80 shadow-md bg-black/5 dark:bg-black/40">
   <video ${videoControls ? "controls" : ""} playsinline preload="metadata" ${videoAutoplay ? "autoplay muted" : ""} ${titleAttr} class="w-full max-h-[520px] rounded-xl object-contain bg-black">
-    <source src="${finalUrl}" type="video/mp4" />
+    <source src="${escapeHtmlAttr(safeVideoUrl)}" type="video/mp4" />
     Uw browser ondersteunt de HTML5 videospeler niet.
   </video>
   ${captionHtml}
@@ -1801,6 +1863,9 @@ export const NewsContentEditor: React.FC<NewsContentEditorProps> = ({
                         displayMode: mathIsBlock,
                         throwOnError: false,
                         strict: false,
+                        trust: false,
+                        maxExpand: 1000,
+                        maxSize: 10,
                       });
                       return <div dangerouslySetInnerHTML={{ __html: rendered }} />;
                     } catch (e: unknown) {
@@ -2217,9 +2282,9 @@ export const NewsContentEditor: React.FC<NewsContentEditorProps> = ({
                         <span className="font-bold text-accent uppercase text-[10px] tracking-wide mr-1.5">
                           {sourceVariant === "infocard" ? "Toelichting:" : "Bron:"}
                         </span>
-                        {sourceUrl.trim() ? (
+                        {sanitizeEditorUrl(sourceUrl.trim(), true) ? (
                           <a
-                            href={sourceUrl.trim()}
+                            href={sanitizeEditorUrl(sourceUrl.trim(), true) || "#"}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="text-accent underline font-medium hover:opacity-80 inline-flex items-center gap-1"

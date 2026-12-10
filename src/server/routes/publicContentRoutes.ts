@@ -2,12 +2,20 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import crypto from "crypto";
+import jwt from "jsonwebtoken";
 import {
   verifyAntiSpamSubmission,
   countUrlsInText,
   isValidEmailStrict,
+  isValidPhoneStrict,
+  getClientIp,
   checkDuplicateSubmissionFlood,
 } from "../antiSpamService.js";
+import {
+  invalidateVideoThumbnailCache,
+  prebakeAllVideoThumbnails,
+} from "../videoThumbnailService.js";
+import { DEFAULT_FRACTIELEDEN } from "../../data/fractieleden.js";
 import { syncWijkenWithBuurtkaart, LEGACY_SLUG_MAP } from "../../data/defaultWijken.js";
 import { DEFAULT_SPEERPUNTEN } from "../../data/defaultSpeerpunten.js";
 import { hoofdstukken } from "../../data/partijprogramma.js";

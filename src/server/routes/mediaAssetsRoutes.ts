@@ -11,6 +11,11 @@ import {
   getPrivateFractiestukkenDir,
 } from "./documentRoutes.js";
 import { recordCouncilDocumentView } from "../sqliteDatabase.js";
+import { resolveCouncilDocumentUrlByName } from "../supportDossierService.js";
+import { ensureBestuurDocumentPdf } from "../organizationDocService.js";
+import { generateVideoThumbnailBuffer } from "../videoThumbnailService.js";
+import { safeOutboundFetch } from "../safeOutboundFetch.js";
+import { isPathStrictlyInsideDir, looksLikeSvgOrHtml } from "../uploadValidation.js";
 import type { ServerRouteContext } from "../serverContext.js";
 
 export function createMediaAssetsRouter(ctx: ServerRouteContext): express.Router {
@@ -307,30 +312,53 @@ export function createMediaAssetsRouter(ctx: ServerRouteContext): express.Router
       decodedFile = rawFile;
     }
 
-    const cleanPath = decodedFile.split("?")[0].replace(/^\/+/, "").replace(/\.\./g, "");
-    const baseName = path.basename(cleanPath);
-    const subdirs = ["news", "fractieleden", "stemgedrag", "wijken", "events", "videos", "documents", "dataproducts"];
-
-    const candidatePaths = [
-      path.join(process.cwd(), "public", cleanPath),
-      path.join(process.cwd(), "dist", cleanPath),
-      path.join(process.cwd(), "public", "uploads", baseName),
-      path.join(process.cwd(), "dist", "uploads", baseName)
-    ];
-
-    for (const sub of subdirs) {
-      candidatePaths.push(path.join(process.cwd(), "public", "uploads", sub, baseName));
-      candidatePaths.push(path.join(process.cwd(), "dist", "uploads", sub, baseName));
+    const cleanPath = decodedFile.split("?")[0].split("#")[0].replace(/^\/+/, "");
+    if (!cleanPath || cleanPath.includes("\0") || cleanPath.includes("..")) {
+      return res.status(400).json({ error: "Ongeldig bestandspad" });
     }
+    const baseName = path.basename(cleanPath);
+    const allowedRasterExts = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"]);
+    const requestedExt = path.extname(baseName).toLowerCase();
+    if (!allowedRasterExts.has(requestedExt)) {
+      return res.status(403).json({ error: "Alleen ondersteunde afbeeldingstypen (PNG, JPG, WebP, GIF, AVIF) zijn toegestaan." });
+    }
+
+    const publicRoot = path.resolve(process.cwd(), "public");
+    const distRoot = path.resolve(process.cwd(), "dist");
+    const allowedRoots = [
+      path.resolve(publicRoot, "uploads"),
+      path.resolve(distRoot, "uploads"),
+      path.resolve(publicRoot, "assets"),
+      path.resolve(distRoot, "assets"),
+    ];
+    const subdirs = ["news", "fractieleden", "stemgedrag", "wijken", "events", "videos", "thumbnails", "speerpunten", "stellingen", "login"];
+
+    const rawCandidates = [
+      path.resolve(publicRoot, cleanPath),
+      path.resolve(distRoot, cleanPath),
+      path.resolve(publicRoot, "uploads", baseName),
+      path.resolve(distRoot, "uploads", baseName),
+    ];
+    for (const sub of subdirs) {
+      rawCandidates.push(path.resolve(publicRoot, "uploads", sub, baseName));
+      rawCandidates.push(path.resolve(distRoot, "uploads", sub, baseName));
+    }
+    const candidatePaths = rawCandidates.filter((cand) =>
+      allowedRoots.some((root) => isPathStrictlyInsideDir(cand, root))
+    );
 
     const sendOriginal = (filePath: string) => {
       const ext = path.extname(filePath).toLowerCase();
+      if (!allowedRasterExts.has(ext)) {
+        return res.status(403).json({ error: "Bestandstype niet toegestaan." });
+      }
       if (ext === ".png") res.setHeader("Content-Type", "image/png");
       else if (ext === ".jpg" || ext === ".jpeg") res.setHeader("Content-Type", "image/jpeg");
       else if (ext === ".webp") res.setHeader("Content-Type", "image/webp");
-      else if (ext === ".svg") res.setHeader("Content-Type", "image/svg+xml");
       else if (ext === ".gif") res.setHeader("Content-Type", "image/gif");
-      return res.sendFile(filePath, { dotfiles: "allow" }, (err: any) => {
+      else if (ext === ".avif") res.setHeader("Content-Type", "image/avif");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      return res.sendFile(filePath, (err: any) => {
         if (err && !res.headersSent) {
           res.status(404).json({ error: `Afbeelding '${baseName}' kon niet worden gelezen.` });
         }
@@ -355,7 +383,8 @@ export function createMediaAssetsRouter(ctx: ServerRouteContext): express.Router
               res.setHeader("Vary", "Accept");
             }
             res.setHeader("Content-Type", "image/webp");
-            return res.sendFile(optimizedPath, { dotfiles: "allow" }, (err: any) => {
+            res.setHeader("X-Content-Type-Options", "nosniff");
+            return res.sendFile(optimizedPath, (err: any) => {
               if (err && !res.headersSent) {
                 sendOriginal(p);
               }
@@ -372,6 +401,30 @@ export function createMediaAssetsRouter(ctx: ServerRouteContext): express.Router
 
   // Dedicated high-performance Open Graph & WhatsApp Link Preview image optimizer (< 150KB, 1200x630 JPEG)
   const ogImageCache = new Map<string, { buffer: Buffer; timestamp: number }>();
+  const OG_ALLOWED_RASTER_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"]);
+  const OG_ALLOWED_REMOTE_HOSTS = [
+    "onafhankelijksteenwijkerland.nl",
+    "www.onafhankelijksteenwijkerland.nl",
+    "i.ytimg.com",
+    "img.youtube.com",
+    "images.unsplash.com",
+    "r2.cloudflarestorage.com",
+  ];
+
+  const loadDefaultOgFallbackBuffer = (): Buffer | null => {
+    const defaultCandidates = [
+      path.join(process.cwd(), "public", "assets", "markt-steenwijk.jpg"),
+      path.join(process.cwd(), "dist", "assets", "markt-steenwijk.jpg"),
+      path.join(process.cwd(), "public", "assets", "hero-banner.jpg"),
+      path.join(process.cwd(), "public", "apple-touch-icon.png"),
+    ];
+    for (const p of defaultCandidates) {
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+        return fs.readFileSync(p);
+      }
+    }
+    return null;
+  };
 
   router.get("/api/og-image", async (req: any, res: any) => {
     try {
@@ -385,101 +438,135 @@ export function createMediaAssetsRouter(ctx: ServerRouteContext): express.Router
         res.setHeader("Content-Type", "image/jpeg");
         res.setHeader("Content-Length", cached.buffer.length);
         res.setHeader("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400");
+        res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Access-Control-Allow-Origin", "*");
         return res.send(cached.buffer);
       }
 
       let inputBuffer: Buffer | null = null;
 
-      // 2. Fetch external image URL (e.g. Cloudflare R2, Unsplash, YouTube)
+      // 2. Fetch external image URL ONLY through SSRF-hardened safeOutboundFetch with strict host & content checks
       if (targetStr.startsWith("http://") || targetStr.startsWith("https://")) {
         try {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 4000);
-          const response = await fetch(targetStr, {
-            signal: controller.signal,
-            headers: { "User-Agent": "OnafhankelijkSteenwijkerland-OGBot/1.0" }
-          });
-          clearTimeout(timeout);
-          if (response.ok) {
-            const arr = await response.arrayBuffer();
-            inputBuffer = Buffer.from(arr);
+          const parsedTarget = new URL(targetStr);
+          const host = parsedTarget.hostname.toLowerCase();
+          const hostAllowed =
+            OG_ALLOWED_REMOTE_HOSTS.includes(host) ||
+            host.endsWith(".onafhankelijksteenwijkerland.nl") ||
+            host.endsWith(".r2.dev") ||
+            host.endsWith(".ytimg.com");
+
+          if (hostAllowed && (parsedTarget.protocol === "https:" || parsedTarget.protocol === "http:")) {
+            const response = await safeOutboundFetch(targetStr, {
+              headers: { "User-Agent": "OnafhankelijkSteenwijkerland-OGBot/1.0" },
+              timeoutMs: 4000,
+              maxRedirects: 2,
+              allowedHosts: [host, "onafhankelijksteenwijkerland.nl", "ytimg.com", "youtube.com", "unsplash.com", "r2.dev"],
+            });
+            if (response.ok) {
+              const contentType = String(response.headers.get("content-type") || "").toLowerCase();
+              const contentLen = Number(response.headers.get("content-length") || 0);
+              if (
+                contentType.startsWith("image/") &&
+                !contentType.includes("svg") &&
+                contentLen <= 10 * 1024 * 1024
+              ) {
+                const arr = await response.arrayBuffer();
+                const buf = Buffer.from(arr);
+                if (buf.length > 0 && buf.length <= 10 * 1024 * 1024 && !looksLikeSvgOrHtml(buf)) {
+                  inputBuffer = buf;
+                }
+              }
+            }
           }
         } catch (fetchErr) {
-          console.warn("[OG IMAGE] Kon externe afbeelding niet downloaden:", targetStr, fetchErr);
+          console.warn("[OG IMAGE] Geblokkeerde of mislukte externe afbeelding:", fetchErr instanceof Error ? fetchErr.message : fetchErr);
         }
       }
 
-      // 3. Search local filesystem for the file if not loaded from URL
-      if (!inputBuffer && targetStr) {
-        const cleanPath = targetStr.split("?")[0].replace(/^\/+/, "").replace(/\.\./g, "");
+      // 3. Search local filesystem strictly confined to public/dist uploads & assets raster images ONLY
+      if (!inputBuffer && targetStr && !targetStr.includes("\0") && !targetStr.includes("..")) {
+        const cleanPath = targetStr.split("?")[0].split("#")[0].replace(/^\/+/, "");
         const baseName = path.basename(cleanPath);
-        const subdirs = ["news", "events", "fractieleden", "wijken", "videos", "documents", "dataproducts"];
+        const ext = path.extname(baseName).toLowerCase();
+        if (OG_ALLOWED_RASTER_EXTS.has(ext)) {
+          const publicRoot = path.resolve(process.cwd(), "public");
+          const distRoot = path.resolve(process.cwd(), "dist");
+          const allowedRoots = [
+            path.resolve(publicRoot, "uploads"),
+            path.resolve(distRoot, "uploads"),
+            path.resolve(publicRoot, "assets"),
+            path.resolve(distRoot, "assets"),
+          ];
+          const subdirs = ["news", "events", "fractieleden", "wijken", "videos", "thumbnails", "speerpunten", "stellingen", "login"];
 
-        const candidatePaths = [
-          path.join(process.cwd(), "public", cleanPath),
-          path.join(process.cwd(), "dist", cleanPath),
-          path.join(process.cwd(), cleanPath),
-          path.join(process.cwd(), "public", "assets", baseName),
-          path.join(process.cwd(), "dist", "assets", baseName),
-          path.join(process.cwd(), "public", "uploads", baseName),
-          path.join(process.cwd(), "dist", "uploads", baseName),
-        ];
+          const rawCandidates = [
+            path.resolve(publicRoot, cleanPath),
+            path.resolve(distRoot, cleanPath),
+            path.resolve(publicRoot, "assets", baseName),
+            path.resolve(distRoot, "assets", baseName),
+            path.resolve(publicRoot, "uploads", baseName),
+            path.resolve(distRoot, "uploads", baseName),
+          ];
 
-        for (const sub of subdirs) {
-          candidatePaths.push(path.join(process.cwd(), "public", "uploads", sub, baseName));
-          candidatePaths.push(path.join(process.cwd(), "dist", "uploads", sub, baseName));
-        }
+          for (const sub of subdirs) {
+            rawCandidates.push(path.resolve(publicRoot, "uploads", sub, baseName));
+            rawCandidates.push(path.resolve(distRoot, "uploads", sub, baseName));
+          }
 
-        for (const p of candidatePaths) {
-          if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-            inputBuffer = fs.readFileSync(p);
-            break;
+          for (const p of rawCandidates) {
+            if (!allowedRoots.some((root) => isPathStrictlyInsideDir(p, root))) continue;
+            if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+              const candidateBuf = fs.readFileSync(p);
+              if (!looksLikeSvgOrHtml(candidateBuf)) {
+                inputBuffer = candidateBuf;
+              }
+              break;
+            }
           }
         }
       }
 
-      // 4. Default fallback image if target was missing or unreadable
+      // 4. Default fallback image if target was missing, disallowed, or unreadable
       if (!inputBuffer) {
-        const defaultCandidates = [
-          path.join(process.cwd(), "public", "assets", "markt-steenwijk.jpg"),
-          path.join(process.cwd(), "dist", "assets", "markt-steenwijk.jpg"),
-          path.join(process.cwd(), "public", "assets", "hero-banner.jpg"),
-          path.join(process.cwd(), "public", "apple-touch-icon.png"),
-        ];
-        for (const p of defaultCandidates) {
-          if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-            inputBuffer = fs.readFileSync(p);
-            break;
-          }
-        }
+        inputBuffer = loadDefaultOgFallbackBuffer();
       }
 
-      let finalBuffer: Buffer;
+      let finalBuffer: Buffer | null = null;
       const sharpLib = await getSafeSharp();
 
-      if (inputBuffer) {
-        if (sharpLib) {
-          try {
-            finalBuffer = await sharpLib(inputBuffer)
-              .resize(1200, 630, {
-                fit: "cover",
-                position: "center",
-              })
-              .flatten({ background: { r: 15, g: 23, b: 42 } })
-              .jpeg({
-                quality: 82,
-                progressive: true,
-                mozjpeg: true,
-              })
-              .toBuffer();
-          } catch {
-            finalBuffer = inputBuffer;
+      if (inputBuffer && sharpLib) {
+        try {
+          finalBuffer = await sharpLib(inputBuffer)
+            .resize(1200, 630, {
+              fit: "cover",
+              position: "center",
+            })
+            .flatten({ background: { r: 15, g: 23, b: 42 } })
+            .jpeg({
+              quality: 82,
+              progressive: true,
+              mozjpeg: true,
+            })
+            .toBuffer();
+        } catch {
+          // Never return raw unparsed inputBuffer on sharp decode failure — fall back to safe default
+          const fallbackBuf = loadDefaultOgFallbackBuffer();
+          if (fallbackBuf) {
+            try {
+              finalBuffer = await sharpLib(fallbackBuf)
+                .resize(1200, 630, { fit: "cover", position: "center" })
+                .flatten({ background: { r: 15, g: 23, b: 42 } })
+                .jpeg({ quality: 82, progressive: true, mozjpeg: true })
+                .toBuffer();
+            } catch {
+              finalBuffer = null;
+            }
           }
-        } else {
-          finalBuffer = inputBuffer;
         }
-      } else {
+      }
+
+      if (!finalBuffer) {
         if (sharpLib) {
           try {
             finalBuffer = await sharpLib({
@@ -496,7 +583,7 @@ export function createMediaAssetsRouter(ctx: ServerRouteContext): express.Router
             finalBuffer = Buffer.from("");
           }
         } else {
-          finalBuffer = Buffer.from("");
+          finalBuffer = loadDefaultOgFallbackBuffer() || Buffer.from("");
         }
       }
 
@@ -510,6 +597,7 @@ export function createMediaAssetsRouter(ctx: ServerRouteContext): express.Router
       res.setHeader("Content-Type", "image/jpeg");
       res.setHeader("Content-Length", finalBuffer.length);
       res.setHeader("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400");
+      res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Access-Control-Allow-Origin", "*");
       return res.send(finalBuffer);
     } catch (err) {
@@ -565,31 +653,43 @@ export function createMediaAssetsRouter(ctx: ServerRouteContext): express.Router
     return next();
   };
 
-  // Block internal metadata dumps, SQLite databases, env/key files, fractiestukken, and confidential member documents from direct static /uploads access
+  // Block internal metadata dumps, SQLite databases, env/key files, fractiestukken, council research, SVG/HTML outside dataproducts, and confidential documents
   const blockInternalUploads = (req: any, res: any, next: any) => {
     const rawPath = String(req.path || "");
-    const p = rawPath.toLowerCase();
+    let decodedPath = rawPath;
+    try {
+      decodedPath = decodeURIComponent(rawPath);
+    } catch {
+      decodedPath = rawPath;
+    }
+    const p = decodedPath.toLowerCase();
     if (
+      p.includes("..") ||
+      p.includes("\0") ||
       p.includes("metadata_master") ||
       p.includes("raadsstukken_metadata") ||
       p.includes("network_graph.json") ||
-      /\.(sqlite|sqlite-wal|sqlite-shm|db|env|key)$/i.test(p)
+      /\.(sqlite|sqlite-wal|sqlite-shm|db|env|key|svg|svgz|xhtml|shtml|xml|js|mjs|cjs|php)$/i.test(p)
     ) {
       return res.status(404).json({ error: "Niet gevonden" });
+    }
+    // Block .html/.htm everywhere under /uploads EXCEPT /dataproducts/ (which runs behind DATAPRODUCT_SANDBOX_CSP)
+    if (/\.(html|htm)$/i.test(p) && !p.startsWith("/dataproducts/")) {
+      return res.status(403).json({ error: "HTML-bestanden zijn uitsluitend toegestaan via de gesandboxte dataproduct-omgeving." });
     }
     if (p.includes("/fractiestukken/") || p.startsWith("/fractiestukken")) {
       return res.status(403).json({
         error: "Toegang geweigerd: Vertrouwelijke fractiestukken zijn alleen toegankelijk via het ledenportaal.",
       });
     }
+    if (p.includes("/research/") || p.startsWith("/research")) {
+      return res.status(403).json({
+        error: "Toegang geweigerd: Fractie-onderzoeksbestanden zijn uitsluitend toegankelijk via het raadspaneel.",
+      });
+    }
     if (p.includes("/documents/")) {
       const base = path.basename(rawPath).toLowerCase();
-      let decoded = base;
-      try {
-        decoded = path.basename(decodeURIComponent(rawPath)).toLowerCase();
-      } catch {
-        decoded = base;
-      }
+      const decoded = path.basename(decodedPath).toLowerCase();
       const confidentialNames = getConfidentialDocumentFilenames(getDb());
       if (confidentialNames.has(base) || confidentialNames.has(decoded)) {
         return res.status(403).json({
@@ -669,23 +769,24 @@ export function createMediaAssetsRouter(ctx: ServerRouteContext): express.Router
 
   // Fallback handler for /assets when direct static match didn't find the file
   router.use(["/assets", "/public/assets"], (req: any, res: any, next: any) => {
-    const rawPath = req.path || "";
-    const cleanPath = rawPath.replace(/^\/+/, "").replace(/\.\./g, "");
+    const rawPath = String(req.path || "");
+    if (rawPath.includes("..") || rawPath.includes("\0")) return next();
+    const cleanPath = rawPath.replace(/^\/+/, "");
     const baseName = path.basename(cleanPath);
 
+    const allowedAssetRoots = [path.resolve(publicAssetsDir), path.resolve(distAssetsDir)];
     const candidatePaths = [
-      path.join(publicAssetsDir, cleanPath),
-      path.join(distAssetsDir, cleanPath),
-      path.join(publicAssetsDir, baseName),
-      path.join(distAssetsDir, baseName),
-      path.join(publicDir, cleanPath),
-      path.join(process.cwd(), "dist", cleanPath),
-    ];
+      path.resolve(publicAssetsDir, cleanPath),
+      path.resolve(distAssetsDir, cleanPath),
+      path.resolve(publicAssetsDir, baseName),
+      path.resolve(distAssetsDir, baseName),
+    ].filter((cand) => allowedAssetRoots.some((root) => isPathStrictlyInsideDir(cand, root)));
 
     for (const p of candidatePaths) {
       if (fs.existsSync(p) && fs.statSync(p).isFile()) {
         res.setHeader("Access-Control-Allow-Origin", "*");
         res.setHeader("Cache-Control", "public, max-age=2592000, immutable");
+        res.setHeader("X-Content-Type-Options", "nosniff");
         const ext = path.extname(p).toLowerCase();
         if (ext === ".png") res.setHeader("Content-Type", "image/png");
         else if (ext === ".jpg" || ext === ".jpeg") res.setHeader("Content-Type", "image/jpeg");
@@ -700,27 +801,49 @@ export function createMediaAssetsRouter(ctx: ServerRouteContext): express.Router
 
   // Fallback handler for /uploads when direct static match didn't find the file
   router.use("/uploads", async (req: any, res: any) => {
-    const rawPath = req.path || "";
-    const cleanPath = rawPath.replace(/^\/+/, "").replace(/\.\./g, "");
+    const rawPath = String(req.path || "");
+    if (rawPath.includes("..") || rawPath.includes("\0")) {
+      return res.status(400).json({ error: "Ongeldig bestandspad." });
+    }
+    const cleanPath = rawPath.replace(/^\/+/, "");
     const baseName = path.basename(cleanPath);
-    const subdirs = ["thumbnails", "news", "dataproducts", "fractieleden", "stemgedrag", "documents", "videos", "events", "wijken"];
+    const ext = path.extname(baseName).toLowerCase();
+    // Never serve SVG/XML/scripts from /uploads fallback; HTML is ONLY allowed in /dataproducts/
+    if (/\.(svg|svgz|xml|xhtml|shtml|js|mjs|cjs|php|sqlite|db|env|key)$/i.test(ext)) {
+      return res.status(403).json({ error: "Dit bestandstype mag niet via publieke uploads worden geserveerd." });
+    }
+    const isHtml = ext === ".html" || ext === ".htm";
+    if (isHtml && !cleanPath.toLowerCase().startsWith("dataproducts/")) {
+      return res.status(403).json({ error: "HTML-bestanden mogen uitsluitend via de dataproduct-sandbox worden geopend." });
+    }
 
-    const candidatePaths = [
-      path.join(uploadsPath, cleanPath),
-      path.join(distUploadsPath, cleanPath),
-      path.join(uploadsPath, baseName),
-      path.join(distUploadsPath, baseName)
+    const subdirs = isHtml
+      ? ["dataproducts"]
+      : ["thumbnails", "news", "fractieleden", "stemgedrag", "documents", "videos", "events", "wijken", "speerpunten", "stellingen", "login", "podcasts"];
+
+    const resolvedUploadsRoot = path.resolve(uploadsPath);
+    const resolvedDistUploadsRoot = path.resolve(distUploadsPath);
+    const rawCandidates = [
+      path.resolve(resolvedUploadsRoot, cleanPath),
+      path.resolve(resolvedDistUploadsRoot, cleanPath),
+      ...(isHtml ? [] : [path.resolve(resolvedUploadsRoot, baseName), path.resolve(resolvedDistUploadsRoot, baseName)]),
     ];
 
     for (const sub of subdirs) {
-      candidatePaths.push(path.join(uploadsPath, sub, baseName));
-      candidatePaths.push(path.join(distUploadsPath, sub, baseName));
+      rawCandidates.push(path.resolve(resolvedUploadsRoot, sub, baseName));
+      rawCandidates.push(path.resolve(resolvedDistUploadsRoot, sub, baseName));
     }
+
+    const candidatePaths = rawCandidates.filter(
+      (cand) =>
+        isPathStrictlyInsideDir(cand, resolvedUploadsRoot) ||
+        isPathStrictlyInsideDir(cand, resolvedDistUploadsRoot)
+    );
 
     for (const p of candidatePaths) {
       if (fs.existsSync(p) && fs.statSync(p).isFile()) {
         const lowerP = p.toLowerCase();
-        if (lowerP.endsWith(".html") || lowerP.endsWith(".htm")) {
+        if (isHtml) {
           res.setHeader("Content-Type", "text/html; charset=utf-8");
           res.setHeader("X-Content-Type-Options", "nosniff");
           res.setHeader("X-Frame-Options", "SAMEORIGIN");
@@ -729,16 +852,17 @@ export function createMediaAssetsRouter(ctx: ServerRouteContext): express.Router
           return res.sendFile(p);
         }
         res.setHeader("Access-Control-Allow-Origin", "*");
+        res.setHeader("X-Content-Type-Options", "nosniff");
         if (lowerP.endsWith(".pdf")) {
           res.setHeader("Content-Type", "application/pdf");
           res.setHeader("Content-Disposition", "inline");
-        } else if (/\.(jpg|jpeg|png|webp|svg|gif)$/i.test(lowerP)) {
+        } else if (/\.(jpg|jpeg|png|webp|gif|avif)$/i.test(lowerP)) {
           res.setHeader("Cache-Control", "public, max-age=31536000, s-maxage=31536000, stale-while-revalidate=86400, immutable");
-          const ext = path.extname(p).toLowerCase();
           if (ext === ".png") res.setHeader("Content-Type", "image/png");
           else if (ext === ".jpg" || ext === ".jpeg") res.setHeader("Content-Type", "image/jpeg");
           else if (ext === ".webp") res.setHeader("Content-Type", "image/webp");
-          else if (ext === ".svg") res.setHeader("Content-Type", "image/svg+xml");
+          else if (ext === ".gif") res.setHeader("Content-Type", "image/gif");
+          else if (ext === ".avif") res.setHeader("Content-Type", "image/avif");
         }
         return res.sendFile(p);
       }

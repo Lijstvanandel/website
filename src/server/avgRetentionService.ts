@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   getRawSqliteDb,
   scheduleSqlitePersist,
+  invalidateSqliteMemoryCache,
   bulkAnonymizeOldBelafsprakenInVault,
 } from "./sqliteDatabase.js";
 
@@ -231,7 +232,13 @@ export function runAvgRetentionPass(overrides?: Partial<AvgRetentionConfig>): Av
         // Ignore if table not present
       }
 
-      if (prunedPerformanceLogs > 0 || prunedAuditSearchLogs > 0 || prunedAnalyticsDays > 0) {
+      if (
+        belafsprakenAnonymized > 0 ||
+        prunedPerformanceLogs > 0 ||
+        prunedAuditSearchLogs > 0 ||
+        prunedAnalyticsDays > 0
+      ) {
+        invalidateSqliteMemoryCache();
         scheduleSqlitePersist();
       }
     }

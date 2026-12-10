@@ -480,7 +480,7 @@ export function createAccountRouter(deps: AccountRouterDeps): express.Router {
       activityAndEvents: {
         totalEventsRegistered: userEvents.length,
         events: userEvents,
-        accessibleDocumentsCount,
+        accessibleDocumentsCount: accessibleDocsCount,
       },
     };
 

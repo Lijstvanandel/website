@@ -1,4 +1,5 @@
 import webpush from "web-push";
+import { loadVaultKv, saveVaultKv } from "./vaultDatabase.js";
 
 export interface PushSubscriptionItem {
   id: string;
@@ -40,19 +41,41 @@ export function ensureVapidKeys(db: any, saveDbCallback?: (db: any) => void): { 
   let privateKey = envPrivateKey;
 
   if (!publicKey || !privateKey) {
-    if (db.vapidKeys && db.vapidKeys.publicKey && db.vapidKeys.privateKey) {
+    // 1. Prefer encrypted Vault KV storage for VAPID keypair
+    const vaultVapid = loadVaultKv<{ publicKey: string; privateKey: string; createdAt?: string }>("vapid_keys");
+    if (vaultVapid && vaultVapid.publicKey && vaultVapid.privateKey) {
+      publicKey = vaultVapid.publicKey;
+      privateKey = vaultVapid.privateKey;
+      // Ensure plaintext privateKey is stripped from legacy regular DB if still present
+      if (db?.vapidKeys?.privateKey) {
+        db.vapidKeys = { publicKey, createdAt: db.vapidKeys.createdAt || new Date().toISOString() };
+        if (saveDbCallback) saveDbCallback(db);
+      }
+    } else if (db?.vapidKeys?.publicKey && db?.vapidKeys?.privateKey) {
+      // 2. Transparently migrate legacy plaintext VAPID keypair from database.sqlite into encrypted Vault
       publicKey = db.vapidKeys.publicKey;
       privateKey = db.vapidKeys.privateKey;
+      saveVaultKv("vapid_keys", {
+        publicKey,
+        privateKey,
+        createdAt: db.vapidKeys.createdAt || new Date().toISOString(),
+        migratedToVaultAt: new Date().toISOString(),
+      });
+      db.vapidKeys = {
+        publicKey,
+        createdAt: db.vapidKeys.createdAt || new Date().toISOString(),
+      };
+      if (saveDbCallback) {
+        saveDbCallback(db);
+      }
     } else {
-      // Generate persistent VAPID keys and save in DB
+      // 3. Generate new VAPID keys and store private key exclusively in encrypted Vault
       const generated = webpush.generateVAPIDKeys();
       publicKey = generated.publicKey;
       privateKey = generated.privateKey;
-      db.vapidKeys = {
-        publicKey,
-        privateKey,
-        createdAt: new Date().toISOString(),
-      };
+      const createdAt = new Date().toISOString();
+      saveVaultKv("vapid_keys", { publicKey, privateKey, createdAt });
+      db.vapidKeys = { publicKey, createdAt };
       if (saveDbCallback) {
         saveDbCallback(db);
       }
@@ -127,12 +150,13 @@ export function removePushSubscription(
   endpoint?: string,
   saveDbCallback?: (db: any) => void
 ): boolean {
-  if (!db.pushSubscriptions) return false;
+  if (!db.pushSubscriptions || !userId) return false;
 
   const initialCount = db.pushSubscriptions.length;
   if (endpoint) {
+    // Strictly require userId ownership to prevent cross-user IDOR unsubscription
     db.pushSubscriptions = db.pushSubscriptions.filter(
-      (s: PushSubscriptionItem) => s.subscription?.endpoint !== endpoint
+      (s: PushSubscriptionItem) => !(s.userId === userId && s.subscription?.endpoint === endpoint)
     );
   } else {
     db.pushSubscriptions = db.pushSubscriptions.filter(
@@ -157,6 +181,14 @@ export async function sendPushNotificationToUser(
   saveDbCallback?: (db: any) => void
 ): Promise<{ sent: number; failed: number }> {
   ensureVapidKeys(db, saveDbCallback);
+
+  // Enforce AVG Art. 18 processingRestricted and inactive account check
+  if (Array.isArray(db?.users)) {
+    const targetUser = db.users.find((u: any) => u.id === userId);
+    if (targetUser && (targetUser.processingRestricted || targetUser.isActive === false)) {
+      return { sent: 0, failed: 0 };
+    }
+  }
 
   if (!db.pushSubscriptions || db.pushSubscriptions.length === 0) {
     return { sent: 0, failed: 0 };

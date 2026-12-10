@@ -12,6 +12,10 @@ import {
   getCachedNewsArticleById,
   invalidatePublicSiteSnapshot,
 } from "../siteSnapshotCache.js";
+import { getFeatureFlags } from "../featureFlags.js";
+import { slugify } from "../dossierManager.js";
+import { safeOutboundFetch } from "../safeOutboundFetch.js";
+import { isExtensionAllowedForKind, validateUploadedFileOnDisk } from "../uploadValidation.js";
 import type { ServerRouteContext } from "../serverContext.js";
 
 export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
@@ -208,13 +212,21 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           fs.mkdirSync(videosDir, { recursive: true, mode: 0o755 });
         }
 
-        let cleanExt = path.extname(rawFileName) || ".mp4";
+        let cleanExt = path.extname(rawFileName).toLowerCase() || ".mp4";
         try {
-          cleanExt = path.extname(decodeURIComponent(rawFileName)) || cleanExt;
+          cleanExt = path.extname(decodeURIComponent(rawFileName)).toLowerCase() || cleanExt;
         } catch (_decodeErr) {
           // ignore decode error and keep fallback cleanExt
         }
         if (!cleanExt.startsWith(".")) cleanExt = `.${cleanExt}`;
+        if (!isExtensionAllowedForKind(`video${cleanExt}`, "video")) {
+          try {
+            fs.rmSync(tempDir, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
+          return res.status(400).json({ error: "Alleen .mp4, .webm, .mov, .m4v en .ogv videobestanden zijn toegestaan." });
+        }
 
         const uniqueFilename = `video-${Date.now()}-${Math.round(Math.random() * 1e6)}${cleanExt}`;
         const finalFilePath = path.join(videosDir, uniqueFilename);
@@ -234,6 +246,17 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           writeStream.on("finish", resolve);
           writeStream.on("error", reject);
         });
+
+        // Validate merged video magic bytes and delete immediately on mismatch
+        const videoValidation = validateUploadedFileOnDisk(finalFilePath, uniqueFilename, "video", true);
+        if (!videoValidation.valid) {
+          try {
+            fs.rmSync(tempDir, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
+          return res.status(400).json({ error: videoValidation.reason || "Ongeldig videobestand." });
+        }
 
         // Mirror to dist and enforce permissions
         syncFileAcrossUploadDirs(`public/uploads/videos/${uniqueFilename}`);
@@ -1342,7 +1365,10 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
             const ttsUrl = `https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=nl&client=gtx&q=${encodeURIComponent(
               chunkText
             )}`;
-            const ttsRes = await fetch(ttsUrl, {
+            const ttsRes = await safeOutboundFetch(ttsUrl, {
+              allowedHosts: ["translate.googleapis.com"],
+              timeoutMs: 8000,
+              maxRedirects: 0,
               headers: {
                 "User-Agent":
                   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
@@ -1545,6 +1571,10 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
   router.post("/api/admin/news/upload-image", requireAuth, requireAdmin, upload.single("image"), (req: any, res: any) => {
     if (!req.file) {
       return res.status(400).json({ error: "Geen afbeeldingsbestand ontvangen" });
+    }
+    const validation = validateUploadedFileOnDisk(req.file.path, req.file.originalname, "image", true);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.reason || "Ongeldige afbeelding" });
     }
     mirrorUploadToDist(path.join("uploads", "news", req.file.filename));
     const url = `/uploads/news/${req.file.filename}`;
@@ -1839,6 +1869,16 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
     res.json(sorted);
   });
 
+  const isSafeHttpUrl = (raw: unknown): boolean => {
+    if (typeof raw !== "string") return false;
+    try {
+      const parsed = new URL(raw.trim());
+      return parsed.protocol === "https:" || parsed.protocol === "http:";
+    } catch {
+      return false;
+    }
+  };
+
   router.post("/api/admin/external-news", requireAuth, requireAdmin, (req: any, res: any) => {
     try {
       const db = getDb();
@@ -1846,6 +1886,9 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
       const { title, sourceName, sourceLogo, url, publishedAt, summary } = req.body;
       if (!title || !sourceName || !url) {
         return res.status(400).json({ error: "Titel, bronnaam en link zijn verplicht." });
+      }
+      if (!isSafeHttpUrl(url)) {
+        return res.status(400).json({ error: "Alleen geldige https:// of http:// links zijn toegestaan." });
       }
       const newItem = {
         id: "ext-" + Date.now() + "-" + Math.random().toString(36).substr(2, 4),
@@ -1874,6 +1917,9 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
       if (idx === -1) return res.status(404).json({ error: "Extern nieuws niet gevonden" });
 
       const { title, sourceName, sourceLogo, url, publishedAt, summary } = req.body;
+      if (url !== undefined && !isSafeHttpUrl(url)) {
+        return res.status(400).json({ error: "Alleen geldige https:// of http:// links zijn toegestaan." });
+      }
       db.externalNews[idx] = {
         ...db.externalNews[idx],
         title: title !== undefined ? title.trim() : db.externalNews[idx].title,
@@ -1910,10 +1956,9 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
     if (!req.file) {
       return res.status(400).json({ error: "Geen videobestand ontvangen" });
     }
-    const ext = path.extname(req.file.originalname).toLowerCase();
-    const allowed = [".mp4", ".webm", ".mov", ".m4v"];
-    if (!allowed.includes(ext)) {
-      return res.status(400).json({ error: `Alleen ${allowed.join(", ")} videobestanden zijn toegestaan` });
+    const validation = validateUploadedFileOnDisk(req.file.path, req.file.originalname, "video", true);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.reason || "Ongeldig videobestand" });
     }
     mirrorUploadToDist(path.join("uploads", "videos", req.file.filename));
     const url = `/uploads/videos/${req.file.filename}`;
@@ -1930,10 +1975,9 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
     if (!req.file) {
       return res.status(400).json({ error: "Geen audiobestand ontvangen" });
     }
-    const ext = path.extname(req.file.originalname).toLowerCase();
-    const allowed = [".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac"];
-    if (!allowed.includes(ext)) {
-      return res.status(400).json({ error: `Alleen ${allowed.join(", ")} audiobestanden zijn toegestaan` });
+    const validation = validateUploadedFileOnDisk(req.file.path, req.file.originalname, "audio", true);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.reason || "Ongeldig audiobestand" });
     }
     mirrorUploadToDist(path.join("uploads", "podcasts", req.file.filename));
     const url = `/uploads/podcasts/${req.file.filename}`;
@@ -1950,9 +1994,9 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
     if (!req.file) {
       return res.status(400).json({ error: "Geen .html bestand ontvangen" });
     }
-    const ext = path.extname(req.file.originalname).toLowerCase();
-    if (ext !== ".html" && ext !== ".htm") {
-      return res.status(400).json({ error: "Alleen .html of .htm bestanden zijn toegestaan voor interactieve dataproducten" });
+    const validation = validateUploadedFileOnDisk(req.file.path, req.file.originalname, "dataproduct", true);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.reason || "Alleen .html of .htm bestanden zijn toegestaan voor interactieve dataproducten" });
     }
     mirrorUploadToDist(path.join("uploads", "dataproducts", req.file.filename));
     const url = `/uploads/dataproducts/${req.file.filename}`;

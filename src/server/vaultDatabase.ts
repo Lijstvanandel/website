@@ -9,8 +9,9 @@ const VAULT_KEY_FILE = path.join(process.cwd(), ".vault_master.key");
 const VAULT_KEY_BACKUP_FILE = path.join(process.cwd(), ".vault_master.key.bak");
 const VAULT_KEY_SAFE_FILE = path.join(process.cwd(), ".vault_master.key.vault_backup");
 
-// Known historical master encryption keys used across deployments
-const KNOWN_HISTORICAL_MASTER_KEYS = [
+// Known historical master encryption keys — STRICTLY READ-ONLY migration decrypt fallbacks.
+// Never used to encrypt new records or written as active .vault_master.key.
+const LEGACY_HISTORICAL_MASTER_KEYS = [
   "9a2e13fab2bcda87911d0ddd90289bc954acd422e4b47facd6d00980bff01417",
 ];
 
@@ -19,6 +20,22 @@ let vaultSaveTimeout: NodeJS.Timeout | null = null;
 let masterEncryptionKey: Buffer | null = null;
 let isPersistingVault = false;
 let pendingVaultPersist = false;
+
+export function isLegacyMasterKeyString(candidate: string | null | undefined): boolean {
+  const clean = String(candidate || "").trim().toLowerCase();
+  if (!clean) return false;
+  return LEGACY_HISTORICAL_MASTER_KEYS.some((legacy) => legacy.toLowerCase() === clean);
+}
+
+function writeKeyFileAtomically(filePath: string, keyHexOrString: string): void {
+  const parentDir = path.dirname(filePath);
+  if (!fs.existsSync(parentDir)) {
+    fs.mkdirSync(parentDir, { recursive: true });
+  }
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmpPath, keyHexOrString, { mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
+}
 
 // Sensitive table definitions strictly isolated in the Vault
 export const SENSITIVE_TABLE_NAMES = [
@@ -66,11 +83,21 @@ const VAULT_TABLE_DEFINITIONS: { [table: string]: string } = {
   vault_kv: "CREATE TABLE IF NOT EXISTS vault_kv (key TEXT PRIMARY KEY, ciphertext TEXT, iv TEXT, authTag TEXT, updatedAt TEXT)",
 };
 
-function saveKeyBackups(keyHexOrString: string) {
+function saveKeyBackups(keyHexOrString: string, forceOverwrite = false) {
   try {
     for (const bPath of [VAULT_KEY_BACKUP_FILE, VAULT_KEY_SAFE_FILE]) {
-      if (!fs.existsSync(bPath)) {
-        fs.writeFileSync(bPath, keyHexOrString, { mode: 0o600 });
+      if (forceOverwrite || !fs.existsSync(bPath)) {
+        writeKeyFileAtomically(bPath, keyHexOrString);
+      } else {
+        // Automatically replace backup if it still holds the legacy hardcoded key
+        try {
+          const existing = fs.readFileSync(bPath, "utf-8").trim();
+          if (isLegacyMasterKeyString(existing)) {
+            writeKeyFileAtomically(bPath, keyHexOrString);
+          }
+        } catch {
+          // ignore read error
+        }
       }
     }
   } catch (_e) {
@@ -141,8 +168,8 @@ export function getAllCandidateEncryptionKeys(): Buffer[] {
     }
   }
 
-  // 4. Known historical master keys across previous versions
-  for (const histKey of KNOWN_HISTORICAL_MASTER_KEYS) {
+  // 4. Known historical master keys (strictly read-only migration decrypt fallbacks)
+  for (const histKey of LEGACY_HISTORICAL_MASTER_KEYS) {
     addKeyBuffer(crypto.createHash("sha256").update(histKey).digest());
     try {
       addKeyBuffer(Buffer.from(histKey, "hex"));
@@ -162,24 +189,27 @@ export function getAllCandidateEncryptionKeys(): Buffer[] {
 
 /**
  * Obtain or initialize the AES-256-GCM master encryption key.
- * Loaded from environment, persistent files, or stable master key.
- * Backs up key to redundant locations to protect against accidental git deletion.
+ * - Uses CRM_VAULT_ENCRYPTION_KEY env var when configured.
+ * - Otherwise loads a unique persistent key from .vault_master.key (or backup).
+ * - If no key exists yet, OR if the existing key file still holds the legacy hardcoded
+ *   historical key, automatically generates a unique 256-bit random key and persists it
+ *   with chmod 0600 (legacy rows are transparently re-encrypted on initVaultDatabase).
  */
 export function getOrCreateMasterEncryptionKey(): Buffer {
   if (masterEncryptionKey) return masterEncryptionKey;
 
   const envKey = process.env.CRM_VAULT_ENCRYPTION_KEY;
-  if (envKey && envKey.trim().length >= 32) {
+  if (envKey && envKey.trim().length >= 32 && !isLegacyMasterKeyString(envKey)) {
     masterEncryptionKey = crypto.createHash("sha256").update(envKey.trim()).digest();
     saveKeyBackups(envKey.trim());
     return masterEncryptionKey;
   }
 
-  // Check primary key file
+  // Check primary key file (ignore if it still holds the hardcoded legacy key — trigger rotation)
   if (fs.existsSync(VAULT_KEY_FILE)) {
     try {
       const fileContent = fs.readFileSync(VAULT_KEY_FILE, "utf-8").trim();
-      if (fileContent.length >= 32) {
+      if (fileContent.length >= 32 && !isLegacyMasterKeyString(fileContent)) {
         masterEncryptionKey = crypto.createHash("sha256").update(fileContent).digest();
         saveKeyBackups(fileContent);
         return masterEncryptionKey;
@@ -189,16 +219,16 @@ export function getOrCreateMasterEncryptionKey(): Buffer {
     }
   }
 
-  // Check backup key files if primary was deleted (e.g. after a git pull)
+  // Check backup key files if primary was deleted (ignore legacy hardcoded key)
   for (const backupPath of [VAULT_KEY_BACKUP_FILE, VAULT_KEY_SAFE_FILE]) {
     if (fs.existsSync(backupPath)) {
       try {
         const fileContent = fs.readFileSync(backupPath, "utf-8").trim();
-        if (fileContent.length >= 32) {
+        if (fileContent.length >= 32 && !isLegacyMasterKeyString(fileContent)) {
           masterEncryptionKey = crypto.createHash("sha256").update(fileContent).digest();
           try {
-            fs.writeFileSync(VAULT_KEY_FILE, fileContent, { mode: 0o600 });
-            console.log(`[CRM-VAULT] Sleutelbestand hersteld vanuit back-up: ${backupPath}`);
+            writeKeyFileAtomically(VAULT_KEY_FILE, fileContent);
+            console.log(`[CRM-VAULT] Unieke sleutel hersteld vanuit back-up: ${backupPath}`);
           } catch (_e) {
             // Ignore write permission error
           }
@@ -210,17 +240,115 @@ export function getOrCreateMasterEncryptionKey(): Buffer {
     }
   }
 
-  // Use stable canonical master key to avoid bricking existing databases
-  const defaultMasterHex = KNOWN_HISTORICAL_MASTER_KEYS[0];
+  // Generate a fresh, cryptographically unique 256-bit master key for this deployment
+  const freshUniqueMasterHex = crypto.randomBytes(32).toString("hex");
   try {
-    fs.writeFileSync(VAULT_KEY_FILE, defaultMasterHex, { mode: 0o600 });
-    saveKeyBackups(defaultMasterHex);
-    console.log("[CRM-VAULT] Stabiele master encryptiesleutel geconfigureerd en geback-upt.");
+    writeKeyFileAtomically(VAULT_KEY_FILE, freshUniqueMasterHex);
+    saveKeyBackups(freshUniqueMasterHex, true);
+    console.log("[CRM-VAULT] Nieuwe unieke 256-bit master encryptiesleutel gegenereerd en veilig opgeslagen (0600).");
   } catch (err) {
-    console.warn("[CRM-VAULT] Kon sleutelbestand niet opslaan met chmod 0600:", err);
+    console.warn("[CRM-VAULT] Kon unieke sleutel niet opslaan met chmod 0600:", err);
   }
-  masterEncryptionKey = crypto.createHash("sha256").update(defaultMasterHex).digest();
+  masterEncryptionKey = crypto.createHash("sha256").update(freshUniqueMasterHex).digest();
   return masterEncryptionKey;
+}
+
+function decryptWithSingleKey(
+  row: { ciphertext: string; iv: string; authTag: string },
+  key: Buffer
+): { ok: true; data: any } | { ok: false } {
+  try {
+    const iv = Buffer.from(row.iv, "base64");
+    const authTag = Buffer.from(row.authTag, "base64");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(authTag);
+    let decrypted = decipher.update(row.ciphertext, "base64", "utf8");
+    decrypted += decipher.final("utf8");
+    return { ok: true, data: JSON.parse(decrypted) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * Transparently re-encrypts any Vault rows still encrypted under a legacy/historical key
+ * using the active unique 256-bit master key without data loss.
+ */
+export function reencryptLegacyVaultRows(dbInstance: any = vaultSqliteDb): {
+  reencryptedRows: number;
+  tablesProcessed: number;
+} {
+  if (!dbInstance) return { reencryptedRows: 0, tablesProcessed: 0 };
+  const activeKey = getOrCreateMasterEncryptionKey();
+  let reencryptedRows = 0;
+  let tablesProcessed = 0;
+
+  for (const tableName of Object.keys(VAULT_TABLE_DEFINITIONS)) {
+    const pkCol = tableName === "vault_kv" ? "key" : "id";
+    try {
+      const res = dbInstance.exec(`SELECT ${pkCol}, ciphertext, iv, authTag FROM ${tableName}`);
+      if (!res || res.length === 0 || !res[0].values || res[0].values.length === 0) {
+        continue;
+      }
+      tablesProcessed++;
+      const updates: Array<{ pk: string; ciphertext: string; iv: string; authTag: string }> = [];
+      for (const v of res[0].values) {
+        const pk = String(v[0]);
+        const row = { ciphertext: String(v[1] || ""), iv: String(v[2] || ""), authTag: String(v[3] || "") };
+        if (!row.ciphertext || !row.iv || !row.authTag) continue;
+
+        // Fast path: already encrypted under the current active key
+        if (decryptWithSingleKey(row, activeKey).ok) {
+          continue;
+        }
+
+        // Legacy fallback decrypt -> immediately re-encrypt under the unique active key
+        const legacyData = decryptVaultPayload(row);
+        if (legacyData !== null) {
+          const reencrypted = encryptVaultPayload(legacyData);
+          updates.push({
+            pk,
+            ciphertext: reencrypted.ciphertext,
+            iv: reencrypted.iv,
+            authTag: reencrypted.authTag,
+          });
+        }
+      }
+
+      if (updates.length > 0) {
+        const nowIso = new Date().toISOString();
+        dbInstance.run("BEGIN TRANSACTION;");
+        try {
+          for (const u of updates) {
+            dbInstance.run(
+              `UPDATE ${tableName} SET ciphertext = ?, iv = ?, authTag = ?, updatedAt = ? WHERE ${pkCol} = ?`,
+              [u.ciphertext, u.iv, u.authTag, nowIso, u.pk]
+            );
+          }
+          dbInstance.run("COMMIT;");
+          reencryptedRows += updates.length;
+        } catch (txErr) {
+          try {
+            dbInstance.run("ROLLBACK;");
+          } catch {
+            // ignore rollback error
+          }
+          console.error(`[CRM-VAULT HERENCRYPTIE FOUT] Tabel '${tableName}':`, txErr);
+        }
+      }
+    } catch {
+      // Table may not exist yet
+    }
+  }
+
+  if (reencryptedRows > 0 && dbInstance === vaultSqliteDb) {
+    persistVaultSqlite();
+    console.log(
+      `[CRM-VAULT HERENCRYPTIE] ${reencryptedRows} bestaande records in ${tablesProcessed} tabellen transparant herversleuteld met de unieke 256-bit hoofdsleutel.`
+    );
+  }
+
+  return { reencryptedRows, tablesProcessed };
 }
 
 /**
@@ -299,6 +427,9 @@ export async function initVaultDatabase(sqlInstance: any) {
   for (const table of Object.keys(VAULT_TABLE_DEFINITIONS)) {
     vaultSqliteDb.run(VAULT_TABLE_DEFINITIONS[table]);
   }
+
+  // Transparently migrate any rows still encrypted with a historical/legacy key to the unique active key
+  reencryptLegacyVaultRows(vaultSqliteDb);
 
   persistVaultSqlite();
   return vaultSqliteDb;

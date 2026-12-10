@@ -39,7 +39,11 @@ import {
   evaluateTicketAuthorization,
   maskEmailForPublicTicket,
   maskPhoneForPublicTicket,
+  generateCryptoTicketCode,
+  buildSignedTicketQrUrl,
+  verifyTicketQrSignature,
 } from "../ticketSecurity.js";
+import { safeOutboundFetch } from "../safeOutboundFetch.js";
 import type { ServerRouteContext } from "../serverContext.js";
 
 export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Router {
@@ -760,10 +764,19 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
     res.status(201).json(newEvent);
   });
 
-  // Geocoding Proxy Route with Steenwijkerland Context
-  router.get("/api/geocode", async (req, res) => {
+  const geocodeLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: realIpKeyGenerator,
+    message: { error: "Te veel adreszoekopdrachten. Probeer het later opnieuw." },
+  });
+
+  // Geocoding Proxy Route with Steenwijkerland Context (rate-limited + SSRF-safe)
+  router.get("/api/geocode", geocodeLimiter, async (req, res) => {
     const query = ((req.query.q as string) || "").trim();
-    if (!query) return res.status(400).json({ error: "Geen adres opgegeven" });
+    if (!query || query.length > 200) return res.status(400).json({ error: "Geen geldig adres opgegeven" });
 
     try {
       let searchQuery = query;
@@ -781,7 +794,10 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
         searchQuery
       )}&limit=1&addressdetails=1`;
 
-      const geoRes = await fetch(nominatimUrl, {
+      const geoRes = await safeOutboundFetch(nominatimUrl, {
+        allowedHosts: ["nominatim.openstreetmap.org"],
+        timeoutMs: 5000,
+        maxRedirects: 0,
         headers: {
           "User-Agent": "OnafhankelijkSteenwijkerland-Portal/1.0 (info@onafhankelijksteenwijkerland.nl)",
           "Accept-Language": "nl",
@@ -1119,8 +1135,14 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
         }
       }
 
+      const providedQrToken = req.query?.token || req.query?.sig || "";
+      const signatureVerified = Boolean(
+        providedQrToken && verifyTicketQrSignature(localTicket, String(providedQrToken), JWT_SECRET)
+      );
+
       return res.json({
         success: true,
+        signatureVerified,
         ticket: {
           id: localTicket.id,
           ticketCode: localTicket.ticketCode,
@@ -1145,6 +1167,7 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
           isPartnerTicket: Boolean(ev?.isPartnerEvent),
           originSiteId: localTicket.originSiteId || own.siteId,
           originSiteName: localTicket.originSiteName || own.siteName,
+          signatureVerified,
         },
       });
     }
@@ -1421,9 +1444,9 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
     const origin = resolveRequestOrigin(req);
 
     if (!ticket) {
-      const ticketCode = String(Math.floor(10000 + Math.random() * 90000));
+      const ticketCode = generateCryptoTicketCode();
       ticket = {
-        id: "tkt_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+        id: "tkt_" + Date.now() + "_" + crypto.randomBytes(4).toString("hex"),
         ticketCode,
         eventId: ev.id,
         federationUid: ev.federationUid || `${own.siteId}:${ev.id}`,
@@ -1485,7 +1508,8 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
         );
 
         const ticketAccessToken = createTicketAccessToken(ticket, JWT_SECRET);
-        const qrBuffer = await generateTicketQRCodeBuffer(`${origin}/ticket/${ticket.ticketCode}`);
+        const signedQrUrl = buildSignedTicketQrUrl(origin, ticket, JWT_SECRET);
+        const qrBuffer = await generateTicketQRCodeBuffer(signedQrUrl);
         const emailHtml = buildTicketEmailHtml({
           ticket,
           event: ev,
@@ -1650,9 +1674,10 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
       ev.locationHiddenUntil12h !== false
     );
     const ticketAccessToken = createTicketAccessToken(newTicket, JWT_SECRET);
+    const signedGuestQrUrl = buildSignedTicketQrUrl(origin, newTicket, JWT_SECRET);
 
     try {
-      const qrBuffer = await generateTicketQRCodeBuffer(`${origin}/ticket/${newTicket.ticketCode}`);
+      const qrBuffer = await generateTicketQRCodeBuffer(signedGuestQrUrl);
       const emailHtml = buildTicketEmailHtml({
         ticket: newTicket,
         event: ev,
@@ -1942,7 +1967,8 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
                 ev?.locationHiddenUntil12h !== false
               );
               const paidTicketToken = createTicketAccessToken(ticket, JWT_SECRET);
-              const qrBuffer = await generateTicketQRCodeBuffer(`${origin}/ticket/${ticket.ticketCode}`);
+              const signedPaidQrUrl = buildSignedTicketQrUrl(origin, ticket, JWT_SECRET);
+              const qrBuffer = await generateTicketQRCodeBuffer(signedPaidQrUrl);
               const emailHtml = buildTicketEmailHtml({
                 ticket,
                 event: ev,
@@ -2006,7 +2032,9 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
     );
 
     const origin = resolveRequestOrigin(req);
-    const qrCodeDataUrl = await generateTicketQRCodeDataUrl(`${origin}/ticket/${ticket.ticketCode}`);
+    const qrCodeDataUrl = authCheck.authorized
+      ? await generateTicketQRCodeDataUrl(buildSignedTicketQrUrl(origin, ticket, JWT_SECRET))
+      : null;
 
     // Sanitize internal secrets & mask PII when accessed anonymously via bare ticket code without signed token
     const safeTicketResponse = {

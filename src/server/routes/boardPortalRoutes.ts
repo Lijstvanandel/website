@@ -3,6 +3,7 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import { ensureBestuurDocumentPdf } from "../organizationDocService.js";
+import { validateUploadedFileOnDisk } from "../uploadValidation.js";
 import type { ServerRouteContext } from "../serverContext.js";
 
 export function createBoardPortalRouter(ctx: ServerRouteContext): express.Router {
@@ -781,6 +782,10 @@ export function createBoardPortalRouter(ctx: ServerRouteContext): express.Router
     if (!req.file) {
       return res.status(400).json({ error: "Geen afbeelding geüpload" });
     }
+    const validation = validateUploadedFileOnDisk(req.file.path, req.file.originalname, "image", true);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.reason || "Ongeldige afbeelding" });
+    }
     const imageUrl = `/uploads/fractieleden/${req.file.filename}`;
     res.json({ success: true, imageUrl, filename: req.file.filename });
   });
@@ -788,6 +793,10 @@ export function createBoardPortalRouter(ctx: ServerRouteContext): express.Router
   router.post("/api/admin/board-member/upload-image", requireAuth, requireBoardOrAdmin, upload.single("image"), (req: any, res: any) => {
     if (!req.file) {
       return res.status(400).json({ error: "Geen afbeelding geüpload" });
+    }
+    const validation = validateUploadedFileOnDisk(req.file.path, req.file.originalname, "image", true);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.reason || "Ongeldige afbeelding" });
     }
     const imageUrl = `/uploads/fractieleden/${req.file.filename}`;
     res.json({ success: true, imageUrl, filename: req.file.filename });
@@ -797,6 +806,10 @@ export function createBoardPortalRouter(ctx: ServerRouteContext): express.Router
   router.post("/api/organization-docs/upload", requireAuth, requireBoardOrAdmin, upload.single("file"), (req: any, res: any) => {
     if (!req.file) {
       return res.status(400).json({ error: "Geen bestand geüpload" });
+    }
+    const validation = validateUploadedFileOnDisk(req.file.path, req.file.originalname, "document", true);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.reason || "Ongeldig documentbestand" });
     }
 
     const filename = req.file.filename;

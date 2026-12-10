@@ -22,6 +22,7 @@ import Stripe from "stripe";
 import { createServer as createViteServer } from "vite";
 
 import { initAntiSpamSecret, getClientIp } from "./src/server/antiSpamService.js";
+import { BLOCKED_PUBLIC_EXTENSIONS, isExtensionAllowedForKind } from "./src/server/uploadValidation.js";
 import { prebakeAllVideoThumbnails } from "./src/server/videoThumbnailService.js";
 import {
   getPublicSiteSnapshot,
@@ -36,7 +37,7 @@ import { getPageMetadata, injectMetadataIntoHtml } from "./src/server/metaGenera
 import { initSsoService } from "./src/server/ssoService.js";
 import { createAuthMiddleware } from "./src/server/middleware/authMiddleware.js";
 import { getPrivateDocumentsDir } from "./src/server/routes/documentRoutes.js";
-import { initDatabase } from "./src/server/sqliteDatabase.js";
+import { initDatabase, flushAllDatabasesSync } from "./src/server/sqliteDatabase.js";
 import { getDb, saveDb } from "./src/server/dbStore.js";
 import { startDailyCouncilScraper } from "./src/server/councilScraperService.js";
 import {
@@ -302,12 +303,28 @@ UPLOAD_DIRS.forEach((dir) => {
 });
 
 const DANGEROUS_FILE_EXTENSIONS =
-  /\.(exe|bat|cmd|sh|bash|php|phtml|phar|pl|py|cgi|jar|war|ear|jsp|asp|aspx|cer|csr|vbs|vbe|wsf|wsh|hta|msi|msp|scr|pif|reg|ps1|ps2|psc1|psc2|inf|scf|lnk|com)$/i;
+  /\.(exe|bat|cmd|sh|bash|php|phtml|phar|pl|py|cgi|jar|war|ear|jsp|asp|aspx|cer|csr|vbs|vbe|wsf|wsh|hta|msi|msp|scr|pif|reg|ps1|ps2|psc1|psc2|inf|scf|lnk|com|svg|svgz|html|htm|xhtml|shtml|xml|xsl|xslt|js|mjs|cjs|jsx|ts|tsx|swf)$/i;
 
-const safeFileFilter = (_req: any, file: any, cb: any) => {
-  const ext = path.extname(file.originalname || "").toLowerCase();
-  if (DANGEROUS_FILE_EXTENSIONS.test(ext) || (file.originalname && file.originalname.includes("\0"))) {
-    return cb(new Error("Dit bestandstype is om veiligheidsredenen niet toegestaan."), false);
+const isDataproductUploadRequest = (req: any, file: any): boolean => {
+  const url = String(req?.originalUrl || req?.url || "").toLowerCase();
+  return url.includes("/upload-dataproduct") || file?.fieldname === "dataproduct";
+};
+
+const safeFileFilter = (req: any, file: any, cb: any) => {
+  const origName = String(file?.originalname || "");
+  if (!origName || origName.includes("\0")) {
+    return cb(new Error("Ongeldige bestandsnaam."), false);
+  }
+  const ext = path.extname(origName).toLowerCase();
+  const isDataproduct = isDataproductUploadRequest(req, file);
+  if (isDataproduct) {
+    if (!isExtensionAllowedForKind(origName, "dataproduct")) {
+      return cb(new Error("Alleen .html- of .htm-bestanden zijn toegestaan voor dataproducten."), false);
+    }
+    return cb(null, true);
+  }
+  if (BLOCKED_PUBLIC_EXTENSIONS.has(ext) || DANGEROUS_FILE_EXTENSIONS.test(ext)) {
+    return cb(new Error("Dit bestandstype (waaronder SVG, HTML en scripts) is om veiligheidsredenen niet toegestaan."), false);
   }
   cb(null, true);
 };
@@ -316,7 +333,7 @@ const storage = multer.diskStorage({
   destination: function (req, file, cb) {
     let subfolder = "public/uploads";
     const url = req.originalUrl || req.url || "";
-    if (file.fieldname === "img" || file.fieldname === "cutout") {
+    if (file.fieldname === "img" || file.fieldname === "cutout" || url.includes("/board-member/")) {
       subfolder = "public/uploads/fractieleden";
     } else if (
       file.fieldname === "video" ||
@@ -334,12 +351,7 @@ const storage = multer.diskStorage({
       subfolder = "public/uploads/podcasts";
     } else if (file.fieldname === "thumbnail" && (url.includes("/videos") || url.includes("/podcasts"))) {
       subfolder = url.includes("/podcasts") ? "public/uploads/podcasts" : "public/uploads/videos";
-    } else if (
-      url.includes("/dataproduct") ||
-      file.fieldname === "dataproduct" ||
-      file.originalname.toLowerCase().endsWith(".html") ||
-      file.originalname.toLowerCase().endsWith(".htm")
-    ) {
+    } else if (isDataproductUploadRequest(req, file)) {
       subfolder = "public/uploads/dataproducts";
     } else if (file.fieldname === "sourceDocument" || file.fieldname === "sourceDocuments") {
       subfolder = "public/uploads/documents";
@@ -384,9 +396,16 @@ const storage = multer.diskStorage({
     }
     cb(null, fullDir);
   },
-  filename: function (_req, file, cb) {
+  filename: function (req, file, cb) {
     const rawExt = path.extname(file.originalname).toLowerCase();
-    const safeExt = DANGEROUS_FILE_EXTENSIONS.test(rawExt) ? ".bin" : rawExt;
+    const isDataproduct = isDataproductUploadRequest(req, file);
+    const safeExt = isDataproduct
+      ? rawExt === ".htm"
+        ? ".htm"
+        : ".html"
+      : DANGEROUS_FILE_EXTENSIONS.test(rawExt)
+        ? ".bin"
+        : rawExt;
     const uniqueSuffix = Date.now() + "-" + Math.round(Math.random() * 1e9);
     cb(null, uniqueSuffix + safeExt);
   },
@@ -494,6 +513,7 @@ const researchStorage = multer.diskStorage({
 });
 const uploadResearchFile = multer({
   storage: researchStorage,
+  fileFilter: safeFileFilter,
   limits: { fileSize: 100 * 1024 * 1024 },
 });
 
@@ -1087,10 +1107,10 @@ async function startServer() {
 
   function getUnsubscribeToken(email: string): string {
     return crypto
-      .createHash("sha256")
-      .update(email.toLowerCase() + JWT_SECRET)
+      .createHmac("sha256", JWT_SECRET)
+      .update(`osl-unsub-v2|${email.trim().toLowerCase()}`)
       .digest("hex")
-      .substring(0, 24);
+      .substring(0, 32);
   }
 
   function getActiveNewsletterRecipients(
@@ -1104,7 +1124,7 @@ async function startServer() {
           u.newsletterSubscribed !== false &&
           u.newsletterSubscribed !== "false" &&
           u.newsletterSubscribed !== 0;
-        if (isSubscribed && u.isActive !== false) {
+        if (isSubscribed && u.isActive !== false && !u.processingRestricted) {
           const rawEmail =
             (u.email && typeof u.email === "string" && u.email.trim()) ||
             (u.username?.includes("@") ? u.username.trim() : "");
@@ -1181,6 +1201,7 @@ async function startServer() {
     appDir,
     getSafeSharp,
     getStripe,
+    getEmailTransporter,
     resolveRequestOrigin,
     sendTransactionalEmail,
     sendEmailViaSMTP,
@@ -1611,6 +1632,18 @@ async function startServer() {
     // Daily non-destructive AVG Art. 9 data retention & log cleanup scheduler
     startAvgRetentionScheduler();
   });
+
+  // Graceful shutdown: flush debounced SQLite & Vault writes before process exit
+  let shutdownHandled = false;
+  const handleGracefulShutdown = (signal: string) => {
+    if (shutdownHandled) return;
+    shutdownHandled = true;
+    console.log(`[SERVER] ${signal} ontvangen — databases veilig wegschrijven naar schijf...`);
+    flushAllDatabasesSync();
+    process.exit(0);
+  };
+  process.once("SIGTERM", () => handleGracefulShutdown("SIGTERM"));
+  process.once("SIGINT", () => handleGracefulShutdown("SIGINT"));
 }
 
 startServer();

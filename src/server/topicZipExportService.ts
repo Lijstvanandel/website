@@ -28,10 +28,18 @@ import {
 } from "./safeOutboundFetch.js";
 
 const BASE_STEENWIJK = "https://steenwijkerland.bestuurlijkeinformatie.nl";
-const FORBIDDEN_LOCAL_EXTENSIONS = /\.(sqlite|db|json|env|key|ts|js|sh|config)$/i;
+const SAFE_LOCAL_EXPORT_EXTENSIONS = /\.(pdf|docx?|xlsx?|pptx?|odt|ods|odp|txt|csv)$/i;
 const MAX_ZIP_TOTAL_BYTES = 100 * 1024 * 1024; // 100 MB hard cap per ZIP export
 const MAX_SINGLE_FILE_BYTES = DEFAULT_MAX_PDF_BYTES; // 25 MB hard cap per document
 const MAX_ZIP_DOCS_PER_SECTION = 40;
+
+export function isSafeZipEntryPath(entryPath: string): boolean {
+  if (!entryPath || typeof entryPath !== "string") return false;
+  if (entryPath.includes("\0") || entryPath.includes("\\")) return false;
+  if (path.isAbsolute(entryPath) || entryPath.startsWith("/") || /^[a-zA-Z]:/.test(entryPath)) return false;
+  const segments = entryPath.split("/");
+  return segments.every((seg) => seg !== ".." && seg !== ".");
+}
 
 interface ExportableSupportDoc {
   id: string;
@@ -112,7 +120,7 @@ function makeUniqueEntryName(
 
 function tryReadConfinedLocalFile(relativeUploadPath: string): Buffer | null {
   const cleanRaw = relativeUploadPath.split("?")[0].split("#")[0].trim();
-  if (!cleanRaw) return null;
+  if (!cleanRaw || cleanRaw.includes("\0")) return null;
 
   let decoded = cleanRaw;
   try {
@@ -121,28 +129,53 @@ function tryReadConfinedLocalFile(relativeUploadPath: string): Buffer | null {
     decoded = cleanRaw;
   }
 
+  if (decoded.includes("\0") || decoded.includes("..") || decoded.includes("\\")) {
+    return null;
+  }
+
   const normalized = decoded.replace(/^\/+(public\/|dist\/)?/i, "");
   if (!normalized.startsWith("uploads/") || normalized.startsWith("uploads/fractiestukken/")) {
     return null;
   }
 
-  const allowedRoots = [
-    path.resolve(process.cwd(), "public"),
-    path.resolve(process.cwd(), "dist"),
+  const allowedUploadsRoots = [
+    path.resolve(process.cwd(), "public", "uploads"),
+    path.resolve(process.cwd(), "dist", "uploads"),
   ];
 
-  for (const root of allowedRoots) {
-    const resolved = path.resolve(root, normalized);
-    // Strict trailing path.sep boundary check against path traversal
-    if (!resolved.startsWith(root + path.sep)) {
-      continue;
-    }
-    if (FORBIDDEN_LOCAL_EXTENSIONS.test(resolved)) {
-      continue;
-    }
+  const subPathInsideUploads = normalized.replace(/^uploads\//, "");
+  if (!subPathInsideUploads || subPathInsideUploads.includes("..")) {
+    return null;
+  }
+
+  for (const uploadsRoot of allowedUploadsRoots) {
+    if (!fs.existsSync(uploadsRoot)) continue;
+    let realUploadsRoot: string;
     try {
-      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile() && fs.statSync(resolved).size > 0) {
-        return fs.readFileSync(resolved);
+      realUploadsRoot = fs.realpathSync(uploadsRoot);
+    } catch {
+      continue;
+    }
+
+    const resolved = path.resolve(uploadsRoot, subPathInsideUploads);
+    if (!resolved.startsWith(uploadsRoot + path.sep)) {
+      continue;
+    }
+    if (!SAFE_LOCAL_EXPORT_EXTENSIONS.test(resolved)) {
+      continue;
+    }
+
+    try {
+      if (!fs.existsSync(resolved)) continue;
+      // Resolve symlinks to prevent symlink escapes out of public/uploads
+      const realTarget = fs.realpathSync(resolved);
+      if (!realTarget.startsWith(realUploadsRoot + path.sep)) {
+        console.warn(`[ZIP EXPORT] Symlink-ontsnapping geblokkeerd: ${resolved} -> ${realTarget}`);
+        continue;
+      }
+      const stats = fs.statSync(realTarget);
+      if (stats.isFile() && stats.size > 0 && stats.size <= MAX_SINGLE_FILE_BYTES) {
+        return fs.readFileSync(realTarget);
       }
     } catch {
       // Try next root
@@ -832,6 +865,7 @@ export async function buildCouncilTopicExportZip(
   let cumulativeZipBytes = 0;
 
   const tryAddZipBuffer = (entryPath: string, buffer: Buffer): boolean => {
+    if (!isSafeZipEntryPath(entryPath)) return false;
     if (buffer.length > MAX_SINGLE_FILE_BYTES) return false;
     if (cumulativeZipBytes + buffer.length > MAX_ZIP_TOTAL_BYTES) return false;
     zip.addFile(entryPath, buffer);

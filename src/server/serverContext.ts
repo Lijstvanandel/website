@@ -13,6 +13,7 @@ export interface ServerRouteContext {
   // External / infrastructure helpers
   getSafeSharp: () => Promise<any>;
   getStripe: () => Stripe | null;
+  getEmailTransporter: () => any;
   resolveRequestOrigin: (req: any) => string;
   sendTransactionalEmail: (
     to: string,

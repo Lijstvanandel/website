@@ -15,6 +15,7 @@ import {
   anonymizeBelafspraakInVault,
   bulkAnonymizeOldBelafsprakenInVault,
   getVaultFilePath,
+  persistVaultSqlite,
   SENSITIVE_TABLE_NAMES,
   SensitiveTable,
 } from "./vaultDatabase.js";
@@ -1394,6 +1395,26 @@ export function scheduleSqlitePersist(): void {
   saveTimeout = setTimeout(() => {
     persistSqlite();
   }, 1500);
+}
+
+/**
+ * Synchronously flushes both public SQLite and encrypted CRM Vault to disk (for SIGINT/SIGTERM shutdown).
+ */
+export function flushAllDatabasesSync(): void {
+  if (saveTimeout) {
+    clearTimeout(saveTimeout);
+    saveTimeout = null;
+  }
+  try {
+    persistSqlite();
+  } catch (err) {
+    console.error("[SHUTDOWN] Fout bij flushen SQLite:", err);
+  }
+  try {
+    persistVaultSqlite();
+  } catch (err) {
+    console.error("[SHUTDOWN] Fout bij flushen Vault:", err);
+  }
 }
 
 export {
