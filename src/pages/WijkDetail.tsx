@@ -34,6 +34,8 @@ import {
   ArrowUpDown,
   SlidersHorizontal,
   X,
+  ExternalLink,
+  Landmark,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -49,8 +51,10 @@ import { NewsItem } from "@/data/news";
 import { WijkItem } from "@/types/wijk";
 import { Dossier } from "@/types/dossier";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { getSubdossierClientThumbnail } from "@/lib/dossierClientUtils";
 import { BUURTKAART_WIJKEN, LEGACY_SLUG_MAP } from "@/data/defaultWijken";
+import { HOOGEVEEN_WIJKEN_PRESET } from "@/data/hoogeveenMapData";
 import { FormattedMathText } from "@/utils/mathRenderer";
 import { getVideoThumbnail } from "@/lib/videoUtils";
 import { buildCanonicalUrl, stripHtmlForMeta, updateClientSeoHead } from "@/lib/seoHead";
@@ -114,6 +118,7 @@ const WijkDetail = () => {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
+  const { settings: party } = usePartySettings();
   const [belOpen, setBelOpen] = useState(false);
 
   // Synchronous initial fallback wijk resolution for instant First Paint & Core Web Vitals
@@ -121,10 +126,43 @@ const WijkDetail = () => {
     if (!slug) return null;
     const cleanSlug = slug.toLowerCase();
     const mapped = LEGACY_SLUG_MAP[cleanSlug] || cleanSlug;
+
+    const hoogeveenMatch = HOOGEVEEN_WIJKEN_PRESET.find(
+      (w) => w.slug.toLowerCase() === mapped || w.slug.toLowerCase() === cleanSlug
+    );
+    if (hoogeveenMatch && party.mapPreset === "hoogeveen") {
+      return {
+        id: hoogeveenMatch.slug,
+        slug: hoogeveenMatch.slug,
+        naam: hoogeveenMatch.naam,
+        type: hoogeveenMatch.type === "wijk" ? "Wijk" : "Kern",
+        gemeente: "Hoogeveen",
+        cbsWijkCode: hoogeveenMatch.cbsWijkCode,
+        beschrijving: hoogeveenMatch.korteOmschrijving,
+        keywords: hoogeveenMatch.keywords,
+        vertegenwoordiger: null,
+      } as WijkItem;
+    }
+
     const found = BUURTKAART_WIJKEN.find(
       (w) => w.slug.toLowerCase() === mapped || w.slug.toLowerCase() === cleanSlug
     );
-    if (!found) return null;
+    if (!found) {
+      if (hoogeveenMatch) {
+        return {
+          id: hoogeveenMatch.slug,
+          slug: hoogeveenMatch.slug,
+          naam: hoogeveenMatch.naam,
+          type: hoogeveenMatch.type === "wijk" ? "Wijk" : "Kern",
+          gemeente: "Hoogeveen",
+          cbsWijkCode: hoogeveenMatch.cbsWijkCode,
+          beschrijving: hoogeveenMatch.korteOmschrijving,
+          keywords: hoogeveenMatch.keywords,
+          vertegenwoordiger: null,
+        } as WijkItem;
+      }
+      return null;
+    }
     return {
       id: found.slug,
       slug: found.slug,
@@ -136,7 +174,7 @@ const WijkDetail = () => {
       beschrijving: found.beschrijving,
       vertegenwoordiger: found.vertegenwoordiger,
     } as WijkItem;
-  }, [slug]);
+  }, [slug, party.mapPreset]);
 
   const [wijk, setWijk] = useState<WijkItem | null>(initialWijk);
   const [loading, setLoading] = useState(!initialWijk);
@@ -643,7 +681,7 @@ const WijkDetail = () => {
 
             <div className="pt-4 border-t border-border flex items-center justify-between">
               <span className="text-[10px] uppercase tracking-widest text-muted-foreground">
-                Onafhankelijk Steenwijkerland (OSL) — Steenwijkerland
+                {party.partyName}{party.partyShortName ? ` (${party.partyShortName})` : ""} — {wijk.gemeente || party.municipalityName}
               </span>
               <Link
                 to="/standpunten"
@@ -1525,6 +1563,109 @@ const WijkDetail = () => {
             </div>
           </section>
         )}
+        {/* ========================================================
+            AUTOMATISCH GEKOPPELDE RAADSSTUKKEN (iBabs / NotuBiz)
+            ======================================================== */}
+        {Array.isArray(wijk.linkedCouncilTopics) && wijk.linkedCouncilTopics.length > 0 && (
+          <section className="space-y-5">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.3em] text-accent mb-2 flex items-center gap-2">
+                  <Landmark className="w-3.5 h-3.5" /> Automatisch verdeeld uit het raadsinformatiesysteem
+                </div>
+                <h2 className="font-display text-3xl md:text-4xl border-gold-line pb-2">
+                  Raadsstukken voor {wijk.naam}
+                </h2>
+                <p className="text-xs text-muted-foreground mt-1 max-w-2xl">
+                  Deze agendapunten en raadsstukken zijn automatisch herkend op basis van trefwoorden voor {wijk.naam}.
+                </p>
+              </div>
+              <Button
+                asChild
+                variant="outline"
+                className="border-accent/40 text-accent hover:bg-accent hover:text-accent-foreground uppercase tracking-wider text-xs font-semibold shrink-0"
+              >
+                <Link to="/raadspaneel">
+                  Open Raadsportaal <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                </Link>
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {wijk.linkedCouncilTopics.map((topic) => (
+                <article
+                  key={topic.id}
+                  className="bg-card border border-border rounded-xl p-5 flex flex-col justify-between gap-4 hover:border-accent/50 transition-colors"
+                >
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                      {topic.meetingDate && (
+                        <span className="inline-flex items-center gap-1 font-medium text-foreground/90 tabular-nums">
+                          <CalIcon className="w-3 h-3 text-accent" />
+                          {topic.meetingDate}
+                        </span>
+                      )}
+                      {topic.meetingTitle && <span>· {topic.meetingTitle}</span>}
+                      {topic.source && (
+                        <span className="uppercase tracking-wider text-[10px] font-semibold text-accent">
+                          · {topic.source}
+                        </span>
+                      )}
+                    </div>
+
+                    <h3 className="font-display text-lg text-foreground leading-snug">
+                      {topic.title}
+                    </h3>
+
+                    {topic.assignedToName && (
+                      <div className="text-xs text-muted-foreground flex items-center gap-1.5">
+                        <User className="w-3.5 h-3.5 text-accent" />
+                        <span>Woordvoerder fractie: <strong className="text-foreground">{topic.assignedToName}</strong></span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-3 border-t border-border/70 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(topic.documents || []).slice(0, 3).map((doc, idx) => {
+                        const href = doc.localUrl || doc.url;
+                        if (!href) return null;
+                        return (
+                          <a
+                            key={idx}
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span className="max-w-[180px] truncate">{doc.title || "Raadsstuk (PDF)"}</span>
+                          </a>
+                        );
+                      })}
+                      {(!topic.documents || topic.documents.length === 0) && topic.sourceUrl && (
+                        <a
+                          href={topic.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Bekijk in raadsinformatiesysteem
+                        </a>
+                      )}
+                    </div>
+                    {typeof topic.documentCount === "number" && topic.documentCount > 0 && (
+                      <span className="text-[11px] text-muted-foreground tabular-nums">
+                        {topic.documentCount} {topic.documentCount === 1 ? "bijlage" : "bijlagen"}
+                      </span>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
       </div>
 
       <BelafspraakDialog
@@ -1533,7 +1674,7 @@ const WijkDetail = () => {
         defaultRaadslid={
           repFullName
             ? `${repFullName} — ${repRole} ${wijk.naam}`
-            : `Sammy van Andel — Fractievoorzitter Onafhankelijk Steenwijkerland`
+            : `Fractie ${party.partyName}`
         }
       />
     </div>

@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import { getEffectivePartySettings } from "./partySettingsService.js";
 
 // Newsletter HTML & Text Template Generator
 // Inspired by official political newsletters (clean single-column container, clear media blocks, CTAs and unsubscribe footer)
@@ -65,6 +66,22 @@ function resolveUrl(url: string | undefined, baseUrl: string): string {
   return `${cleanBase}${cleanPath}`;
 }
 
+function getNewsletterBrand() {
+  const party = getEffectivePartySettings();
+  const name = party.partyName;
+  const shortName = party.partyShortName;
+  const label = shortName ? `${name} (${shortName})` : name;
+  const tagline = party.slogan;
+  const address = party.postalAddress;
+  const domain = (process.env.PRIMARY_DOMAIN || "onafhankelijksteenwijkerland.nl")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "");
+  const primaryColor = party.primaryColor || "#143627";
+  const accentColor = party.accentColor || "#EAB308";
+  return { name, shortName, label, tagline, address, domain, primaryColor, accentColor };
+}
+
 export function generateNewsletterHtml(
   newsletter: NewsletterData,
   recipientEmail: string,
@@ -72,13 +89,15 @@ export function generateNewsletterHtml(
   unsubscribeToken: string,
   options?: { imageCids?: Record<string, string> }
 ): string {
+  const brand = getNewsletterBrand();
   const cleanBase = baseUrl.replace(/\/+$/, "");
   const unsubscribeUrl = `${cleanBase}/nieuwsbrief/afmelden?email=${encodeURIComponent(recipientEmail)}&token=${encodeURIComponent(unsubscribeToken)}`;
   const banner = newsletter.bannerUrl || `${cleanBase}/assets/hero-banner.jpg`;
   const resolvedBannerUrl = options?.imageCids?.["banner"]
     ? `cid:${options.imageCids["banner"]}`
     : resolveUrl(banner, cleanBase);
-  const goldColor = "#EAB308";
+  const goldColor = brand.accentColor;
+  const cardBgColor = brand.primaryColor;
   const primaryCtaColor = newsletter.ctaButtonColor || goldColor;
 
   return `<!DOCTYPE HTML PUBLIC "-//W3C//DTD XHTML 1.0 Transitional //EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
@@ -112,22 +131,22 @@ export function generateNewsletterHtml(
     <tbody>
       <tr>
         <td align="center" style="padding: 20px 10px 40px 10px;">
-          <!-- Main Card Container (max 580px, in signature website Diep Woudgroen #143627) -->
-          <table role="presentation" cellpadding="0" cellspacing="0" width="100%" class="email-container" style="max-width: 580px; background-color: #143627; border-radius: 8px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.5); border: 1px solid #23503c;">
+          <!-- Main Card Container -->
+          <table role="presentation" cellpadding="0" cellspacing="0" width="100%" class="email-container" style="max-width: 580px; background-color: ${cardBgColor}; border-radius: 8px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.5); border: 1px solid #23503c;">
             <tbody>
 
-              <!-- Header Bar with Amber Accent (Website theme) -->
+              <!-- Header Bar with Accent -->
               <tr>
                 <td style="background-color: #0e281d; padding: 14px 24px; border-bottom: 2px solid ${goldColor};">
                   <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
                     <tr>
                       <td style="color: #ffffff; font-family: Georgia, serif; font-size: 20px; font-weight: bold; letter-spacing: 0.5px;">
                         <a href="${cleanBase}" target="_blank" style="color: #ffffff; text-decoration: none;">
-                          Onafhankelijk Steenwijkerland
+                          ${escapeHtml(brand.name)}
                         </a>
                       </td>
                       <td align="right" style="color: ${goldColor}; font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; font-weight: bold; vertical-align: middle;">
-                        OSL
+                        ${escapeHtml(brand.shortName)}
                       </td>
                     </tr>
                   </table>
@@ -138,14 +157,14 @@ export function generateNewsletterHtml(
               <tr>
                 <td style="padding: 0; background-color: #0e281d; text-align: center;">
                   <a href="${cleanBase}" target="_blank" style="display: block; text-decoration: none;">
-                    <img src="${resolvedBannerUrl}" alt="Onafhankelijk Steenwijkerland (OSL)" style="display: block; width: 100%; max-width: 580px; height: auto; border: 0; margin: 0 auto;" />
+                    <img src="${resolvedBannerUrl}" alt="${escapeHtml(brand.label)}" style="display: block; width: 100%; max-width: 580px; height: auto; border: 0; margin: 0 auto;" />
                   </a>
                 </td>
               </tr>
 
               <!-- Intro Section -->
               <tr>
-                <td class="content-padding" style="padding: 28px 24px 24px 24px; background-color: #143627;">
+                <td class="content-padding" style="padding: 28px 24px 24px 24px; background-color: ${cardBgColor};">
                   ${newsletter.introTitle ? `
                     <h1 style="margin: 0 0 16px 0; font-family: Georgia, serif; font-size: 23px; font-weight: bold; color: #ffffff; line-height: 130%;">
                       ${escapeHtml(newsletter.introTitle)}
@@ -260,10 +279,10 @@ export function generateNewsletterHtml(
               <tr>
                 <td style="background-color: #0e281d; padding: 26px 24px; text-align: center; border-top: 1px solid #23503c;">
                   <div style="font-family: Georgia, serif; font-size: 17px; color: #ffffff; margin-bottom: 4px; font-weight: bold;">
-                    Onafhankelijk Steenwijkerland (OSL)
+                    ${escapeHtml(brand.label)}
                   </div>
                   <div style="font-size: 12px; color: #9ec0b0; margin-bottom: 18px;">
-                    Dichtbij de inwoner van Steenwijkerland
+                    ${escapeHtml(brand.tagline)}
                   </div>
 
                   <!-- Quick Links in signature theme -->
@@ -297,7 +316,7 @@ export function generateNewsletterHtml(
 
                   <!-- Unsubscribe and Legal Text -->
                   <p style="font-size: 11px; line-height: 150%; color: #9ec0b0; margin: 0 0 10px 0;">
-                    U ontvangt deze e-mail op <strong>${escapeHtml(recipientEmail)}</strong> als abonnee van Onafhankelijk Steenwijkerland (OSL).
+                    U ontvangt deze e-mail op <strong>${escapeHtml(recipientEmail)}</strong> als abonnee van ${escapeHtml(brand.label)}.
                   </p>
 
                   <p style="font-size: 12px; margin: 0; color: #c5d2c8;">
@@ -326,10 +345,11 @@ export function generateNewsletterText(
   baseUrl: string,
   unsubscribeToken: string
 ): string {
+  const brand = getNewsletterBrand();
   const cleanBase = baseUrl.replace(/\/+$/, "");
   const unsubscribeUrl = `${cleanBase}/nieuwsbrief/afmelden?email=${encodeURIComponent(recipientEmail)}&token=${encodeURIComponent(unsubscribeToken)}`;
 
-  let text = `ONAFHANKELIJK STEENWIJKERLAND (OSL)\n`;
+  let text = `${brand.label.toUpperCase()}\n`;
   text += `${newsletter.subject}\n`;
   text += `===============================================\n\n`;
 
@@ -358,9 +378,9 @@ export function generateNewsletterText(
   }
 
   text += `===============================================\n`;
-  text += `U ontvangt deze e-mail (${recipientEmail}) als abonnee van Onafhankelijk Steenwijkerland (OSL).\n`;
+  text += `U ontvangt deze e-mail (${recipientEmail}) als abonnee van ${brand.label}.\n`;
   text += `Afmelden kan direct via deze link:\n${unsubscribeUrl}\n\n`;
-  text += `Onafhankelijk Steenwijkerland - Vendelweg 1, 8331 XE Steenwijk\n`;
+  text += `${brand.name} - ${brand.address}\n`;
 
   return text;
 }
@@ -410,11 +430,13 @@ export function prepareNewsletterForDispatch(
     return null;
   };
 
+  const brand = getNewsletterBrand();
+
   // 1. Header Banner
   const bannerRaw = newsletter.bannerUrl || "/assets/hero-banner.jpg";
   const bannerLocal = resolveLocalFile(bannerRaw) || path.join(publicDir, "assets", "hero-banner.jpg");
   if (bannerLocal && fs.existsSync(bannerLocal)) {
-    const bannerCid = "banner_header@onafhankelijksteenwijkerland.nl";
+    const bannerCid = `banner_header@${brand.domain}`;
     attachments.push({
       filename: path.basename(bannerLocal),
       path: bannerLocal,
@@ -422,7 +444,7 @@ export function prepareNewsletterForDispatch(
     });
     imageCids["banner"] = bannerCid;
   } else if (bannerRaw.startsWith("http://") || bannerRaw.startsWith("https://")) {
-    const bannerCid = "banner_header@onafhankelijksteenwijkerland.nl";
+    const bannerCid = `banner_header@${brand.domain}`;
     attachments.push({
       filename: "hero-banner.jpg",
       path: bannerRaw,
@@ -435,7 +457,7 @@ export function prepareNewsletterForDispatch(
   if (newsletter.items && newsletter.items.length > 0) {
     newsletter.items.forEach((item, index) => {
       if (!item.imageUrl) return;
-      const cid = `item_${index}_thumb@onafhankelijksteenwijkerland.nl`;
+      const cid = `item_${index}_thumb@${brand.domain}`;
       const localPath = resolveLocalFile(item.imageUrl);
       if (localPath && fs.existsSync(localPath)) {
         attachments.push({

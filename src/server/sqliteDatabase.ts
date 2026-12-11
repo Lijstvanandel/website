@@ -701,6 +701,15 @@ export function getKv(key: string): any {
 export function setKv(key: string, value: any): void {
   if (!sqliteDb || !key) return;
   try {
+    if (value === null || value === undefined) {
+      sqliteDb.run("DELETE FROM kv_store WHERE key = ?", [key]);
+      publicTableSignatures.delete(key);
+      if (cachedFullDb) {
+        delete cachedFullDb[key];
+      }
+      schedulePersist();
+      return;
+    }
     sqliteDb.run("INSERT OR REPLACE INTO kv_store (key, value) VALUES (?, ?)", [
       key,
       JSON.stringify(value),
@@ -713,6 +722,14 @@ export function setKv(key: string, value: any): void {
   } catch (err) {
     console.error(`[SQLITE setKv FOUT] voor key ${key}:`, err);
   }
+}
+
+export function getKvValue<T = any>(key: string): T | null {
+  return getKv(key) as T | null;
+}
+
+export function setKvValue(key: string, value: any): void {
+  setKv(key, value);
 }
 
 /**

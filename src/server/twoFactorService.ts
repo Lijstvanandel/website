@@ -15,10 +15,24 @@ import QRCode from "qrcode";
  *   separate from session JWTs so a pending challenge can never authenticate protected routes.
  */
 
+import { getKvValue } from "./sqliteDatabase.js";
+
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const TOTP_PERIOD_SECONDS = 30;
 const TOTP_DIGITS = 6;
-const TOTP_ISSUER = "Onafhankelijk Steenwijkerland";
+const DEFAULT_TOTP_ISSUER = "Onafhankelijk Steenwijkerland";
+
+export function getTotpIssuer(): string {
+  try {
+    const saved = getKvValue<{ twoFactorIssuer?: string; partyName?: string }>("partySettings");
+    const fromDb = (saved?.twoFactorIssuer || saved?.partyName || "").trim();
+    if (fromDb) return fromDb;
+  } catch {
+    // SQLite may not be initialized yet in unit tests
+  }
+  const configured = (process.env.TWO_FACTOR_ISSUER || process.env.PARTY_NAME || "").trim();
+  return configured || DEFAULT_TOTP_ISSUER;
+}
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000; // 5 minuten
 const MAX_CHALLENGE_ATTEMPTS = 5;
@@ -238,11 +252,12 @@ export function verifyTotpCode(
 }
 
 export function buildOtpAuthUri(accountLabel: string, secretBase32: string): string {
+  const issuer = getTotpIssuer();
   const cleanAccount = String(accountLabel || "gebruiker").trim().slice(0, 120);
-  const label = `${encodeURIComponent(TOTP_ISSUER)}:${encodeURIComponent(cleanAccount)}`;
+  const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(cleanAccount)}`;
   const params = new URLSearchParams({
     secret: secretBase32,
-    issuer: TOTP_ISSUER,
+    issuer,
     algorithm: "SHA1",
     digits: String(TOTP_DIGITS),
     period: String(TOTP_PERIOD_SECONDS),

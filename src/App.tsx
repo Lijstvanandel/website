@@ -8,6 +8,7 @@ import { Layout } from "./components/Layout";
 import { ThemeProvider } from "./hooks/use-theme";
 import { AuthProvider } from "./context/AuthContext";
 import { AccessibilityProvider } from "./context/AccessibilityContext";
+import { PartySettingsProvider } from "./context/PartySettingsContext";
 import { PWARedirectHandler } from "./components/PWARedirectHandler";
 import { PwaUpdatePrompt } from "./components/PwaUpdatePrompt";
 import { ScrollToTop } from "./components/ScrollToTop";
@@ -184,24 +185,26 @@ const App = () => {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <AccessibilityProvider>
-          <AuthProvider>
-            <TooltipProvider>
-              <Toaster />
-              <Sonner />
-              <ErrorBoundary>
-                <BrowserRouter>
-                  <ScrollToTop />
-                  <SeoRouteSync />
-                  <VisitorPerformanceTracker />
-                  <PWARedirectHandler />
-                  <PwaUpdatePrompt />
-                  <AppRoutes />
-                </BrowserRouter>
-              </ErrorBoundary>
-            </TooltipProvider>
-          </AuthProvider>
-        </AccessibilityProvider>
+        <PartySettingsProvider>
+          <AccessibilityProvider>
+            <AuthProvider>
+              <TooltipProvider>
+                <Toaster />
+                <Sonner />
+                <ErrorBoundary>
+                  <BrowserRouter>
+                    <ScrollToTop />
+                    <SeoRouteSync />
+                    <VisitorPerformanceTracker />
+                    <PWARedirectHandler />
+                    <PwaUpdatePrompt />
+                    <AppRoutes />
+                  </BrowserRouter>
+                </ErrorBoundary>
+              </TooltipProvider>
+            </AuthProvider>
+          </AccessibilityProvider>
+        </PartySettingsProvider>
       </ThemeProvider>
     </QueryClientProvider>
   );

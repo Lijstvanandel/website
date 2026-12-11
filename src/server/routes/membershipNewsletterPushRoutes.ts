@@ -25,6 +25,11 @@ import {
   sendPushNotificationToUser,
 } from "../pushService.js";
 import type { ServerRouteContext } from "../serverContext.js";
+import {
+  getEffectivePartySettings,
+  getEffectiveStripeConfig,
+  getEffectiveSmtpConfig,
+} from "../partySettingsService.js";
 
 function timingSafeTokenMatch(provided: string, expected: string): boolean {
   if (!provided || !expected || typeof provided !== "string" || typeof expected !== "string") return false;
@@ -58,16 +63,19 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
   // Public: Membership Configuration Info
   router.get("/api/membership/config", (req: any, res: any) => {
     const db = getDb();
+    const party = getEffectivePartySettings();
+    const stripeCfg = getEffectiveStripeConfig();
+    const partyLabel = party.partyShortName ? `${party.partyName} (${party.partyShortName})` : party.partyName;
     const settings = db.membershipSettings || {
       enabled: true,
       amount: 12.00,
       currency: "eur",
       interval: "year",
-      productName: "Lidmaatschap Onafhankelijk Steenwijkerland (1 jaar)",
-      description: "Jaarlijkse partijcontributie voor leden van Onafhankelijk Steenwijkerland (OSL)",
+      productName: `Lidmaatschap ${party.partyName} (1 jaar)`,
+      description: `Jaarlijkse partijcontributie voor leden van ${partyLabel}`,
       requirePaymentAtRegistration: true,
-      bankIban: "NL91 RBRB 0823 4192 11",
-      bankAccountName: "Onafhankelijk Steenwijkerland",
+      bankIban: party.donationIban,
+      bankAccountName: party.donationAccountHolder || party.partyName,
       manualPaymentAmount: 25.00,
       popupEnabled: true,
       popupDelaySeconds: 90,
@@ -79,13 +87,13 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
       amount: settings.amount || 12.00,
       currency: settings.currency || "eur",
       interval: settings.interval || "year",
-      productName: settings.productName || "Lidmaatschap Onafhankelijk Steenwijkerland (1 jaar)",
+      productName: settings.productName || `Lidmaatschap ${party.partyName} (1 jaar)`,
       description: settings.description || "Jaarlijkse contributie voor partijleden",
       requirePaymentAtRegistration: settings.requirePaymentAtRegistration !== false,
-      isStripeConfigured: Boolean(process.env.STRIPE_SECRET_KEY),
+      isStripeConfigured: Boolean(stripeCfg.secretKey),
       // Bank transfer & Help Pop-up settings (dynamically managed)
-      bankIban: settings.bankIban || "NL91 RBRB 0823 4192 11",
-      bankAccountName: settings.bankAccountName || "Onafhankelijk Steenwijkerland",
+      bankIban: settings.bankIban || party.donationIban,
+      bankAccountName: settings.bankAccountName || party.donationAccountHolder || party.partyName,
       manualPaymentAmount: settings.manualPaymentAmount !== undefined ? Number(settings.manualPaymentAmount) : 25.00,
       popupEnabled: settings.popupEnabled !== false,
       popupDelaySeconds: settings.popupDelaySeconds !== undefined ? Number(settings.popupDelaySeconds) : 90,
@@ -97,16 +105,19 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
   // Admin & Treasurer: Membership Settings & Stripe Status
   router.get("/api/admin/membership/settings", requireAuth, requireTreasurerOrAdmin, (req: any, res: any) => {
     const db = getDb();
+    const party = getEffectivePartySettings();
+    const stripeCfg = getEffectiveStripeConfig();
+    const partyLabel = party.partyShortName ? `${party.partyName} (${party.partyShortName})` : party.partyName;
     const settings = db.membershipSettings || {
       enabled: true,
       amount: 12.00,
       currency: "eur",
       interval: "year",
-      productName: "Lidmaatschap Onafhankelijk Steenwijkerland (1 jaar)",
-      description: "Jaarlijkse partijcontributie voor leden van Onafhankelijk Steenwijkerland (OSL)",
+      productName: `Lidmaatschap ${party.partyName} (1 jaar)`,
+      description: `Jaarlijkse partijcontributie voor leden van ${partyLabel}`,
       requirePaymentAtRegistration: true,
-      bankIban: "NL91 RBRB 0823 4192 11",
-      bankAccountName: "Onafhankelijk Steenwijkerland",
+      bankIban: party.donationIban,
+      bankAccountName: party.donationAccountHolder || party.partyName,
       manualPaymentAmount: 25.00,
       popupEnabled: true,
       popupDelaySeconds: 90,
@@ -114,10 +125,10 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
       popupText: "U kunt ook €25,00 overmaken naar ons rekeningnummer {iban} (t.n.v. {accountName}) en in de omschrijving uw e-mailadres en telefoonnummer zetten. Wij nemen dan contact met u op."
     };
 
-    const hasStripeKey = Boolean(process.env.STRIPE_SECRET_KEY);
-    const hasWebhookSecret = Boolean(process.env.STRIPE_WEBHOOK_SECRET);
-    const maskedSecretKey = process.env.STRIPE_SECRET_KEY
-      ? `${process.env.STRIPE_SECRET_KEY.substring(0, 7)}...${process.env.STRIPE_SECRET_KEY.slice(-4)}`
+    const hasStripeKey = Boolean(stripeCfg.secretKey);
+    const hasWebhookSecret = Boolean(stripeCfg.webhookSecret);
+    const maskedSecretKey = stripeCfg.secretKey
+      ? `${stripeCfg.secretKey.substring(0, 7)}...${stripeCfg.secretKey.slice(-4)}`
       : "";
 
     // Calculate billing metrics
@@ -133,7 +144,8 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
         isConfigured: hasStripeKey,
         hasWebhookSecret,
         maskedSecretKey,
-        publishableKey: process.env.STRIPE_PUBLISHABLE_KEY || "",
+        publishableKey: stripeCfg.publishableKey || "",
+        source: stripeCfg.source,
         webhookUrl: `${req.protocol}://${req.get("host")}/api/stripe/webhook`
       },
       stats: {
@@ -345,7 +357,7 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
   // Stripe Webhook Handler for asynchronous events (strict HMAC signature verification required)
   router.post("/api/stripe/webhook", express.raw({ type: "application/json" }), async (req: any, res: any) => {
     const stripe = getStripe();
-    const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || "").trim();
+    const webhookSecret = (getEffectiveStripeConfig().webhookSecret || "").trim();
 
     if (!stripe || !webhookSecret) {
       return res.status(503).json({ error: "Stripe webhook verificatie is niet geconfigureerd op deze server." });
@@ -468,10 +480,12 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
     }
 
     saveDb(db);
+    const party = getEffectivePartySettings();
+    const partyLabel = party.partyShortName ? `${party.partyName} (${party.partyShortName})` : party.partyName;
     return res.json({
       success: true,
       isNew,
-      message: "Hartelijk dank! U bent succesvol aangemeld voor de nieuwsbrief van Onafhankelijk Steenwijkerland (OSL)."
+      message: `Hartelijk dank! U bent succesvol aangemeld voor de nieuwsbrief van ${partyLabel}.`
     });
   });
 
@@ -524,11 +538,14 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
         try {
           const origin = resolveRequestOrigin(req);
           const confirmUrl = `${origin}/nieuwsbrief/afmelden?email=${encodeURIComponent(normalized)}&token=${encodeURIComponent(expectedHmacToken)}`;
+          const party = getEffectivePartySettings();
+          const partyLabel = party.partyShortName ? `${party.partyName} (${party.partyShortName})` : party.partyName;
+          const shortOrName = party.partyShortName || party.partyName;
           await sendTransactionalEmail(
             normalized,
-            "Bevestig uw afmelding voor de OSL nieuwsbrief",
-            `<p>U heeft aangegeven zich te willen afmelden voor de nieuwsbrief van Onafhankelijk Steenwijkerland (OSL).</p><p><a href="${confirmUrl}" style="display:inline-block;padding:10px 20px;background:#143627;color:#fff;text-decoration:none;border-radius:6px;">Afmelding definitief bevestigen</a></p><p>Heeft u dit niet zelf aangevraagd? Dan kunt u deze e-mail negeren.</p>`,
-            `Bevestig uw afmelding voor de OSL nieuwsbrief via deze link:\n${confirmUrl}\n\nHeeft u dit niet zelf aangevraagd? Negeer deze e-mail.`
+            `Bevestig uw afmelding voor de ${shortOrName} nieuwsbrief`,
+            `<p>U heeft aangegeven zich te willen afmelden voor de nieuwsbrief van ${partyLabel}.</p><p><a href="${confirmUrl}" style="display:inline-block;padding:10px 20px;background:${party.primaryColor};color:#fff;text-decoration:none;border-radius:6px;">Afmelding definitief bevestigen</a></p><p>Heeft u dit niet zelf aangevraagd? Dan kunt u deze e-mail negeren.</p>`,
+            `Bevestig uw afmelding voor de ${shortOrName} nieuwsbrief via deze link:\n${confirmUrl}\n\nHeeft u dit niet zelf aangevraagd? Negeer deze e-mail.`
           );
         } catch (mailErr) {
           console.warn("[NEWSLETTER UNSUBSCRIBE] Kon bevestigingsmail niet versturen:", mailErr);
@@ -581,9 +598,11 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
 
     if (modified) saveDb(db);
 
+    const partyDone = getEffectivePartySettings();
+    const partyLabelDone = partyDone.partyShortName ? `${partyDone.partyName} (${partyDone.partyShortName})` : partyDone.partyName;
     return res.json({
       success: true,
-      message: "U bent succesvol afgemeld voor de nieuwsbrief van Onafhankelijk Steenwijkerland (OSL)."
+      message: `U bent succesvol afgemeld voor de nieuwsbrief van ${partyLabelDone}.`
     });
   });
 
@@ -888,10 +907,11 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
 
   // Admin: Check / Test SMTP Configuration
   router.get("/api/admin/system/smtp-status", requireAuth, requireAdmin, async (req: any, res: any) => {
-    const host = process.env.SMTP_HOST || "";
-    const user = process.env.SMTP_USER || "";
-    const pass = process.env.SMTP_PASS || "";
-    const port = process.env.SMTP_PORT || "587";
+    const smtp = getEffectiveSmtpConfig();
+    const host = smtp.host || "";
+    const user = smtp.user || "";
+    const pass = smtp.pass || "";
+    const port = String(smtp.port || 587);
 
     if (!host || !user || !pass) {
       return res.json({
@@ -899,8 +919,9 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
         host: host || null,
         user: user || null,
         port,
+        source: smtp.source,
         hasPass: !!pass,
-        message: "SMTP is nog NIET volledig geconfigureerd in .env (host, user of pass ontbreekt)."
+        message: "SMTP is nog niet volledig geconfigureerd (stel dit in via Partij-instellingen > E-mail & SMTP of .env)."
       });
     }
 
@@ -920,6 +941,7 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
         host,
         user,
         port,
+        source: smtp.source,
         message: `SMTP-verbinding met ${host}:${port} is succesvol geverifieerd!`
       });
     } catch (err: any) {
@@ -929,6 +951,7 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
         host,
         user,
         port,
+        source: smtp.source,
         error: err.message,
         message: `SMTP-verbinding of authenticatie met ${host}:${port} is mislukt: ${err.message}`
       });

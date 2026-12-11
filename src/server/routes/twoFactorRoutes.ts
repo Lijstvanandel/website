@@ -10,6 +10,7 @@ import {
   formatBase32SecretForDisplay,
   verifyTotpCode,
   buildOtpAuthUri,
+  getTotpIssuer,
   generateTwoFactorQrDataUrl,
   generateRecoveryCodes,
   consumeRecoveryCode,
@@ -228,7 +229,7 @@ export function createTwoFactorRouter(deps: TwoFactorRouterDeps): express.Router
       return res.json({
         qrCodeDataUrl,
         manualKey: formatBase32SecretForDisplay(secret),
-        issuer: "Onafhankelijk Steenwijkerland",
+        issuer: getTotpIssuer(),
         accountLabel,
       });
     } catch (err) {

@@ -33,6 +33,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { BUURTKAART_43_WIJKEN, LEGACY_SLUG_MAP } from "@/data/defaultWijken";
+import { HOOGEVEEN_WIJKEN_PRESET } from "@/data/hoogeveenMapData";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 const navItems = [
   { to: "/standpunten", label: "Standpunten" },
@@ -62,6 +64,8 @@ export const Header = () => {
   const [belOpen, setBelOpen] = useState(false);
   const { theme, toggle } = useTheme();
   const { user, isAuthenticated, logout } = useAuth();
+  const { settings: partySettings } = usePartySettings();
+  const defaultMunicipality = partySettings.municipalityName || "Steenwijkerland";
   const {
     fontSize,
     increaseFontSize,
@@ -116,9 +120,9 @@ export const Header = () => {
     if (detailMatch && detailMatch[1]) {
       const rawSlug = decodeURIComponent(detailMatch[1]).toLowerCase();
       
-      // If slug is empty or matches overview page name, default strictly to Steenwijkerland
+      // If slug is empty or matches overview page name, default strictly to active municipality
       if (!rawSlug || rawSlug === "wijken-en-kernen" || rawSlug === "kernen") {
-        return "Steenwijkerland";
+        return defaultMunicipality;
       }
 
       const mappedSlug = LEGACY_SLUG_MAP[rawSlug] || rawSlug;
@@ -127,7 +131,13 @@ export const Header = () => {
       if (apiWijkenMap[mappedSlug]) return apiWijkenMap[mappedSlug];
       if (apiWijkenMap[rawSlug]) return apiWijkenMap[rawSlug];
 
-      // Check static official 43-unit list
+      // Check Hoogeveen preset list
+      const hoogeveenFound = HOOGEVEEN_WIJKEN_PRESET.find(
+        (w) => w.slug.toLowerCase() === mappedSlug || w.slug.toLowerCase() === rawSlug
+      );
+      if (hoogeveenFound) return hoogeveenFound.naam;
+
+      // Check static official Steenwijkerland list
       const staticFound = BUURTKAART_43_WIJKEN.find(
         (w) => w.slug.toLowerCase() === mappedSlug || w.slug.toLowerCase() === rawSlug
       );
@@ -141,8 +151,8 @@ export const Header = () => {
     }
 
     // Strict default for /wijken-en-kernen, home, and all other non-wijk-detail pages
-    return "Steenwijkerland";
-  }, [location.pathname, apiWijkenMap]);
+    return defaultMunicipality;
+  }, [location.pathname, apiWijkenMap, defaultMunicipality]);
 
   return (
     <>
@@ -155,47 +165,70 @@ export const Header = () => {
             {/* Full Party Website (Onafhankelijk Steenwijkerland) */}
             <Link
               to="/"
-              aria-label="Onafhankelijk Steenwijkerland"
+              aria-label={partySettings.partyName}
               className="flex items-center gap-2.5 sm:gap-3.5 group shrink-0 select-none max-w-fit"
             >
-              <img
-                src="/assets/osl-logo-light-256.webp?v=osl5"
-                srcSet="/assets/osl-logo-light-256.webp?v=osl5 256w, /assets/osl-logo-light-480.webp?v=osl5 480w"
-                sizes="(max-width: 1024px) 112px, 127px"
-                alt="Onafhankelijk Steenwijkerland (OSL) logo"
-                width="127"
-                height="68"
-                loading="eager"
-                decoding="async"
-                onError={(e) => {
-                  const img = e.target as HTMLImageElement;
-                  if (!img.dataset.fallback) {
-                    img.dataset.fallback = "1";
-                    img.srcset = "";
-                    img.src = "/assets/osl-logo-light.png?v=osl4";
-                  }
-                }}
-                className="block dark:hidden h-12 sm:h-14 lg:h-16 xl:h-[68px] w-auto object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
-              />
-              <img
-                src="/assets/osl-logo-dark-256.webp?v=osl5"
-                srcSet="/assets/osl-logo-dark-256.webp?v=osl5 256w, /assets/osl-logo-dark-480.webp?v=osl5 480w"
-                sizes="(max-width: 1024px) 112px, 127px"
-                alt="Onafhankelijk Steenwijkerland (OSL) logo"
-                width="127"
-                height="68"
-                loading="eager"
-                decoding="async"
-                onError={(e) => {
-                  const img = e.target as HTMLImageElement;
-                  if (!img.dataset.fallback) {
-                    img.dataset.fallback = "1";
-                    img.srcset = "";
-                    img.src = "/assets/osl-logo-dark.png?v=osl4";
-                  }
-                }}
-                className="hidden dark:block h-12 sm:h-14 lg:h-16 xl:h-[68px] w-auto object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
-              />
+              {partySettings.logoUrl || partySettings.logoDarkUrl ? (
+                <>
+                  <img
+                    src={partySettings.logoUrl || partySettings.logoDarkUrl}
+                    alt={`${partySettings.partyName} logo`}
+                    height="68"
+                    loading="eager"
+                    decoding="async"
+                    className="block dark:hidden h-12 sm:h-14 lg:h-16 xl:h-[64px] max-w-[180px] w-auto object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
+                  />
+                  <img
+                    src={partySettings.logoDarkUrl || partySettings.logoUrl}
+                    alt={`${partySettings.partyName} logo`}
+                    height="68"
+                    loading="eager"
+                    decoding="async"
+                    className="hidden dark:block h-12 sm:h-14 lg:h-16 xl:h-[64px] max-w-[180px] w-auto object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
+                  />
+                </>
+              ) : (
+                <>
+                  <img
+                    src="/assets/osl-logo-light-256.webp?v=osl5"
+                    srcSet="/assets/osl-logo-light-256.webp?v=osl5 256w, /assets/osl-logo-light-480.webp?v=osl5 480w"
+                    sizes="(max-width: 1024px) 112px, 127px"
+                    alt={`${partySettings.partyName} logo`}
+                    width="127"
+                    height="68"
+                    loading="eager"
+                    decoding="async"
+                    onError={(e) => {
+                      const img = e.target as HTMLImageElement;
+                      if (!img.dataset.fallback) {
+                        img.dataset.fallback = "1";
+                        img.srcset = "";
+                        img.src = "/assets/osl-logo-light.png?v=osl4";
+                      }
+                    }}
+                    className="block dark:hidden h-12 sm:h-14 lg:h-16 xl:h-[68px] w-auto object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
+                  />
+                  <img
+                    src="/assets/osl-logo-dark-256.webp?v=osl5"
+                    srcSet="/assets/osl-logo-dark-256.webp?v=osl5 256w, /assets/osl-logo-dark-480.webp?v=osl5 480w"
+                    sizes="(max-width: 1024px) 112px, 127px"
+                    alt={`${partySettings.partyName} logo`}
+                    width="127"
+                    height="68"
+                    loading="eager"
+                    decoding="async"
+                    onError={(e) => {
+                      const img = e.target as HTMLImageElement;
+                      if (!img.dataset.fallback) {
+                        img.dataset.fallback = "1";
+                        img.srcset = "";
+                        img.src = "/assets/osl-logo-dark.png?v=osl4";
+                      }
+                    }}
+                    className="hidden dark:block h-12 sm:h-14 lg:h-16 xl:h-[68px] w-auto object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
+                  />
+                </>
+              )}
               <div className="border-l border-accent/30 pl-2.5 sm:pl-3.5 py-0.5 flex items-center min-w-0">
                 <div className="h-5 overflow-visible flex items-center max-w-[135px] sm:max-w-[200px] xl:max-w-none">
                   <AnimatePresence mode="wait" initial={false}>
@@ -625,7 +658,7 @@ export const Header = () => {
           <div className="xl:hidden border-t border-accent/20 bg-background/98 backdrop-blur-md shadow-2xl animate-in slide-in-from-top-2 duration-200">
             <nav className="max-w-[1720px] mx-auto px-5 py-5 flex flex-col gap-1.5">
               {/* Current Active Location Indicator if on a wijk page */}
-              {currentSubtitle !== "Steenwijkerland" && (
+              {currentSubtitle !== defaultMunicipality && (
                 <div className="px-3 py-1.5 mb-2 rounded bg-accent/10 border border-accent/20 text-accent text-xs font-semibold uppercase tracking-wider flex items-center justify-between">
                   <span>Huidige locatie:</span>
                   <span className="font-bold">{currentSubtitle}</span>

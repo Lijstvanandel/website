@@ -29,6 +29,7 @@ import {
 import { saveVaultItem, deleteVaultItem } from "../sqliteDatabase.js";
 import { validateUploadedFileOnDisk, resolveSafePublicUploadPath } from "../uploadValidation.js";
 import type { ServerRouteContext } from "../serverContext.js";
+import { getEffectivePartySettings } from "../partySettingsService.js";
 
 const ALLOWED_USER_ROLES = new Set([
   "member",
@@ -483,7 +484,20 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
       const resetUrl = `${origin}/reset-wachtwoord?token=${resetToken}`;
       console.log(`[PASSWORD RESET] Wachtwoord herstelverzoek aangemaakt voor ${user.username}`);
 
-      const emailSubject = "Wachtwoord opnieuw instellen - Onafhankelijk Steenwijkerland (OSL)";
+      const party = getEffectivePartySettings();
+      const partyName = party.partyName;
+      const partyShort = party.partyShortName;
+      const partyLabel = partyShort ? `${partyName} (${partyShort})` : partyName;
+      const partyPortalSubtitle = party.portalSubtitle;
+      const partyPrimaryColor = party.primaryColor || "#143627";
+      const partyAccentColor = party.accentColor || "#EAB308";
+      const partyDomain = (process.env.PRIMARY_DOMAIN || origin.replace(/^https?:\/\//i, "") || "onafhankelijksteenwijkerland.nl")
+        .trim()
+        .replace(/^https?:\/\//i, "")
+        .replace(/\/+$/, "");
+      const partyContactEmail = (party.contactEmail || process.env.SMTP_USER || `info@${partyDomain}`).trim();
+
+      const emailSubject = `Wachtwoord opnieuw instellen - ${partyLabel}`;
       const emailHtml = `
         <!DOCTYPE html>
         <html lang="nl">
@@ -493,19 +507,19 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
             body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; color: #1e293b; padding: 24px 0; }
             .container { max-width: 560px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; padding: 32px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); }
             .header { text-align: center; margin-bottom: 24px; }
-            .header h1 { color: #143627; font-size: 24px; margin: 0 0 8px 0; }
-            .btn { display: inline-block; background-color: #143627; border-bottom: 3px solid #EAB308; color: #ffffff !important; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px; margin: 20px 0; }
+            .header h1 { color: ${partyPrimaryColor}; font-size: 24px; margin: 0 0 8px 0; }
+            .btn { display: inline-block; background-color: ${partyPrimaryColor}; border-bottom: 3px solid ${partyAccentColor}; color: #ffffff !important; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px; margin: 20px 0; }
             .footer { margin-top: 32px; pt-4; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; line-height: 1.5; }
           </style>
         </head>
         <body>
           <div class="container">
             <div class="header">
-              <h1>Onafhankelijk Steenwijkerland</h1>
-              <p style="color: #64748b; font-size: 14px; margin: 0;">Ledenportaal Steenwijkerland</p>
+              <h1>${escapeHtmlBasic(partyName)}</h1>
+              <p style="color: #64748b; font-size: 14px; margin: 0;">${escapeHtmlBasic(partyPortalSubtitle)}</p>
             </div>
             <p>Beste <strong>${escapeHtmlBasic(user.fullName || user.name || user.username)}</strong>,</p>
-            <p>Er is een aanvraag gedaan om het wachtwoord van uw ledenaccount bij Onafhankelijk Steenwijkerland (OSL) opnieuw in te stellen.</p>
+            <p>Er is een aanvraag gedaan om het wachtwoord van uw ledenaccount bij ${escapeHtmlBasic(partyLabel)} opnieuw in te stellen.</p>
             <p>Klik op de onderstaande knop om een nieuw wachtwoord te kiezen:</p>
             <div style="text-align: center;">
               <a href="${resetUrl}" class="btn" target="_blank">Nieuw wachtwoord instellen</a>
@@ -515,17 +529,17 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
             </p>
             <p style="font-size: 12px; color: #94a3b8; word-break: break-all;">
               Werkt de knop niet? Kopieer en plak deze link in uw browser:<br>
-              <a href="${resetUrl}" style="color: #143627;">${resetUrl}</a>
+              <a href="${resetUrl}" style="color: ${partyPrimaryColor};">${resetUrl}</a>
             </p>
             <div class="footer">
-              <p>Met vriendelijke groet,<br><strong>Onafhankelijk Steenwijkerland (OSL)</strong><br>
-              <a href="https://onafhankelijksteenwijkerland.nl" style="color: #143627;">onafhankelijksteenwijkerland.nl</a> &bull; info@onafhankelijksteenwijkerland.nl</p>
+              <p>Met vriendelijke groet,<br><strong>${escapeHtmlBasic(partyLabel)}</strong><br>
+              <a href="https://${escapeHtmlBasic(partyDomain)}" style="color: ${partyPrimaryColor};">${escapeHtmlBasic(partyDomain)}</a> &bull; ${escapeHtmlBasic(partyContactEmail)}</p>
             </div>
           </div>
         </body>
         </html>
       `;
-      const emailText = `Beste ${user.name || user.username},\n\nEr is een aanvraag gedaan om het wachtwoord van uw ledenaccount bij Onafhankelijk Steenwijkerland (OSL) opnieuw in te stellen.\n\nOpen deze link om een nieuw wachtwoord in te stellen:\n${resetUrl}\n\nDeze link is 1 uur geldig.\n\nMet vriendelijke groet,\nOnafhankelijk Steenwijkerland (OSL)`;
+      const emailText = `Beste ${user.name || user.username},\n\nEr is een aanvraag gedaan om het wachtwoord van uw ledenaccount bij ${partyLabel} opnieuw in te stellen.\n\nOpen deze link om een nieuw wachtwoord in te stellen:\n${resetUrl}\n\nDeze link is 1 uur geldig.\n\nMet vriendelijke groet,\n${partyLabel}`;
 
       try {
         const mailRes = await sendTransactionalEmail(user.email || normalizedEmail, emailSubject, emailHtml, emailText);

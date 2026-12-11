@@ -15,7 +15,10 @@ import {
   CreditCard,
   Users,
   Sparkles,
+  Landmark,
+  Copy,
 } from "lucide-react";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -31,6 +34,10 @@ const PRESET_AMOUNTS = [15, 25, 50, 100, 250];
 
 export default function Doneren() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { settings: party } = usePartySettings();
+  const partyName = party.partyName || "Onafhankelijk Steenwijkerland";
+  const municipalityName = party.municipalityName || "Steenwijkerland";
+  const contactEmail = party.contactEmail || "bestuur@onafhankelijksteenwijkerland.nl";
 
   // Form states
   const [selectedAmount, setSelectedAmount] = useState<number | null>(25);
@@ -129,7 +136,7 @@ export default function Doneren() {
 
     if (effectiveAmount > 4500) {
       toast.error(
-        "Conform artikel 3 van het Giftenreglement worden giften boven € 4.500,- per jaar slechts geaccepteerd na schriftelijke instemming van het bestuur. Neem a.u.b. contact op via bestuur@onafhankelijksteenwijkerland.nl."
+        `Conform artikel 3 van het Giftenreglement worden giften boven € 4.500,- per jaar slechts geaccepteerd na schriftelijke instemming van het bestuur. Neem a.u.b. contact op via ${contactEmail}.`
       );
       return;
     }
@@ -230,7 +237,7 @@ export default function Doneren() {
               Hartelijk dank voor uw steun!
             </h1>
             <p className="text-muted-foreground text-sm max-w-md mx-auto leading-relaxed">
-              Uw donatie aan <strong>Onafhankelijk Steenwijkerland</strong> is in goede orde ontvangen. Dankzij betrokken inwoners zoals u kunnen wij ons inzetten voor een leefbaar, bereikbaar en krachtig Steenwijkerland.
+              Uw donatie aan <strong>{partyName}</strong> is in goede orde ontvangen. Dankzij betrokken inwoners zoals u kunnen wij ons inzetten voor een leefbaar, bereikbaar en krachtig {municipalityName}.
             </p>
           </div>
 
@@ -265,10 +272,10 @@ export default function Doneren() {
           Steun de lokale democratie
         </div>
         <h1 className="text-3xl sm:text-4xl font-display font-bold text-foreground">
-          Doneren aan Onafhankelijk Steenwijkerland
+          Doneren aan {partyName}
         </h1>
         <p className="text-muted-foreground text-sm sm:text-base leading-relaxed">
-          Als onafhankelijke lokale partij zijn wij niet afhankelijk van landelijke subsidies. Uw donatie stelt ons in staat om actief aanwezig te zijn in alle kernen en wijken van Steenwijkerland, bijeenkomsten te organiseren en dossiers grondig uit te pluizen.
+          Als onafhankelijke lokale partij zijn wij niet afhankelijk van landelijke subsidies. Uw donatie stelt ons in staat om actief aanwezig te zijn in alle kernen en wijken van {municipalityName}, bijeenkomsten te organiseren en dossiers grondig uit te pluizen.
         </p>
       </div>
 
@@ -388,7 +395,7 @@ export default function Doneren() {
                     onClick={() => setShowRegulations(true)}
                     className="text-primary underline font-medium hover:text-primary/90"
                   >
-                    Giftenreglement van Onafhankelijk Steenwijkerland
+                    Giftenreglement van {partyName}
                   </button>
                   .
                 </label>
@@ -429,8 +436,48 @@ export default function Doneren() {
           </form>
         </div>
 
-        {/* Zijbalk met toelichting & ANBI/Transparantie */}
+        {/* Zijbalk met toelichting, IBAN & ANBI/Transparantie */}
         <div className="lg:col-span-5 space-y-6">
+          {party.donationIban && (
+            <div className="bg-card p-6 rounded-2xl border border-border shadow-sm space-y-3">
+              <h3 className="font-display font-bold text-lg text-foreground flex items-center gap-2">
+                <Landmark className="w-5 h-5 text-accent" />
+                Liever direct overmaken?
+              </h3>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                U kunt uw gift ook rechtstreeks overmaken via uw eigen bank op ons rekeningnummer:
+              </p>
+              <div className="p-3.5 rounded-xl bg-secondary/40 border border-border space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-sm text-foreground tracking-wide">
+                    {party.donationIban}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs text-accent hover:text-accent"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(party.donationIban);
+                      toast.success("IBAN gekopieerd naar klembord");
+                    }}
+                  >
+                    <Copy className="w-3.5 h-3.5 mr-1" />
+                    Kopieer
+                  </Button>
+                </div>
+                <div className="text-muted-foreground">
+                  t.n.v. <strong className="text-foreground">{party.donationAccountHolder || partyName}</strong>
+                </div>
+                {party.donationDescription && (
+                  <div className="text-muted-foreground">
+                    o.v.v. <span className="text-foreground">{party.donationDescription}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="bg-card p-6 rounded-2xl border border-border shadow-sm space-y-4">
             <h3 className="font-display font-bold text-lg text-foreground flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-amber-500" />
@@ -439,7 +486,7 @@ export default function Doneren() {
             <ul className="text-xs text-muted-foreground space-y-2.5 leading-relaxed">
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="w-4 h-4 text-primary shrink-0 mt-0.5" />
-                <span><strong>Onafhankelijk & Lokaal:</strong> Wij behartigen uitsluitend het belang van Steenwijkerland en haar inwoners.</span>
+                <span><strong>Onafhankelijk & Lokaal:</strong> Wij behartigen uitsluitend het belang van {municipalityName} en haar inwoners.</span>
               </li>
               <li className="flex items-start gap-2">
                 <CheckCircle2 className="w-4 h-4 text-primary shrink-0 mt-0.5" />
@@ -458,7 +505,7 @@ export default function Doneren() {
               Transparantie & Giftenreglement
             </h4>
             <p className="text-xs text-muted-foreground leading-relaxed">
-              Onafhankelijk Steenwijkerland hecht aan absolute integriteit. In onze jaarstukken leggen wij volledige verantwoording af over omvang, herkomst en bestemming van ontvangen giften. Giften vanaf € 4.500,- worden tevens openbaar vermeld op onze website.
+              {partyName} hecht aan absolute integriteit. In onze jaarstukken leggen wij volledige verantwoording af over omvang, herkomst en bestemming van ontvangen giften. Giften vanaf € 4.500,- worden tevens openbaar vermeld op onze website.
             </p>
             <Button
               variant="outline"
@@ -574,7 +621,7 @@ export default function Doneren() {
               Veilige Stripe Betaalomgeving
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground pt-1">
-              Vrijwillige donatie aan Onafhankelijk Steenwijkerland
+              Vrijwillige donatie aan {partyName}
             </DialogDescription>
           </DialogHeader>
 
@@ -592,7 +639,7 @@ export default function Doneren() {
             <div className="p-4 rounded-xl bg-secondary/50 border border-border text-xs space-y-2">
               <div className="flex justify-between items-center text-muted-foreground">
                 <span>Doel:</span>
-                <span className="font-medium text-foreground">Gift Onafhankelijk Steenwijkerland</span>
+                <span className="font-medium text-foreground">Gift {partyName}</span>
               </div>
               <div className="flex justify-between items-center pt-1 border-t border-border/60">
                 <span className="font-medium text-foreground">Donatiebedrag:</span>

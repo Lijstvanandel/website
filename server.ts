@@ -54,6 +54,10 @@ import {
 import { syncSteenwijkerlandToezeggingen } from "./src/server/toezeggingenService.js";
 import type { ServerRouteContext } from "./src/server/serverContext.js";
 import { registerAllDomainRoutes } from "./src/server/routes/registerAllRoutes.js";
+import {
+  getEffectiveSmtpConfig,
+  getEffectiveStripeConfig,
+} from "./src/server/partySettingsService.js";
 
 // Safe dynamic sharp helper (avoids crashing server on systems without native libvips)
 let sharpInstance: any = undefined;
@@ -70,16 +74,20 @@ async function getSafeSharp() {
 
 const appDir = typeof __dirname !== "undefined" ? __dirname : process.cwd();
 
-// Ensure .env is explicitly loaded (supports external ENV_FILE / /etc/osl/website.env as well as local .env)
+// Ensure .env is explicitly loaded (supports external ENV_FILE as well as local .env,
+// and falls back to /etc/osl/website.env only for the primary OSL directory to keep multi-instance VPS deployments isolated)
 function ensureEnvLoaded() {
   const explicitEnvFile = (process.env.ENV_FILE || "").trim();
-  const candidates = [
-    ...(explicitEnvFile ? [path.resolve(explicitEnvFile)] : []),
-    "/etc/osl/website.env",
-    path.join(process.cwd(), ".env"),
-    path.join(appDir, ".env"),
-    path.join(appDir, "..", ".env"),
-  ];
+  const cwdAndApp = `${process.cwd()} ${appDir}`;
+  const isOslProjectDir = /(^|[\\/])(lijst-van-andel|osl|onafhankelijksteenwijkerland)([\\/]|$)/i.test(cwdAndApp);
+  const candidates = explicitEnvFile
+    ? [path.resolve(explicitEnvFile)]
+    : [
+        path.join(process.cwd(), ".env"),
+        path.join(appDir, ".env"),
+        path.join(appDir, "..", ".env"),
+        ...(isOslProjectDir ? ["/etc/osl/website.env"] : []),
+      ];
 
   for (const envPath of candidates) {
     if (fs.existsSync(envPath)) {
@@ -130,24 +138,16 @@ console.log("[SMTP CONFIG STATUS]", {
   secure: process.env.SMTP_SECURE || "default (ssl/tls)",
 });
 
-// NodeMailer helper logic
+// NodeMailer helper logic (resolves Vault-stored party SMTP settings first, then .env fallback)
 function getEmailTransporter() {
-  const host = process.env.SMTP_HOST;
-  const port = parseInt(process.env.SMTP_PORT || "465", 10);
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  const secure =
-    process.env.SMTP_SECURE === "true" ||
-    process.env.SMTP_SECURE === "ssl" ||
-    port === 465;
-
-  if (!host || !user || !pass) return null;
+  const cfg = getEffectiveSmtpConfig();
+  if (!cfg.host || !cfg.user || !cfg.pass) return null;
 
   return nodemailer.createTransport({
-    host,
-    port,
-    secure,
-    auth: { user, pass },
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.secure,
+    auth: { user: cfg.user, pass: cfg.pass },
     tls: {
       rejectUnauthorized: false,
     },
@@ -166,10 +166,8 @@ async function sendTransactionalEmail(
   attachments?: any[]
 ): Promise<{ success: boolean; simulated?: boolean; error?: string; messageId?: string }> {
   const transporter = getEmailTransporter();
-  const fromAddress =
-    process.env.SMTP_FROM ||
-    process.env.SMTP_USER ||
-    '"Onafhankelijk Steenwijkerland" <info@onafhankelijksteenwijkerland.nl>';
+  const smtpCfg = getEffectiveSmtpConfig();
+  const fromAddress = smtpCfg.from;
 
   if (!transporter) {
     console.warn(`[EMAIL DISPATCH - SIMULATION MODE]
@@ -233,15 +231,19 @@ if (!process.env.JWT_SECRET) {
 
 const DB_FILE = path.join(process.cwd(), "database.sqlite");
 
-// Stripe Lazy Initialization Client
+// Stripe Lazy Initialization Client (auto-refreshes when Vault secretKey changes)
 let stripeClient: Stripe | null = null;
+let stripeClientKey = "";
 function getStripe(): Stripe | null {
-  const secretKey = process.env.STRIPE_SECRET_KEY;
+  const secretKey = getEffectiveStripeConfig().secretKey;
   if (!secretKey) {
+    stripeClient = null;
+    stripeClientKey = "";
     return null;
   }
-  if (!stripeClient) {
+  if (!stripeClient || stripeClientKey !== secretKey) {
     stripeClient = new Stripe(secretKey);
+    stripeClientKey = secretKey;
   }
   return stripeClient;
 }

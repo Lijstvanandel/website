@@ -76,6 +76,7 @@ import {
   Plus,
   Film,
   Compass,
+  SlidersHorizontal,
 } from "lucide-react";
 import { FractielidBelofte, FractielidMonthlyResult } from "@/components/FractielidWidget";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -114,6 +115,7 @@ import { LoginBenefitsManager } from "@/components/admin/LoginBenefitsManager";
 import { SsoAnalyticsManager } from "@/components/admin/SsoAnalyticsManager";
 import { SpeerpuntenManager } from "@/components/admin/SpeerpuntenManager";
 import { ContentAnalyticsManager } from "@/components/admin/ContentAnalyticsManager";
+import { PartySettingsManager } from "@/components/admin/PartySettingsManager";
 import { TwoFactorSettingsCard } from "@/components/TwoFactorSettingsCard";
 import { safeJson } from "@/lib/api";
 import { useFeatureFlags } from "@/lib/featureFlags";
@@ -2612,6 +2614,19 @@ export default function AdminDashboard() {
           </Button>
           <Button
             type="button"
+            onClick={() => setActiveTab("party-settings")}
+            variant={activeTab === "party-settings" ? "default" : "outline"}
+            className={`shrink-0 text-xs font-semibold uppercase tracking-wider gap-2 h-10 px-4 cursor-pointer ${
+              activeTab === "party-settings"
+                ? "bg-primary text-primary-foreground"
+                : "border-primary/40 bg-primary/10 text-foreground hover:border-primary"
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4 text-accent" />
+            <span>Partij-instellingen</span>
+          </Button>
+          <Button
+            type="button"
             onClick={() => setActiveTab("system")}
             variant={activeTab === "system" ? "default" : "outline"}
             className={`shrink-0 text-xs font-semibold uppercase tracking-wider gap-2 h-10 px-4 cursor-pointer ${
@@ -2749,6 +2764,9 @@ export default function AdminDashboard() {
               <Database className="w-4 h-4 text-accent" /> SSO &amp; Dataproducten
             </TabsTrigger>
           )}
+          <TabsTrigger value="party-settings" className="gap-2 text-xs font-semibold text-foreground">
+            <SlidersHorizontal className="w-4 h-4 text-accent" /> Partij-instellingen
+          </TabsTrigger>
           <TabsTrigger value="system" className="gap-2 text-xs text-accent">
             <Server className="w-4 h-4" /> Systeem & Updates
           </TabsTrigger>
@@ -7065,6 +7083,11 @@ export default function AdminDashboard() {
             <SsoAnalyticsManager token={token || effectiveToken} />
           </TabsContent>
         )}
+
+        {/* PARTIJ-INSTELLINGEN (HUISSTIJL, IBAN, STRIPE, SMTP, BUURTKAART & NOTUBIZ) */}
+        <TabsContent value="party-settings">
+          <PartySettingsManager token={token || effectiveToken} />
+        </TabsContent>
 
         {/* SYSTEEM, CACHE & GITHUB UPDATES */}
         <TabsContent value="system">

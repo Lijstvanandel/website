@@ -25,12 +25,18 @@ function getEnvConfig(customEnvFile) {
     (typeof customEnvFile === "string" && customEnvFile.trim()) ||
     (process.env.ENV_FILE && String(process.env.ENV_FILE).trim()) ||
     "";
+  const localEnvPath = path.join(__dirname, ".env");
   const defaultExternalEnv = "/etc/osl/website.env";
-  const envPath = explicitPath
-    ? path.resolve(explicitPath)
-    : fs.existsSync(defaultExternalEnv)
-      ? defaultExternalEnv
-      : path.join(__dirname, ".env");
+  const isOslProjectDir = /(^|[\\/])(lijst-van-andel|osl|onafhankelijksteenwijkerland)([\\/]|$)/i.test(__dirname);
+
+  let envPath = localEnvPath;
+  if (explicitPath) {
+    envPath = path.resolve(explicitPath);
+  } else if (fs.existsSync(localEnvPath)) {
+    envPath = localEnvPath;
+  } else if (isOslProjectDir && fs.existsSync(defaultExternalEnv)) {
+    envPath = defaultExternalEnv;
+  }
 
   if (fs.existsSync(envPath)) {
     try {
@@ -61,10 +67,13 @@ function getEnvConfig(customEnvFile) {
   return env;
 }
 
+const loadedEnv = getEnvConfig();
+const appName = (process.env.PM2_APP_NAME || loadedEnv.PM2_APP_NAME || "lijst-van-andel").trim();
+
 module.exports = {
   apps: [
     {
-      name: "lijst-van-andel",
+      name: appName,
       script: "./dist/server.cjs",
       // Enkele fork-instance voorkomt SQLITE_BUSY tussen workers; avgRetentionService.ts bewaakt
       // daarnaast expliciet NODE_APP_INSTANCE === "0" + een cross-process lockfile.
@@ -75,7 +84,7 @@ module.exports = {
       max_memory_restart: "1G",
       env: {
         NODE_ENV: "production",
-        ...getEnvConfig(),
+        ...loadedEnv,
       },
     },
   ],

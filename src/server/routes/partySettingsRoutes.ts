@@ -1,0 +1,581 @@
+import express from "express";
+import fs from "fs";
+import path from "path";
+import multer from "multer";
+import type { ServerRouteContext } from "../serverContext.js";
+import { validateUploadedFileOnDisk } from "../uploadValidation.js";
+import { loadVaultTable } from "../vaultDatabase.js";
+import { getClientIp } from "../antiSpamService.js";
+import {
+  getEffectivePartySettings,
+  getDefaultPartySettings,
+  getEffectiveStripeConfig,
+  getMaskedPartySecretsStatus,
+  savePublicPartySettings,
+  savePartyVaultSecrets,
+  verifyAdminStepUpAuth,
+  recordPartySettingsAudit,
+  isValidHexColor,
+  isValidEmailBasic,
+  normalizeAndValidateIban,
+  sanitizeSafeUrl,
+  type PublicPartySettings,
+} from "../partySettingsService.js";
+import {
+  redistributeCouncilTopicsToWijken,
+  buildHoogeveenWijkenRecords,
+} from "../wijkDistributionService.js";
+import {
+  discoverNotubizOrganisation,
+  testNotubizConnection,
+  scrapeNotubizCouncilAgendas,
+} from "../notubizCouncilAdapter.js";
+import { BUURTKAART_43_WIJKEN } from "../../data/defaultWijken.js";
+
+function escapeHtml(raw: string): string {
+  return String(raw || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function createPartySettingsRouter(ctx: ServerRouteContext): express.Router {
+  const {
+    getDb,
+    saveDb,
+    requireAuth,
+    requireAdmin,
+    loginLimiter,
+    sendTransactionalEmail,
+    syncFileAcrossUploadDirs,
+  } = ctx;
+
+  const router = express.Router();
+
+  const brandingUploadDir = path.join(process.cwd(), "public", "uploads", "branding");
+  const brandingStorage = multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      if (!fs.existsSync(brandingUploadDir)) {
+        fs.mkdirSync(brandingUploadDir, { recursive: true });
+      }
+      cb(null, brandingUploadDir);
+    },
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || ".png").toLowerCase().replace(/[^.a-z0-9]/g, "") || ".png";
+      const safeExt = [".png", ".jpg", ".jpeg", ".webp"].includes(ext) ? ext : ".png";
+      cb(null, `party-brand-${Date.now()}-${Math.round(Math.random() * 1e6)}${safeExt}`);
+    },
+  });
+
+  const brandingUpload = multer({
+    storage: brandingStorage,
+    limits: { fileSize: 5 * 1024 * 1024 },
+  });
+
+  // 1. Public branding & non-secret configuration (safe for all site visitors)
+  router.get("/api/party-settings/public", (_req, res) => {
+    const settings = getEffectivePartySettings();
+    const stripe = getEffectiveStripeConfig();
+    return res.json({
+      ...settings,
+      stripePublishableKey: stripe.publishableKey,
+      stripeEnabled: Boolean(stripe.secretKey),
+    });
+  });
+
+  // 2. Admin full party settings view (returns masked secrets status, NEVER plaintext secrets)
+  router.get("/api/admin/party-settings", requireAuth, requireAdmin, (_req, res) => {
+    const settings = getEffectivePartySettings();
+    const defaults = getDefaultPartySettings();
+    const secretsStatus = getMaskedPartySecretsStatus();
+    const db = getDb();
+    const wijken = Array.isArray(db.wijken) ? db.wijken : [];
+    const auditLogs = loadVaultTable("auditLogs")
+      .filter((a: any) => a?.type === "party_settings")
+      .sort((a: any, b: any) => String(b.timestamp || "").localeCompare(String(a.timestamp || "")))
+      .slice(0, 20);
+
+    return res.json({
+      settings,
+      defaults,
+      secrets: secretsStatus,
+      wijkenCount: wijken.length,
+      councilTopicsCount: Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics.length : 0,
+      recentAudit: auditLogs,
+    });
+  });
+
+  // 3. Admin: Update public branding, theme colors, map preset & council provider
+  router.put("/api/admin/party-settings/branding", requireAuth, requireAdmin, (req: any, res: any) => {
+    const body = req.body || {};
+    const patch: Partial<PublicPartySettings> = {};
+    const changedFields: string[] = [];
+
+    const setStr = (key: keyof PublicPartySettings, maxLen: number) => {
+      if (typeof body[key] === "string") {
+        (patch as any)[key] = body[key].trim().slice(0, maxLen);
+        changedFields.push(String(key));
+      }
+    };
+
+    setStr("partyName", 120);
+    setStr("partyShortName", 24);
+    setStr("slogan", 280);
+    setStr("portalSubtitle", 120);
+    setStr("twoFactorIssuer", 80);
+    setStr("municipalityName", 100);
+    setStr("postalAddress", 200);
+    setStr("notubizMunicipalityName", 120);
+    setStr("notubizOrganisationId", 40);
+
+    if (typeof body.contactEmail === "string" && body.contactEmail.trim()) {
+      if (!isValidEmailBasic(body.contactEmail)) {
+        return res.status(400).json({ error: "Vul een geldig contact e-mailadres in." });
+      }
+      patch.contactEmail = body.contactEmail.trim();
+      changedFields.push("contactEmail");
+    }
+
+    if (typeof body.facebookUrl === "string") {
+      patch.facebookUrl = sanitizeSafeUrl(body.facebookUrl, false);
+      changedFields.push("facebookUrl");
+    }
+    if (typeof body.instagramUrl === "string") {
+      patch.instagramUrl = sanitizeSafeUrl(body.instagramUrl, false);
+      changedFields.push("instagramUrl");
+    }
+    if (typeof body.notubizPortalUrl === "string") {
+      patch.notubizPortalUrl = sanitizeSafeUrl(body.notubizPortalUrl, false);
+      changedFields.push("notubizPortalUrl");
+    }
+
+    if (body.primaryColor !== undefined) {
+      if (!isValidHexColor(body.primaryColor)) {
+        return res.status(400).json({ error: "Primaire kleur moet een geldige hex-code zijn (bijv. #143627)." });
+      }
+      patch.primaryColor = body.primaryColor.trim().toUpperCase();
+      changedFields.push("primaryColor");
+    }
+    if (body.accentColor !== undefined) {
+      if (!isValidHexColor(body.accentColor)) {
+        return res.status(400).json({ error: "Accentkleur moet een geldige hex-code zijn (bijv. #EAB308)." });
+      }
+      patch.accentColor = body.accentColor.trim().toUpperCase();
+      changedFields.push("accentColor");
+    }
+    if (body.surfaceTone === "dark" || body.surfaceTone === "light") {
+      patch.surfaceTone = body.surfaceTone;
+      changedFields.push("surfaceTone");
+    }
+    if (body.mapPreset === "steenwijkerland" || body.mapPreset === "hoogeveen" || body.mapPreset === "custom") {
+      patch.mapPreset = body.mapPreset;
+      changedFields.push("mapPreset");
+    }
+    if (body.councilProvider === "ibabs" || body.councilProvider === "notubiz") {
+      patch.councilProvider = body.councilProvider;
+      changedFields.push("councilProvider");
+    }
+    if (typeof body.autoSyncEnabled === "boolean") {
+      patch.autoSyncEnabled = body.autoSyncEnabled;
+      changedFields.push("autoSyncEnabled");
+    }
+    if (body.clearLogo === true) {
+      patch.logoUrl = "";
+      changedFields.push("logoUrl");
+    }
+    if (body.clearLogoDark === true) {
+      patch.logoDarkUrl = "";
+      changedFields.push("logoDarkUrl");
+    }
+
+    const updated = savePublicPartySettings(patch, req.user?.username || "admin");
+    recordPartySettingsAudit({
+      actorUsername: req.user?.username || "admin",
+      actorId: req.user?.id,
+      action: "update_branding",
+      changedFields,
+      ip: getClientIp(req),
+    });
+
+    return res.json({
+      success: true,
+      message: "Partij-instellingen succesvol opgeslagen.",
+      settings: updated,
+    });
+  });
+
+  // 4. Admin: Upload party logo or dark logo (magic-byte validated image)
+  router.post(
+    "/api/admin/party-settings/logo",
+    requireAuth,
+    requireAdmin,
+    brandingUpload.single("logo"),
+    (req: any, res: any) => {
+      if (!req.file) {
+        return res.status(400).json({ error: "Geen logobestand ontvangen." });
+      }
+      const check = validateUploadedFileOnDisk(req.file.path, req.file.originalname, "image");
+      if (!check.valid) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore
+        }
+        return res.status(400).json({ error: check.reason || "Alleen PNG, JPG of WebP afbeeldingen zijn toegestaan." });
+      }
+
+      syncFileAcrossUploadDirs(req.file.path);
+      const relUrl = `/uploads/branding/${req.file.filename}`;
+      const variant = String(req.body?.variant || "primary").trim().toLowerCase();
+      const patch: Partial<PublicPartySettings> =
+        variant === "dark"
+          ? { logoDarkUrl: relUrl }
+          : variant === "favicon"
+            ? { faviconUrl: relUrl }
+            : { logoUrl: relUrl };
+
+      const updated = savePublicPartySettings(patch, req.user?.username || "admin");
+      recordPartySettingsAudit({
+        actorUsername: req.user?.username || "admin",
+        actorId: req.user?.id,
+        action: `upload_${variant}_logo`,
+        changedFields: Object.keys(patch),
+        ip: getClientIp(req),
+      });
+
+      return res.json({
+        success: true,
+        url: relUrl,
+        settings: updated,
+      });
+    }
+  );
+
+  // 5. Admin: Update sensitive financial & SMTP settings (requires step-up password + 2FA confirmation)
+  router.put("/api/admin/party-settings/sensitive", loginLimiter, requireAuth, requireAdmin, async (req: any, res: any) => {
+    const body = req.body || {};
+    const stepUp = await verifyAdminStepUpAuth(req.user, body.currentPassword, body.totpCode);
+    if (!stepUp.ok) {
+      return res.status(stepUp.status || 403).json({
+        error: stepUp.error,
+        requiresTwoFactor: stepUp.requiresTwoFactor || false,
+      });
+    }
+
+    const publicPatch: Partial<PublicPartySettings> = {};
+    const vaultPatch: Record<string, any> = {};
+    const changedFields: string[] = [];
+
+    // Donation IBAN & account details
+    if (body.donationIban !== undefined) {
+      const ibanRes = normalizeAndValidateIban(body.donationIban);
+      if (!ibanRes.valid) {
+        return res.status(400).json({ error: "Ongeldig IBAN-formaat (bijv. NL91 RBRB 0823 4192 11)." });
+      }
+      publicPatch.donationIban = ibanRes.formatted;
+      changedFields.push("donationIban");
+      // Also mirror IBAN into membershipSettings for consistent display
+      const db = getDb();
+      if (!db.membershipSettings) db.membershipSettings = {};
+      db.membershipSettings.bankIban = ibanRes.formatted;
+      saveDb(db);
+    }
+    if (typeof body.donationAccountHolder === "string") {
+      publicPatch.donationAccountHolder = body.donationAccountHolder.trim().slice(0, 120);
+      changedFields.push("donationAccountHolder");
+    }
+    if (typeof body.donationDescription === "string") {
+      publicPatch.donationDescription = body.donationDescription.trim().slice(0, 140);
+      changedFields.push("donationDescription");
+    }
+
+    // Stripe keys
+    if (typeof body.stripePublishableKey === "string") {
+      const pk = body.stripePublishableKey.trim();
+      if (pk && !/^pk_(test|live)_[A-Za-z0-9_]+$/.test(pk)) {
+        return res.status(400).json({ error: "Stripe Publishable Key moet beginnen met pk_test_ of pk_live_." });
+      }
+      publicPatch.stripePublishableKey = pk;
+      changedFields.push("stripePublishableKey");
+    }
+    if (typeof body.stripeSecretKey === "string" && body.stripeSecretKey.trim()) {
+      const sk = body.stripeSecretKey.trim();
+      if (!/^(sk|rk)_(test|live)_[A-Za-z0-9_]+$/.test(sk)) {
+        return res.status(400).json({ error: "Stripe Secret Key moet beginnen met sk_test_, sk_live_ of rk_." });
+      }
+      vaultPatch.stripeSecretKey = sk;
+      changedFields.push("stripeSecretKey");
+    } else if (body.clearStripeSecretKey === true) {
+      vaultPatch.stripeSecretKey = "";
+      changedFields.push("stripeSecretKey(cleared)");
+    }
+
+    if (typeof body.stripeWebhookSecret === "string" && body.stripeWebhookSecret.trim()) {
+      const wh = body.stripeWebhookSecret.trim();
+      if (!/^whsec_[A-Za-z0-9_]+$/.test(wh)) {
+        return res.status(400).json({ error: "Stripe Webhook Secret moet beginnen met whsec_." });
+      }
+      vaultPatch.stripeWebhookSecret = wh;
+      changedFields.push("stripeWebhookSecret");
+    } else if (body.clearStripeWebhookSecret === true) {
+      vaultPatch.stripeWebhookSecret = "";
+      changedFields.push("stripeWebhookSecret(cleared)");
+    }
+
+    // SMTP configuration
+    if (typeof body.smtpHost === "string") {
+      vaultPatch.smtpHost = body.smtpHost.trim().slice(0, 180);
+      changedFields.push("smtpHost");
+    }
+    if (body.smtpPort !== undefined && String(body.smtpPort).trim() !== "") {
+      const portNum = parseInt(String(body.smtpPort), 10);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        return res.status(400).json({ error: "Ongeldige SMTP-poort (kies bijv. 465 of 587)." });
+      }
+      vaultPatch.smtpPort = String(portNum);
+      changedFields.push("smtpPort");
+    }
+    if (typeof body.smtpSecure === "boolean") {
+      vaultPatch.smtpSecure = body.smtpSecure;
+      changedFields.push("smtpSecure");
+    }
+    if (typeof body.smtpUser === "string") {
+      vaultPatch.smtpUser = body.smtpUser.trim().slice(0, 180);
+      changedFields.push("smtpUser");
+    }
+    if (typeof body.smtpFrom === "string") {
+      vaultPatch.smtpFrom = body.smtpFrom.trim().slice(0, 220);
+      changedFields.push("smtpFrom");
+    }
+    if (typeof body.smtpPass === "string" && body.smtpPass.trim()) {
+      vaultPatch.smtpPass = body.smtpPass.trim();
+      changedFields.push("smtpPass");
+    } else if (body.clearSmtpPass === true) {
+      vaultPatch.smtpPass = "";
+      changedFields.push("smtpPass(cleared)");
+    }
+
+    const actor = req.user?.username || "admin";
+    const updatedSettings =
+      Object.keys(publicPatch).length > 0
+        ? savePublicPartySettings(publicPatch, actor)
+        : getEffectivePartySettings();
+
+    if (Object.keys(vaultPatch).length > 0) {
+      savePartyVaultSecrets(vaultPatch, actor);
+    }
+
+    recordPartySettingsAudit({
+      actorUsername: actor,
+      actorId: req.user?.id,
+      action: "update_sensitive_settings",
+      changedFields,
+      ip: getClientIp(req),
+    });
+
+    // Notify primary contact/admin email about sensitive changes (best-effort)
+    const notifyTarget = req.user?.email || updatedSettings.contactEmail;
+    if (notifyTarget && changedFields.length > 0) {
+      const subject = `[Beveiligingsmelding] Gevoelige partij-instellingen gewijzigd — ${updatedSettings.partyName}`;
+      const html = `<p>Beheerder <strong>${escapeHtml(actor)}</strong> heeft zojuist gevoelige instellingen gewijzigd voor <strong>${escapeHtml(updatedSettings.partyName)}</strong>.</p><p><strong>Gewijzigde velden:</strong> ${escapeHtml(changedFields.join(", "))}</p><p><strong>Tijdstip:</strong> ${new Date().toLocaleString("nl-NL")}</p><p>Herkent u deze wijziging niet? Wijzig dan direct uw beheerderswachtwoord en controleer de instellingen.</p>`;
+      sendTransactionalEmail(notifyTarget, subject, html).catch(() => {});
+    }
+
+    return res.json({
+      success: true,
+      message: "Gevoelige instellingen versleuteld opgeslagen in de kluis.",
+      settings: updatedSettings,
+      secrets: getMaskedPartySecretsStatus(),
+    });
+  });
+
+  // 6. Admin: Send live SMTP test email
+  router.post("/api/admin/party-settings/test-smtp", requireAuth, requireAdmin, async (req: any, res: any) => {
+    const targetEmail = String(req.body?.email || req.user?.email || "").trim();
+    if (!isValidEmailBasic(targetEmail)) {
+      return res.status(400).json({ error: "Vul een geldig e-mailadres in om een testmail naar te verzenden." });
+    }
+    const settings = getEffectivePartySettings();
+    const result = await sendTransactionalEmail(
+      targetEmail,
+      `SMTP Testmail — ${settings.partyName}`,
+      `<div style="font-family:sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:8px;"><h2 style="color:${escapeHtml(settings.primaryColor)};margin-top:0;">${escapeHtml(settings.partyName)}</h2><p>Deze testmail bevestigt dat uw SMTP-configuratie correct werkt voor nieuwsbrieven, wachtwoordherstel en systeemmeldingen.</p><p style="font-size:12px;color:#64748b;">Verzonden op ${new Date().toLocaleString("nl-NL")}</p></div>`,
+      `SMTP Testmail van ${settings.partyName}. Uw e-mailinstellingen werken correct.`
+    );
+    if (!result.success) {
+      return res.status(400).json({ error: result.error || "Kon testmail niet verzenden via SMTP." });
+    }
+    return res.json({
+      success: true,
+      message: `Testmail succesvol verzonden naar ${targetEmail}!`,
+      messageId: result.messageId,
+    });
+  });
+
+  // 7. Admin: Lookup / test NotuBiz municipality connection
+  router.post("/api/admin/party-settings/test-notubiz", requireAuth, requireAdmin, async (req: any, res: any) => {
+    try {
+      const municipalityName = String(req.body?.municipalityName || "").trim();
+      const organisationId = String(req.body?.organisationId || "").trim();
+      if (req.body?.lookupOnly === true) {
+        const lookup = await discoverNotubizOrganisation(municipalityName || "Hoogeveen");
+        return res.json({ success: true, ...lookup });
+      }
+      const testRes = await testNotubizConnection({ municipalityName, organisationId });
+      return res.status(testRes.ok ? 200 : 400).json(testRes);
+    } catch (err: any) {
+      return res.status(502).json({
+        ok: false,
+        error: `Kon geen verbinding maken met NotuBiz: ${err?.message || "onbekende fout"}`,
+      });
+    }
+  });
+
+  // 8. Admin: Trigger immediate NotuBiz council sync (with automatic wijk/kern distribution)
+  router.post("/api/admin/party-settings/sync-notubiz", requireAuth, requireAdmin, async (req: any, res: any) => {
+    try {
+      const summary = await scrapeNotubizCouncilAgendas({
+        organisationId: req.body?.organisationId ? String(req.body.organisationId).trim() : undefined,
+        municipalityName: req.body?.municipalityName ? String(req.body.municipalityName).trim() : undefined,
+        downloadPdfs: req.body?.downloadPdfs !== false,
+      });
+      return res.json({
+        success: true,
+        message: `NotuBiz synchronisatie voltooid (${summary.municipalityName}): ${summary.topicsAdded} nieuw, ${summary.topicsUpdated} bijgewerkt, ${summary.wijkTopicsMatched} onderwerpen gekoppeld aan wijken/dorpen.`,
+        summary,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: err?.message || "Fout bij synchroniseren van NotuBiz raadsstukken.",
+      });
+    }
+  });
+
+  // 9. Admin: Apply neighborhood map preset (Hoogeveen or Steenwijkerland) into db.wijken
+  router.post("/api/admin/party-settings/apply-map-preset", requireAuth, requireAdmin, (req: any, res: any) => {
+    const preset = String(req.body?.preset || "").trim().toLowerCase();
+    const mode = String(req.body?.mode || "replace").trim().toLowerCase(); // "replace" | "merge"
+
+    if (preset !== "hoogeveen" && preset !== "steenwijkerland") {
+      return res.status(400).json({ error: "Kies een geldige kaart-preset ('hoogeveen' of 'steenwijkerland')." });
+    }
+
+    const db = getDb();
+    const existingWijken: any[] = Array.isArray(db.wijken) ? db.wijken : [];
+    const presetRecords =
+      preset === "hoogeveen"
+        ? buildHoogeveenWijkenRecords()
+        : BUURTKAART_43_WIJKEN.map((w, idx) => ({
+            id: `swl-${w.slug}`,
+            slug: w.slug,
+            naam: w.naam,
+            type: "kern",
+            beschrijving: `Kern ${w.naam} in gemeente Steenwijkerland.`,
+            speerpunten: [],
+            keywords: [w.naam.toLowerCase()],
+            order: idx + 1,
+          }));
+
+    if (mode === "merge") {
+      const bySlug = new Map<string, any>();
+      existingWijken.forEach((w) => {
+        if (w?.slug) bySlug.set(String(w.slug).toLowerCase(), w);
+      });
+      presetRecords.forEach((rec) => {
+        const key = rec.slug.toLowerCase();
+        if (!bySlug.has(key)) {
+          bySlug.set(key, rec);
+        } else {
+          const cur = bySlug.get(key);
+          if (!Array.isArray(cur.keywords) || cur.keywords.length === 0) {
+            cur.keywords = rec.keywords;
+          }
+        }
+      });
+      db.wijken = Array.from(bySlug.values());
+    } else {
+      db.wijken = presetRecords;
+    }
+
+    const dist = redistributeCouncilTopicsToWijken(db);
+    saveDb(db);
+
+    const updatedSettings = savePublicPartySettings(
+      {
+        mapPreset: preset,
+        municipalityName: preset === "hoogeveen" ? "Hoogeveen" : "Steenwijkerland",
+        ...(preset === "hoogeveen"
+          ? {
+              councilProvider: "notubiz",
+              notubizMunicipalityName: "Gemeente Hoogeveen",
+              notubizPortalUrl: "https://hoogeveen.notubiz.nl",
+            }
+          : { councilProvider: "ibabs" }),
+      },
+      req.user?.username || "admin"
+    );
+
+    recordPartySettingsAudit({
+      actorUsername: req.user?.username || "admin",
+      actorId: req.user?.id,
+      action: `apply_map_preset_${preset}`,
+      changedFields: ["mapPreset", "wijken"],
+      ip: getClientIp(req),
+    });
+
+    return res.json({
+      success: true,
+      message: `${db.wijken.length} wijken en kernen voor ${preset === "hoogeveen" ? "Gemeente Hoogeveen" : "Gemeente Steenwijkerland"} geladen en gekoppeld.`,
+      wijkenCount: db.wijken.length,
+      distribution: dist,
+      settings: updatedSettings,
+    });
+  });
+
+  // 10. Admin: Re-run automatic wijk/kern keyword distribution on all council topics
+  router.post("/api/admin/party-settings/redistribute-wijken", requireAuth, requireAdmin, (_req: any, res: any) => {
+    const db = getDb();
+    const dist = redistributeCouncilTopicsToWijken(db);
+    saveDb(db);
+    return res.json({
+      success: true,
+      message: `${dist.topicsMatched} van ${dist.topicsProcessed} raadsonderwerpen automatisch gekoppeld aan wijken en dorpen (${dist.totalLinksCreated} koppelingen).`,
+      distribution: dist,
+    });
+  });
+
+  // 11. Admin: Update keywords of a specific wijk/dorp directly
+  router.put("/api/admin/party-settings/wijk-keywords/:slug", requireAuth, requireAdmin, (req: any, res: any) => {
+    const slug = String(req.params.slug || "").trim().toLowerCase();
+    const rawKeywords = req.body?.keywords;
+    const keywords: string[] = Array.isArray(rawKeywords)
+      ? rawKeywords.map((k) => String(k || "").trim()).filter((k) => k.length >= 2).slice(0, 60)
+      : typeof rawKeywords === "string"
+        ? rawKeywords
+            .split(/[,;\n]+/)
+            .map((k) => k.trim())
+            .filter((k) => k.length >= 2)
+            .slice(0, 60)
+        : [];
+
+    const db = getDb();
+    const wijken: any[] = Array.isArray(db.wijken) ? db.wijken : [];
+    const target = wijken.find((w) => String(w?.slug || "").toLowerCase() === slug);
+    if (!target) {
+      return res.status(404).json({ error: "Wijk of dorp niet gevonden." });
+    }
+    target.keywords = keywords;
+    target.updatedAt = new Date().toISOString();
+    const dist = redistributeCouncilTopicsToWijken(db);
+    saveDb(db);
+
+    return res.json({
+      success: true,
+      wijk: target,
+      distribution: dist,
+    });
+  });
+
+  return router;
+}

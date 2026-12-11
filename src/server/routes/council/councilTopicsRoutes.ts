@@ -36,6 +36,9 @@ import {
   getTopicMunicipality,
   resolveRequestMunicipality,
 } from "./councilSharedHelpers.js";
+import { getEffectivePartySettings } from "../../partySettingsService.js";
+import { scrapeNotubizCouncilAgendas } from "../../notubizCouncilAdapter.js";
+import { redistributeCouncilTopicsToWijken } from "../../wijkDistributionService.js";
 
 export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Router {
   const router = express.Router();
@@ -244,28 +247,51 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
   });
 
   // 2. Trigger manual scrape on demand (Protected by Idempotent Background Job Queue)
+  // Automatically routes to NotuBiz (e.g. Gemeente Hoogeveen) or iBabs (Steenwijkerland) based on Party Settings.
   router.post("/api/council/scrape-now", requireAuth, requireCouncilOrAdmin, async (req: any, res: any) => {
     res.setHeader("Content-Type", "application/json");
     try {
-      const syncType = "COUNCIL_IBABS_SYNC";
-      const idempotencyKey = `ibabs-scrape-${new Date().toISOString().slice(0, 13)}`;
+      const partySettings = getEffectivePartySettings();
+      const useNotubiz = partySettings.councilProvider === "notubiz";
+      const syncType = useNotubiz ? "COUNCIL_NOTUBIZ_SYNC" : "COUNCIL_IBABS_SYNC";
+      const idempotencyKey = `${useNotubiz ? "notubiz" : "ibabs"}-scrape-${new Date().toISOString().slice(0, 13)}`;
+
+      const runActiveSync = async (bgJobId?: string) => {
+        if (useNotubiz) {
+          if (bgJobId) globalBackgroundJobQueue.updateProgress(bgJobId, 25, `Ophalen vergaderingen van NotuBiz (${partySettings.notubizMunicipalityName})...`);
+          const summary = await scrapeNotubizCouncilAgendas();
+          if (bgJobId) globalBackgroundJobQueue.updateProgress(bgJobId, 100, "NotuBiz synchronisatie & wijkverdeling afgerond");
+          return summary;
+        }
+        if (bgJobId) globalBackgroundJobQueue.updateProgress(bgJobId, 25, "Ophalen vergaderingen van iBabs...");
+        const summary = await scrapeCouncilAgendas(undefined, { isManual: true });
+        if (bgJobId) globalBackgroundJobQueue.updateProgress(bgJobId, 80, "Topic categorisatie & dossierverdeling...");
+        try {
+          await distributeSteenwijkerlandDossiers();
+        } catch (dErr: any) {
+          console.warn("[STEENWIJKERLAND DOSSIERVERDELING WARN]:", dErr?.message);
+        }
+        try {
+          const db = getDb();
+          redistributeCouncilTopicsToWijken(db);
+          saveDb(db);
+        } catch {
+          // non-fatal
+        }
+        if (bgJobId) globalBackgroundJobQueue.updateProgress(bgJobId, 100, "Scraping en verdeling succesvol afgerond");
+        return summary;
+      };
 
       const { job, isDuplicate } = globalBackgroundJobQueue.enqueue(
         syncType,
         idempotencyKey,
-        async (bgJob) => {
-          globalBackgroundJobQueue.updateProgress(bgJob.id, 25, "Ophalen vergaderingen van iBabs...");
-          const summary = await scrapeCouncilAgendas(undefined, { isManual: true });
-          globalBackgroundJobQueue.updateProgress(bgJob.id, 80, "Topic categorisatie & dossierverdeling...");
-          try {
-            await distributeSteenwijkerlandDossiers();
-          } catch (dErr: any) {
-            console.warn("[STEENWIJKERLAND DOSSIERVERDELING WARN]:", dErr?.message);
-          }
-          globalBackgroundJobQueue.updateProgress(bgJob.id, 100, "Scraping en verdeling succesvol afgerond");
-          return summary;
-        },
-        { initiatedBy: req.user?.username || "raadslid", initialAction: "Starten iBabs synchronisatie..." }
+        async (bgJob) => runActiveSync(bgJob.id),
+        {
+          initiatedBy: req.user?.username || "raadslid",
+          initialAction: useNotubiz
+            ? `Starten NotuBiz synchronisatie (${partySettings.notubizMunicipalityName})...`
+            : "Starten iBabs synchronisatie...",
+        }
       );
 
       if (req.query.async === "true") {
@@ -278,13 +304,16 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
         });
       }
 
-      const summary = await scrapeCouncilAgendas(undefined, { isManual: true });
-      try {
-        await distributeSteenwijkerlandDossiers();
-      } catch (dErr: any) {
-        console.warn("[STEENWIJKERLAND AUTO-DISTRIBUTE]:", dErr?.message);
-      }
-      return res.json({ success: true, message: "Agenda's en documenten voor Steenwijkerland succesvol gescraped en verdeeld over dossiers!", summary, jobId: job.id });
+      const summary = await runActiveSync();
+      return res.json({
+        success: true,
+        message: useNotubiz
+          ? `NotuBiz vergaderstukken voor ${partySettings.notubizMunicipalityName} succesvol opgehaald en over wijken/dorpen verdeeld!`
+          : "Agenda's en documenten voor Steenwijkerland succesvol gescraped en verdeeld over dossiers!",
+        provider: partySettings.councilProvider,
+        summary,
+        jobId: job.id,
+      });
     } catch (err: any) {
       console.error("[RAADSPANEEL SCRAPER FOUT]", err);
       return res.status(500).json({ error: "Fout bij scrapen van vergaderstukken: " + err.message });
@@ -295,7 +324,22 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
   router.post("/api/council/sync-dossiers", requireAuth, requireCouncilOrAdmin, async (_req: any, res: any) => {
     res.setHeader("Content-Type", "application/json");
     try {
+      const partySettings = getEffectivePartySettings();
+      if (partySettings.councilProvider === "notubiz") {
+        const db = getDb();
+        const wijkRes = redistributeCouncilTopicsToWijken(db);
+        saveDb(db);
+        return res.json({
+          success: true,
+          message: `Succesvol gesynchroniseerd: ${wijkRes.topicsMatched} van ${wijkRes.topicsProcessed} raadsonderwerpen verdeeld over wijken en dorpen van ${partySettings.municipalityName}!`,
+          municipality: partySettings.municipalityName,
+          result: wijkRes,
+        });
+      }
       const distResult = await distributeSteenwijkerlandDossiers();
+      const db = getDb();
+      redistributeCouncilTopicsToWijken(db);
+      saveDb(db);
       return res.json({
         success: true,
         message: `Succesvol gesynchroniseerd: ${distResult.topicsDistributedCount} agendapunten en ${distResult.documentsDistributedCount} bespreekstukken verdeeld over ${distResult.dossiersCount} Steenwijkerlandse dossiers en subdossiers!`,
@@ -313,7 +357,11 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
   router.post("/api/council/diff-check-now", requireAuth, requireCouncilOrAdmin, async (_req: any, res: any) => {
     res.setHeader("Content-Type", "application/json");
     try {
-      const summary = await scrapeCouncilAgendas(undefined, { isManual: true });
+      const partySettings = getEffectivePartySettings();
+      const summary =
+        partySettings.councilProvider === "notubiz"
+          ? await scrapeNotubizCouncilAgendas()
+          : await scrapeCouncilAgendas(undefined, { isManual: true });
       const db = getDb();
       const allTopics = db.councilAgendaTopics || [];
       const topicsWithDumps = allTopics.filter((t: any) => t.hasRecentDump || t.hasDocumentDiff);
@@ -322,7 +370,7 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
         success: true,
         message: topicsWithDumps.length > 0
           ? `Diff-check voltooid! ${topicsWithDumps.length} agendapunt(en) met recente updates of 'vrijdagmiddag-dumps' gevonden.`
-          : "Diff-check voltooid: Alle raadsstukken voor Steenwijkerland zijn 100% up-to-date. Geen nieuwe dumps gedetecteerd.",
+          : `Diff-check voltooid: Alle raadsstukken voor ${partySettings.municipalityName} zijn 100% up-to-date. Geen nieuwe dumps gedetecteerd.`,
         summary,
         topicsWithDumpsCount: topicsWithDumps.length,
         topics: allTopics,

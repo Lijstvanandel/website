@@ -33,6 +33,7 @@ export const ALLOWED_OFFICIAL_DOMAINS = [
   "drents-overijsselse-delta.nl",
   "wdodelta.nl",
   "steenwijkerland.nl",
+  "hoogeveen.nl",
   "officielebekendmakingen.nl",
   "overheid.nl",
   "alphenaandenrijn.nl",

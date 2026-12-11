@@ -6,15 +6,17 @@ import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { useFeatureFlags } from "@/lib/featureFlags";
 import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
-
-const socials = [
-  { icon: Facebook, label: "Facebook", href: "https://www.facebook.com/onafhankelijksteenwijkerland" },
-  { icon: Instagram, label: "Instagram", href: "https://www.instagram.com/onafhankelijksteenwijkerland" },
-  { icon: Mail, label: "E-mail", href: "mailto:info@onafhankelijksteenwijkerland.nl" },
-];
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 export const Footer = () => {
   const features = useFeatureFlags();
+  const { settings: party } = usePartySettings();
+  const socials = [
+    ...(party.facebookUrl ? [{ icon: Facebook, label: "Facebook", href: party.facebookUrl }] : []),
+    ...(party.instagramUrl ? [{ icon: Instagram, label: "Instagram", href: party.instagramUrl }] : []),
+    ...(party.contactEmail ? [{ icon: Mail, label: "E-mail", href: `mailto:${party.contactEmail}` }] : []),
+  ];
+  const partyLabel = party.partyShortName ? `${party.partyName} (${party.partyShortName})` : party.partyName;
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [subscribed, setSubscribed] = useState(false);
@@ -68,48 +70,69 @@ export const Footer = () => {
     <footer className="border-t border-border/20 dark:border-accent/20 bg-twente-black transition-colors">
       <div className={`container py-12 grid grid-cols-1 md:grid-cols-2 ${features.newsletter ? "lg:grid-cols-4" : "lg:grid-cols-3"} gap-8`}>
         <div>
-          <Link to="/" className="inline-block mb-4 group" aria-label="Onafhankelijk Steenwijkerland">
-            <img
-              src="/assets/osl-logo-light-480.webp?v=osl5"
-              srcSet="/assets/osl-logo-light-256.webp?v=osl5 256w, /assets/osl-logo-light-480.webp?v=osl5 480w"
-              sizes="(max-width: 640px) 180px, 240px"
-              alt="Onafhankelijk Steenwijkerland (OSL) logo"
-              width="240"
-              height="128"
-              loading="lazy"
-              decoding="async"
-              onError={(e) => {
-                const img = e.target as HTMLImageElement;
-                if (!img.dataset.fallback) {
-                  img.dataset.fallback = "1";
-                  img.srcset = "";
-                  img.src = "/assets/osl-logo-light.png?v=osl4";
-                }
-              }}
-              className="block dark:hidden h-24 sm:h-28 lg:h-32 w-auto max-w-full object-contain shrink-0 transition-transform duration-300 group-hover:scale-[1.02]"
-            />
-            <img
-              src="/assets/osl-logo-dark-480.webp?v=osl5"
-              srcSet="/assets/osl-logo-dark-256.webp?v=osl5 256w, /assets/osl-logo-dark-480.webp?v=osl5 480w"
-              sizes="(max-width: 640px) 180px, 240px"
-              alt="Onafhankelijk Steenwijkerland (OSL) logo"
-              width="240"
-              height="128"
-              loading="lazy"
-              decoding="async"
-              onError={(e) => {
-                const img = e.target as HTMLImageElement;
-                if (!img.dataset.fallback) {
-                  img.dataset.fallback = "1";
-                  img.srcset = "";
-                  img.src = "/assets/osl-logo-dark.png?v=osl4";
-                }
-              }}
-              className="hidden dark:block h-24 sm:h-28 lg:h-32 w-auto max-w-full object-contain shrink-0 transition-transform duration-300 group-hover:scale-[1.02]"
-            />
+          <Link to="/" className="inline-block mb-4 group" aria-label={party.partyName}>
+            {party.logoUrl || party.logoDarkUrl ? (
+              <>
+                <img
+                  src={party.logoUrl || party.logoDarkUrl}
+                  alt={`${party.partyName} logo`}
+                  loading="lazy"
+                  decoding="async"
+                  className="block dark:hidden h-20 sm:h-24 lg:h-28 w-auto max-w-[240px] object-contain shrink-0 transition-transform duration-300 group-hover:scale-[1.02]"
+                />
+                <img
+                  src={party.logoDarkUrl || party.logoUrl}
+                  alt={`${party.partyName} logo`}
+                  loading="lazy"
+                  decoding="async"
+                  className="hidden dark:block h-20 sm:h-24 lg:h-28 w-auto max-w-[240px] object-contain shrink-0 transition-transform duration-300 group-hover:scale-[1.02]"
+                />
+              </>
+            ) : (
+              <>
+                <img
+                  src="/assets/osl-logo-light-480.webp?v=osl5"
+                  srcSet="/assets/osl-logo-light-256.webp?v=osl5 256w, /assets/osl-logo-light-480.webp?v=osl5 480w"
+                  sizes="(max-width: 640px) 180px, 240px"
+                  alt={`${party.partyName} logo`}
+                  width="240"
+                  height="128"
+                  loading="lazy"
+                  decoding="async"
+                  onError={(e) => {
+                    const img = e.target as HTMLImageElement;
+                    if (!img.dataset.fallback) {
+                      img.dataset.fallback = "1";
+                      img.srcset = "";
+                      img.src = "/assets/osl-logo-light.png?v=osl4";
+                    }
+                  }}
+                  className="block dark:hidden h-24 sm:h-28 lg:h-32 w-auto max-w-full object-contain shrink-0 transition-transform duration-300 group-hover:scale-[1.02]"
+                />
+                <img
+                  src="/assets/osl-logo-dark-480.webp?v=osl5"
+                  srcSet="/assets/osl-logo-dark-256.webp?v=osl5 256w, /assets/osl-logo-dark-480.webp?v=osl5 480w"
+                  sizes="(max-width: 640px) 180px, 240px"
+                  alt={`${party.partyName} logo`}
+                  width="240"
+                  height="128"
+                  loading="lazy"
+                  decoding="async"
+                  onError={(e) => {
+                    const img = e.target as HTMLImageElement;
+                    if (!img.dataset.fallback) {
+                      img.dataset.fallback = "1";
+                      img.srcset = "";
+                      img.src = "/assets/osl-logo-dark.png?v=osl4";
+                    }
+                  }}
+                  className="hidden dark:block h-24 sm:h-28 lg:h-32 w-auto max-w-full object-contain shrink-0 transition-transform duration-300 group-hover:scale-[1.02]"
+                />
+              </>
+            )}
           </Link>
           <p className="text-sm text-muted-foreground leading-relaxed">
-            Een lokale stem voor Steenwijkerland. Voor lokale binding, behoud van natuur en bestuur dichtbij de inwoner.
+            {party.slogan || `Een lokale stem voor ${party.municipalityName}.`}
           </p>
           <div className="flex gap-2 mt-5">
             {socials.map((s) => (
@@ -142,10 +165,17 @@ export const Footer = () => {
         <div>
           <h4 className="font-display text-lg text-accent mb-3">Gemeente & Steun</h4>
           <p className="text-sm text-muted-foreground leading-relaxed mb-4">
-            Gemeente Steenwijkerland<br />
-            Vendelweg 1<br />
-            8331 XE Steenwijk<br />
-            <span className="text-xs text-muted-foreground/80">Fractiekamer Onafhankelijk Steenwijkerland</span>
+            Gemeente {party.municipalityName}<br />
+            {party.postalAddress}<br />
+            {party.contactEmail && (
+              <>
+                <a href={`mailto:${party.contactEmail}`} className="hover:text-accent transition-colors">
+                  {party.contactEmail}
+                </a>
+                <br />
+              </>
+            )}
+            <span className="text-xs text-muted-foreground/80">Fractiekamer {party.partyName}</span>
           </p>
 
           <div className="pt-2 border-t border-accent/20">
@@ -218,7 +248,7 @@ export const Footer = () => {
       </div>
       <div className="border-t border-accent/10">
         <div className="container py-5 flex flex-col md:flex-row justify-between items-center gap-3 text-xs text-muted-foreground">
-          <p>© {new Date().getFullYear()} Onafhankelijk Steenwijkerland (OSL) — Lokale partij Steenwijkerland.</p>
+          <p>© {new Date().getFullYear()} {partyLabel} — Lokale partij {party.municipalityName}.</p>
 
           <div className="flex flex-wrap items-center justify-center gap-4 text-xs font-medium">
             <Link to="/privacyverklaring" className="hover:text-accent transition-colors">
@@ -234,7 +264,7 @@ export const Footer = () => {
             </Link>
           </div>
 
-          <span className="text-accent/70 uppercase tracking-widest text-[11px]">Dichtbij de inwoner</span>
+          <span className="text-accent/70 uppercase tracking-widest text-[11px]">{party.slogan || "Dichtbij de inwoner"}</span>
         </div>
       </div>
     </footer>

@@ -1,0 +1,1639 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Palette,
+  Mail,
+  Landmark,
+  MapPin,
+  FileText,
+  ShieldCheck,
+  Upload,
+  RotateCcw,
+  Save,
+  Send,
+  RefreshCw,
+  CheckCircle2,
+  AlertCircle,
+  Copy,
+  Search,
+  Lock,
+  Loader2,
+  Trash2,
+  Building2,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  usePartySettings,
+  getContrastRatio,
+  DEFAULT_HEX_PRIMARY,
+  DEFAULT_HEX_ACCENT,
+  type PublicPartySettings,
+  type MapPresetId,
+  type CouncilProviderId,
+} from "@/context/PartySettingsContext";
+import { useAuth } from "@/context/AuthContext";
+import { safeJson } from "@/lib/api";
+
+interface MaskedPartySecretsStatus {
+  smtpConfigured: boolean;
+  smtpSource: "vault" | "env" | "none";
+  smtpHost: string;
+  smtpPort: string;
+  smtpSecure: boolean;
+  smtpUser: string;
+  smtpFrom: string;
+  hasSmtpPass: boolean;
+  smtpPassHint: string;
+  stripeConfigured: boolean;
+  stripeSource: "vault" | "env" | "none";
+  hasStripeSecretKey: boolean;
+  stripeSecretKeyHint: string;
+  hasStripeWebhookSecret: boolean;
+  stripeWebhookSecretHint: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+interface AuditEntry {
+  id: string;
+  timestamp: string;
+  actorUsername: string;
+  action: string;
+  changedFields?: string[];
+  ip?: string;
+}
+
+interface AdminWijkRow {
+  slug: string;
+  naam: string;
+  type?: string;
+  gemeente?: string;
+  keywords?: string[];
+  councilTopicCount?: number;
+}
+
+type SectionTab = "branding" | "finance" | "smtp" | "map" | "council";
+
+interface PartySettingsManagerProps {
+  token: string;
+}
+
+export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ token }) => {
+  const { refreshPartySettings } = usePartySettings();
+  const { user } = useAuth();
+
+  const [activeSection, setActiveSection] = useState<SectionTab>("branding");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Server state
+  const [form, setForm] = useState<PublicPartySettings | null>(null);
+  const [defaults, setDefaults] = useState<PublicPartySettings | null>(null);
+  const [secrets, setSecrets] = useState<MaskedPartySecretsStatus | null>(null);
+  const [wijkenCount, setWijkenCount] = useState(0);
+  const [councilTopicsCount, setCouncilTopicsCount] = useState(0);
+  const [recentAudit, setRecentAudit] = useState<AuditEntry[]>([]);
+
+  // Sensitive write-only form states
+  const [donationIban, setDonationIban] = useState("");
+  const [donationAccountHolder, setDonationAccountHolder] = useState("");
+  const [donationDescription, setDonationDescription] = useState("");
+  const [stripePublishableKey, setStripePublishableKey] = useState("");
+  const [stripeSecretKey, setStripeSecretKey] = useState("");
+  const [stripeWebhookSecret, setStripeWebhookSecret] = useState("");
+
+  const [smtpHost, setSmtpHost] = useState("");
+  const [smtpPort, setSmtpPort] = useState("587");
+  const [smtpSecure, setSmtpSecure] = useState(false);
+  const [smtpUser, setSmtpUser] = useState("");
+  const [smtpFrom, setSmtpFrom] = useState("");
+  const [smtpPass, setSmtpPass] = useState("");
+  const [testEmailTarget, setTestEmailTarget] = useState("");
+
+  // Action loading flags
+  const [savingBranding, setSavingBranding] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState<string | null>(null);
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [applyingPreset, setApplyingPreset] = useState(false);
+  const [redistributing, setRedistributing] = useState(false);
+  const [testingNotubiz, setTestingNotubiz] = useState(false);
+  const [syncingNotubiz, setSyncingNotubiz] = useState(false);
+  const [notubizTestResult, setNotubizTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    organisationId?: string;
+    organisationName?: string;
+    eventCount?: number;
+  } | null>(null);
+
+  // Step-up auth modal for sensitive updates
+  const [stepUpOpen, setStepUpOpen] = useState(false);
+  const [stepUpPayload, setStepUpPayload] = useState<Record<string, unknown> | null>(null);
+  const [stepUpTitle, setStepUpTitle] = useState("Bevestig wijziging");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [totpCode, setTotpCode] = useState("");
+  const [stepUpNeedsTotp, setStepUpNeedsTotp] = useState(Boolean(user?.twoFactorEnabled));
+  const [savingSensitive, setSavingSensitive] = useState(false);
+
+  // Wijken & keywords editor state
+  const [wijkenList, setWijkenList] = useState<AdminWijkRow[]>([]);
+  const [wijkFilter, setWijkFilter] = useState("");
+  const [editingWijkSlug, setEditingWijkSlug] = useState<string | null>(null);
+  const [editingKeywordsText, setEditingKeywordsText] = useState("");
+  const [savingWijkKeywords, setSavingWijkKeywords] = useState(false);
+
+  const authHeaders = useMemo(
+    () => ({
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    }),
+    [token]
+  );
+
+  const fetchWijkenList = useCallback(async () => {
+    try {
+      const res = await fetch("/api/wijken");
+      if (!res.ok) return;
+      const data = await safeJson<AdminWijkRow[]>(res, []);
+      if (Array.isArray(data)) {
+        setWijkenList(data);
+        setWijkenCount(data.length);
+      }
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  const loadSettings = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await fetch("/api/admin/party-settings", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) {
+        throw new Error(data?.error || "Kon partij-instellingen niet laden.");
+      }
+      const s: PublicPartySettings = data.settings;
+      setForm(s);
+      setDefaults(data.defaults || null);
+      setSecrets(data.secrets || null);
+      setWijkenCount(Number(data.wijkenCount || 0));
+      setCouncilTopicsCount(Number(data.councilTopicsCount || 0));
+      setRecentAudit(Array.isArray(data.recentAudit) ? data.recentAudit : []);
+
+      setDonationIban(s.donationIban || "");
+      setDonationAccountHolder(s.donationAccountHolder || "");
+      setDonationDescription(s.donationDescription || "");
+      setStripePublishableKey(s.stripePublishableKey || "");
+      setStripeSecretKey("");
+      setStripeWebhookSecret("");
+
+      if (data.secrets) {
+        setSmtpHost(data.secrets.smtpHost || "");
+        setSmtpPort(data.secrets.smtpPort || "587");
+        setSmtpSecure(Boolean(data.secrets.smtpSecure));
+        setSmtpUser(data.secrets.smtpUser || "");
+        setSmtpFrom(data.secrets.smtpFrom || "");
+        setSmtpPass("");
+      }
+      setTestEmailTarget(user?.email || s.contactEmail || "");
+    } catch (err: any) {
+      setLoadError(err?.message || "Onbekende fout bij laden.");
+    } finally {
+      setLoading(false);
+    }
+  }, [token, user?.email]);
+
+  useEffect(() => {
+    void loadSettings();
+    void fetchWijkenList();
+  }, [loadSettings, fetchWijkenList]);
+
+  useEffect(() => {
+    setStepUpNeedsTotp(Boolean(user?.twoFactorEnabled));
+  }, [user?.twoFactorEnabled]);
+
+  const handleSaveBranding = async (overridePatch?: Partial<PublicPartySettings>) => {
+    if (!form) return;
+    setSavingBranding(true);
+    try {
+      const payload = overridePatch ? { ...form, ...overridePatch } : form;
+      const res = await fetch("/api/admin/party-settings/branding", {
+        method: "PUT",
+        headers: authHeaders,
+        body: JSON.stringify(payload),
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) {
+        throw new Error(data?.error || "Opslaan mislukt.");
+      }
+      setForm(data.settings);
+      await refreshPartySettings();
+      toast.success(data.message || "Partij-instellingen opgeslagen.");
+      void loadSettings();
+    } catch (err: any) {
+      toast.error(err?.message || "Fout bij opslaan.");
+    } finally {
+      setSavingBranding(false);
+    }
+  };
+
+  const handleLogoUpload = async (variant: "primary" | "dark" | "favicon", file: File | null) => {
+    if (!file) return;
+    setUploadingLogo(variant);
+    try {
+      const fd = new FormData();
+      fd.append("logo", file);
+      fd.append("variant", variant);
+      const res = await fetch("/api/admin/party-settings/logo", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) {
+        throw new Error(data?.error || "Uploaden mislukt.");
+      }
+      setForm(data.settings);
+      await refreshPartySettings();
+      toast.success("Logo succesvol geüpload en geactiveerd.");
+    } catch (err: any) {
+      toast.error(err?.message || "Fout bij uploaden van logo.");
+    } finally {
+      setUploadingLogo(null);
+    }
+  };
+
+  const openStepUpConfirmation = (title: string, payload: Record<string, unknown>) => {
+    setStepUpTitle(title);
+    setStepUpPayload(payload);
+    setCurrentPassword("");
+    setTotpCode("");
+    setStepUpOpen(true);
+  };
+
+  const handleConfirmStepUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stepUpPayload || !currentPassword.trim()) {
+      toast.error("Vul uw huidige beheerderswachtwoord in.");
+      return;
+    }
+    setSavingSensitive(true);
+    try {
+      const res = await fetch("/api/admin/party-settings/sensitive", {
+        method: "PUT",
+        headers: authHeaders,
+        body: JSON.stringify({
+          ...stepUpPayload,
+          currentPassword,
+          totpCode: totpCode.trim() || undefined,
+        }),
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) {
+        if (data?.requiresTwoFactor) {
+          setStepUpNeedsTotp(true);
+        }
+        throw new Error(data?.error || "Bevestiging mislukt.");
+      }
+      setStepUpOpen(false);
+      setCurrentPassword("");
+      setTotpCode("");
+      setStripeSecretKey("");
+      setStripeWebhookSecret("");
+      setSmtpPass("");
+      if (data.settings) setForm(data.settings);
+      if (data.secrets) setSecrets(data.secrets);
+      await refreshPartySettings();
+      toast.success(data.message || "Gevoelige instellingen veilig opgeslagen in de kluis.");
+      void loadSettings();
+    } catch (err: any) {
+      toast.error(err?.message || "Opslaan mislukt.");
+    } finally {
+      setSavingSensitive(false);
+    }
+  };
+
+  const handleSendTestEmail = async () => {
+    if (!testEmailTarget.trim()) {
+      toast.error("Vul een e-mailadres in voor de testmail.");
+      return;
+    }
+    setSendingTestEmail(true);
+    try {
+      const res = await fetch("/api/admin/party-settings/test-smtp", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ email: testEmailTarget.trim() }),
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) {
+        throw new Error(data?.error || "Testmail verzenden mislukt.");
+      }
+      toast.success(data.message || `Testmail verzonden naar ${testEmailTarget}.`);
+    } catch (err: any) {
+      toast.error(err?.message || "SMTP test mislukt.");
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
+
+  const handleApplyMapPreset = async (preset: "hoogeveen" | "steenwijkerland", mode: "replace" | "merge") => {
+    setApplyingPreset(true);
+    try {
+      const res = await fetch("/api/admin/party-settings/apply-map-preset", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ preset, mode }),
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) {
+        throw new Error(data?.error || "Kon kaart-preset niet laden.");
+      }
+      if (data.settings) setForm(data.settings);
+      await refreshPartySettings();
+      await fetchWijkenList();
+      toast.success(data.message || "Buurtkaart en wijken bijgewerkt.");
+      void loadSettings();
+    } catch (err: any) {
+      toast.error(err?.message || "Fout bij laden kaart-preset.");
+    } finally {
+      setApplyingPreset(false);
+    }
+  };
+
+  const handleRedistributeWijken = async () => {
+    setRedistributing(true);
+    try {
+      const res = await fetch("/api/admin/party-settings/redistribute-wijken", {
+        method: "POST",
+        headers: authHeaders,
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) {
+        throw new Error(data?.error || "Herverdelen mislukt.");
+      }
+      toast.success(data.message || "Raadsstukken opnieuw verdeeld over wijken.");
+      await fetchWijkenList();
+    } catch (err: any) {
+      toast.error(err?.message || "Fout bij herverdelen.");
+    } finally {
+      setRedistributing(false);
+    }
+  };
+
+  const handleSaveWijkKeywords = async (slug: string) => {
+    setSavingWijkKeywords(true);
+    try {
+      const res = await fetch(`/api/admin/party-settings/wijk-keywords/${encodeURIComponent(slug)}`, {
+        method: "PUT",
+        headers: authHeaders,
+        body: JSON.stringify({ keywords: editingKeywordsText }),
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) {
+        throw new Error(data?.error || "Opslaan trefwoorden mislukt.");
+      }
+      toast.success("Trefwoorden opgeslagen en raadsstukken direct herverdeeld.");
+      setEditingWijkSlug(null);
+      await fetchWijkenList();
+    } catch (err: any) {
+      toast.error(err?.message || "Fout bij opslaan trefwoorden.");
+    } finally {
+      setSavingWijkKeywords(false);
+    }
+  };
+
+  const handleLookupOrTestNotubiz = async (lookupOnly: boolean) => {
+    if (!form) return;
+    setTestingNotubiz(true);
+    setNotubizTestResult(null);
+    try {
+      const res = await fetch("/api/admin/party-settings/test-notubiz", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          municipalityName: form.notubizMunicipalityName || form.municipalityName || "Hoogeveen",
+          organisationId: lookupOnly ? "" : form.notubizOrganisationId,
+          lookupOnly,
+        }),
+      });
+      const data = await safeJson<any>(res, {});
+      if (lookupOnly) {
+        if (data?.organisationId) {
+          setForm((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  notubizOrganisationId: String(data.organisationId),
+                  notubizMunicipalityName: data.organisationName || prev.notubizMunicipalityName,
+                }
+              : prev
+          );
+          setNotubizTestResult({
+            ok: true,
+            organisationId: String(data.organisationId),
+            organisationName: data.organisationName,
+            message: `Organisatie gevonden: ${data.organisationName} (ID ${data.organisationId}). Klik op Opslaan om vast te leggen.`,
+          });
+        } else {
+          setNotubizTestResult({
+            ok: false,
+            message: "Geen NotuBiz-organisatie gevonden voor deze gemeentenaam. Controleer de spelling of vul het ID handmatig in.",
+          });
+        }
+      } else {
+        setNotubizTestResult({
+          ok: Boolean(data?.ok),
+          organisationId: data?.organisationId,
+          organisationName: data?.organisationName,
+          eventCount: data?.eventCount,
+          message:
+            data?.message ||
+            data?.error ||
+            (data?.ok ? "Verbinding met NotuBiz geslaagd." : "Verbinding met NotuBiz mislukt."),
+        });
+        if (data?.ok && data?.organisationId && !form.notubizOrganisationId) {
+          setForm((prev) =>
+            prev ? { ...prev, notubizOrganisationId: String(data.organisationId) } : prev
+          );
+        }
+      }
+    } catch (err: any) {
+      setNotubizTestResult({
+        ok: false,
+        message: err?.message || "Netwerkfout bij testen van NotuBiz.",
+      });
+    } finally {
+      setTestingNotubiz(false);
+    }
+  };
+
+  const handleSyncNotubizNow = async () => {
+    if (!form) return;
+    setSyncingNotubiz(true);
+    try {
+      const res = await fetch("/api/admin/party-settings/sync-notubiz", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          organisationId: form.notubizOrganisationId || undefined,
+          municipalityName: form.notubizMunicipalityName || form.municipalityName || undefined,
+          downloadPdfs: true,
+        }),
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) {
+        throw new Error(data?.error || "Synchronisatie mislukt.");
+      }
+      toast.success(data.message || "NotuBiz synchronisatie voltooid.");
+      await loadSettings();
+      await fetchWijkenList();
+    } catch (err: any) {
+      toast.error(err?.message || "Fout bij NotuBiz synchronisatie.");
+    } finally {
+      setSyncingNotubiz(false);
+    }
+  };
+
+  const filteredWijken = useMemo(() => {
+    const q = wijkFilter.trim().toLowerCase();
+    if (!q) return wijkenList;
+    return wijkenList.filter(
+      (w) =>
+        w.naam.toLowerCase().includes(q) ||
+        w.slug.toLowerCase().includes(q) ||
+        (w.keywords || []).some((k) => k.toLowerCase().includes(q))
+    );
+  }, [wijkenList, wijkFilter]);
+
+  const primaryWhiteContrast = form ? getContrastRatio(form.primaryColor || DEFAULT_HEX_PRIMARY, "#FFFFFF") : 12;
+  const accentDarkContrast = form ? getContrastRatio(form.accentColor || DEFAULT_HEX_ACCENT, "#0F172A") : 10;
+  const webhookUrl =
+    typeof window !== "undefined" ? `${window.location.origin}/api/stripe/webhook` : "/api/stripe/webhook";
+
+  if (loading) {
+    return (
+      <div className="bg-card border border-border rounded-xl p-10 flex items-center justify-center gap-3 text-sm text-muted-foreground">
+        <Loader2 className="w-5 h-5 animate-spin text-accent" />
+        <span>Partij-instellingen laden...</span>
+      </div>
+    );
+  }
+
+  if (loadError || !form) {
+    return (
+      <div className="bg-card border border-border rounded-xl p-8 text-center space-y-3">
+        <AlertCircle className="w-8 h-8 text-destructive mx-auto" />
+        <p className="text-sm text-foreground font-medium">{loadError || "Instellingen konden niet worden geladen."}</p>
+        <Button variant="outline" size="sm" onClick={() => void loadSettings()}>
+          Opnieuw proberen
+        </Button>
+      </div>
+    );
+  }
+
+  const navTabs: Array<{ id: SectionTab; label: string; icon: React.ReactNode }> = [
+    { id: "branding", label: "Huisstijl & Logo", icon: <Palette className="w-4 h-4" /> },
+    { id: "finance", label: "Contact, IBAN & Stripe", icon: <Landmark className="w-4 h-4" /> },
+    { id: "smtp", label: "E-mail & SMTP", icon: <Mail className="w-4 h-4" /> },
+    { id: "map", label: "Buurtkaart & Wijken", icon: <MapPin className="w-4 h-4" /> },
+    { id: "council", label: "Raadsinformatie (NotuBiz / iBabs)", icon: <Building2 className="w-4 h-4" /> },
+  ];
+
+  return (
+    <div className="bg-card border border-border rounded-xl overflow-hidden">
+      {/* Header strip */}
+      <div className="px-6 py-5 border-b border-border flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <h2 className="font-display text-2xl text-foreground">Partij-instellingen</h2>
+          <p className="text-sm text-muted-foreground mt-0.5">
+            Beheer huisstijl, logo, betaalgegevens, e-mailserver, buurtkaart en raadsinformatiesysteem voor{" "}
+            <strong className="text-foreground">{form.partyName}</strong>.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-6 text-xs text-muted-foreground">
+          <div>
+            <div className="uppercase tracking-wider text-[10px]">Actieve kaart</div>
+            <div className="font-semibold text-foreground capitalize mt-0.5">{form.mapPreset}</div>
+          </div>
+          <div>
+            <div className="uppercase tracking-wider text-[10px]">Wijken & kernen</div>
+            <div className="font-semibold text-foreground tabular-nums mt-0.5">{wijkenCount}</div>
+          </div>
+          <div>
+            <div className="uppercase tracking-wider text-[10px]">Raadsonderwerpen</div>
+            <div className="font-semibold text-foreground tabular-nums mt-0.5">{councilTopicsCount}</div>
+          </div>
+          <div>
+            <div className="uppercase tracking-wider text-[10px]">Raadsbron</div>
+            <div className="font-semibold text-foreground uppercase mt-0.5">{form.councilProvider}</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Sub-navigation */}
+      <div className="px-6 border-b border-border flex items-center gap-1 overflow-x-auto bg-muted/20">
+        {navTabs.map((tab) => {
+          const active = activeSection === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveSection(tab.id)}
+              className={`px-3.5 py-3 text-xs font-semibold flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${
+                active
+                  ? "border-accent text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Content area */}
+      <div className="p-6 space-y-8">
+        {/* ================= 1. HUISSTIJL & LOGO ================= */}
+        {activeSection === "branding" && (
+          <div className="space-y-8">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">Partijnaam</label>
+                <Input
+                  value={form.partyName}
+                  onChange={(e) => setForm({ ...form, partyName: e.target.value })}
+                  placeholder="Bijv. Echt Hoogeveen"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">Afkorting / korte naam</label>
+                <Input
+                  value={form.partyShortName}
+                  onChange={(e) => setForm({ ...form, partyShortName: e.target.value })}
+                  placeholder="Bijv. EH of OSL"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">Gemeentenaam</label>
+                <Input
+                  value={form.municipalityName}
+                  onChange={(e) => setForm({ ...form, municipalityName: e.target.value })}
+                  placeholder="Bijv. Hoogeveen"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">2FA Authenticator naam</label>
+                <Input
+                  value={form.twoFactorIssuer}
+                  onChange={(e) => setForm({ ...form, twoFactorIssuer: e.target.value })}
+                  placeholder="Naam in Google Authenticator"
+                />
+              </div>
+              <div className="space-y-1.5 md:col-span-2">
+                <label className="text-xs font-semibold text-foreground">Slogan / ondertitel</label>
+                <Input
+                  value={form.slogan}
+                  onChange={(e) => setForm({ ...form, slogan: e.target.value })}
+                  placeholder="Bijv. Dichtbij de inwoner van Hoogeveen"
+                />
+              </div>
+              <div className="space-y-1.5 md:col-span-2">
+                <label className="text-xs font-semibold text-foreground">Portaal-ondertitel (e-mails & inloggen)</label>
+                <Input
+                  value={form.portalSubtitle}
+                  onChange={(e) => setForm({ ...form, portalSubtitle: e.target.value })}
+                  placeholder="Bijv. Ledenportaal Echt Hoogeveen"
+                />
+              </div>
+            </div>
+
+            {/* Logo uploads */}
+            <div className="pt-6 border-t border-border space-y-4">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">Logo&apos;s & Favicon</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Upload PNG, JPG of WebP (max. 5 MB). Zonder eigen upload wordt het standaardlogo getoond.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {[
+                  {
+                    variant: "primary" as const,
+                    label: "Hoofdlogo (lichte achtergrond)",
+                    url: form.logoUrl,
+                    clearKey: "clearLogo",
+                  },
+                  {
+                    variant: "dark" as const,
+                    label: "Logo voor donkere modus (optioneel)",
+                    url: form.logoDarkUrl,
+                    clearKey: "clearLogoDark",
+                  },
+                  {
+                    variant: "favicon" as const,
+                    label: "Favicon (browser-tabblad)",
+                    url: form.faviconUrl,
+                    clearKey: null,
+                  },
+                ].map((slot) => (
+                  <div
+                    key={slot.variant}
+                    className="border border-border rounded-lg p-4 flex flex-col justify-between gap-3 bg-muted/15"
+                  >
+                    <div className="text-xs font-semibold text-foreground">{slot.label}</div>
+                    <div className="h-20 rounded border border-dashed border-border bg-background/60 flex items-center justify-center p-2 overflow-hidden">
+                      {slot.url ? (
+                        <img
+                          src={slot.url}
+                          alt={slot.label}
+                          className="max-h-16 max-w-full object-contain"
+                        />
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground">Standaard actief</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label className="flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-md border border-border bg-background hover:bg-muted text-xs font-medium cursor-pointer transition-colors">
+                        {uploadingLogo === slot.variant ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>Uploaden</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          disabled={uploadingLogo !== null}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] || null;
+                            void handleLogoUpload(slot.variant, f);
+                            e.target.value = "";
+                          }}
+                        />
+                      </label>
+                      {slot.url && slot.clearKey && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 px-2 text-destructive hover:text-destructive"
+                          onClick={() =>
+                            void handleSaveBranding({ [slot.clearKey!]: true } as any)
+                          }
+                          title="Logo verwijderen en standaard herstellen"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Color pickers */}
+            <div className="pt-6 border-t border-border space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground">Huisstijlkleuren</h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Kies vrij de primaire partijkleur en accentkleur. De hele website en nieuwsbrief passen zich direct aan.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="text-xs gap-1.5"
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      primaryColor: defaults?.primaryColor || DEFAULT_HEX_PRIMARY,
+                      accentColor: defaults?.accentColor || DEFAULT_HEX_ACCENT,
+                    })
+                  }
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Herstel standaardkleuren
+                </Button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="border border-border rounded-lg p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-foreground">Primaire partijkleur</label>
+                    <span
+                      className={`text-[11px] font-medium tabular-nums ${
+                        primaryWhiteContrast >= 4.5 ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+                      }`}
+                    >
+                      Contrast wit: {primaryWhiteContrast}:1 {primaryWhiteContrast >= 4.5 ? "(WCAG AA)" : "(let op leesbaarheid)"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="color"
+                      aria-label="Primaire partijkleur kiezen"
+                      value={/^#[0-9a-fA-F]{6}$/.test(form.primaryColor) ? form.primaryColor : DEFAULT_HEX_PRIMARY}
+                      onChange={(e) => setForm({ ...form, primaryColor: e.target.value.toUpperCase() })}
+                      className="h-10 w-14 rounded border border-border cursor-pointer bg-transparent p-0.5"
+                    />
+                    <Input
+                      value={form.primaryColor}
+                      onChange={(e) => setForm({ ...form, primaryColor: e.target.value.toUpperCase() })}
+                      placeholder="#143627"
+                      className="font-mono uppercase"
+                    />
+                  </div>
+                </div>
+
+                <div className="border border-border rounded-lg p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-foreground">Accentkleur (knoppen, kaart, lijnen)</label>
+                    <span
+                      className={`text-[11px] font-medium tabular-nums ${
+                        accentDarkContrast >= 4.5 ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+                      }`}
+                    >
+                      Contrast donker: {accentDarkContrast}:1 {accentDarkContrast >= 4.5 ? "(WCAG AA)" : "(let op leesbaarheid)"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="color"
+                      aria-label="Accentkleur kiezen"
+                      value={/^#[0-9a-fA-F]{6}$/.test(form.accentColor) ? form.accentColor : DEFAULT_HEX_ACCENT}
+                      onChange={(e) => setForm({ ...form, accentColor: e.target.value.toUpperCase() })}
+                      className="h-10 w-14 rounded border border-border cursor-pointer bg-transparent p-0.5"
+                    />
+                    <Input
+                      value={form.accentColor}
+                      onChange={(e) => setForm({ ...form, accentColor: e.target.value.toUpperCase() })}
+                      placeholder="#EAB308"
+                      className="font-mono uppercase"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Live miniature preview strip */}
+              <div
+                className="rounded-lg p-4 border border-border flex flex-wrap items-center justify-between gap-3"
+                style={{ backgroundColor: form.primaryColor }}
+              >
+                <div className="text-white">
+                  <div className="font-display text-lg font-bold leading-tight">{form.partyName}</div>
+                  <div className="text-xs opacity-85">{form.slogan}</div>
+                </div>
+                <span
+                  className="px-3.5 py-1.5 rounded-md text-xs font-bold"
+                  style={{
+                    backgroundColor: form.accentColor,
+                    color: accentDarkContrast >= 4.5 ? "#0F172A" : "#FFFFFF",
+                  }}
+                >
+                  Voorbeeld knopkleur
+                </span>
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-2">
+              <Button
+                type="button"
+                disabled={savingBranding}
+                onClick={() => void handleSaveBranding()}
+                className="gap-2"
+              >
+                {savingBranding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                Huisstijl & gegevens opslaan
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* ================= 2. CONTACT, IBAN & STRIPE ================= */}
+        {activeSection === "finance" && (
+          <div className="space-y-8">
+            {/* Public contact info */}
+            <div className="space-y-4">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">Contact & Social Media</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Zichtbaar in de voettekst, contactpagina en e-mails aan leden.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground">Contact e-mailadres</label>
+                  <Input
+                    type="email"
+                    value={form.contactEmail}
+                    onChange={(e) => setForm({ ...form, contactEmail: e.target.value })}
+                    placeholder="info@echthoogeveen.nl"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground">Bezoek- of postadres</label>
+                  <Input
+                    value={form.postalAddress}
+                    onChange={(e) => setForm({ ...form, postalAddress: e.target.value })}
+                    placeholder="Raadhuisplein 1, 7901 BP Hoogeveen"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground">Facebook URL</label>
+                  <Input
+                    value={form.facebookUrl}
+                    onChange={(e) => setForm({ ...form, facebookUrl: e.target.value })}
+                    placeholder="https://www.facebook.com/..."
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground">Instagram URL</label>
+                  <Input
+                    value={form.instagramUrl}
+                    onChange={(e) => setForm({ ...form, instagramUrl: e.target.value })}
+                    placeholder="https://www.instagram.com/..."
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={savingBranding}
+                  onClick={() => void handleSaveBranding()}
+                  className="gap-2"
+                >
+                  {savingBranding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  Contactgegevens opslaan
+                </Button>
+              </div>
+            </div>
+
+            {/* Sensitive Financial & Stripe settings */}
+            <div className="pt-6 border-t border-border space-y-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-accent" />
+                    Donatie-IBAN & Stripe-koppeling (versleutelde kluis)
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Het uitbetalingsrekeningnummer van Stripe stel je veilig in bij Stripe zelf. Vul hier de API-sleutels van het eigen Stripe-account van de partij in. Wijzigingen vereisen herbevestiging met wachtwoord (en 2FA).
+                  </p>
+                </div>
+                {secrets && (
+                  <div className="text-xs text-right shrink-0">
+                    <span className={secrets.stripeConfigured ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-muted-foreground"}>
+                      {secrets.stripeConfigured ? `Stripe actief (${secrets.stripeSource})` : "Stripe niet gekoppeld"}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground">Donatie-IBAN</label>
+                  <Input
+                    value={donationIban}
+                    onChange={(e) => setDonationIban(e.target.value)}
+                    placeholder="NL91 RBRB 0823 4192 11"
+                    className="font-mono"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground">Ten name van</label>
+                  <Input
+                    value={donationAccountHolder}
+                    onChange={(e) => setDonationAccountHolder(e.target.value)}
+                    placeholder="Vereniging Echt Hoogeveen"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground">Omschrijving overboeking</label>
+                  <Input
+                    value={donationDescription}
+                    onChange={(e) => setDonationDescription(e.target.value)}
+                    placeholder="Vrijwillige donatie"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground">Stripe Publishable Key</label>
+                  <Input
+                    value={stripePublishableKey}
+                    onChange={(e) => setStripePublishableKey(e.target.value)}
+                    placeholder="pk_live_..."
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-foreground">Stripe Secret Key</label>
+                    {secrets?.hasStripeSecretKey && (
+                      <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                        {secrets.stripeSecretKeyHint}
+                      </span>
+                    )}
+                  </div>
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    value={stripeSecretKey}
+                    onChange={(e) => setStripeSecretKey(e.target.value)}
+                    placeholder={
+                      secrets?.hasStripeSecretKey
+                        ? "Laat leeg om bestaande sleutel te behouden"
+                        : "sk_live_... of rk_live_..."
+                    }
+                    className="font-mono text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-foreground">Stripe Webhook Secret</label>
+                    {secrets?.hasStripeWebhookSecret && (
+                      <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                        {secrets.stripeWebhookSecretHint}
+                      </span>
+                    )}
+                  </div>
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    value={stripeWebhookSecret}
+                    onChange={(e) => setStripeWebhookSecret(e.target.value)}
+                    placeholder={
+                      secrets?.hasStripeWebhookSecret
+                        ? "Laat leeg om bestaand secret te behouden"
+                        : "whsec_..."
+                    }
+                    className="font-mono text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-lg bg-muted/30 border border-border flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-foreground">Stripe Webhook Endpoint voor deze website</div>
+                  <div className="font-mono text-muted-foreground break-all">{webhookUrl}</div>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="text-xs gap-1.5 shrink-0"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(webhookUrl);
+                    toast.success("Webhook URL gekopieerd.");
+                  }}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Kopieer URL
+                </Button>
+              </div>
+
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  className="gap-2"
+                  onClick={() =>
+                    openStepUpConfirmation("IBAN & Stripe-instellingen opslaan", {
+                      donationIban: donationIban.trim(),
+                      donationAccountHolder: donationAccountHolder.trim(),
+                      donationDescription: donationDescription.trim(),
+                      stripePublishableKey: stripePublishableKey.trim(),
+                      ...(stripeSecretKey.trim() ? { stripeSecretKey: stripeSecretKey.trim() } : {}),
+                      ...(stripeWebhookSecret.trim() ? { stripeWebhookSecret: stripeWebhookSecret.trim() } : {}),
+                    })
+                  }
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  Opslaan in versleutelde kluis
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= 3. E-MAIL & SMTP ================= */}
+        {activeSection === "smtp" && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">SMTP Mailserver (nieuwsbrief & wachtwoordherstel)</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Wachtwoorden worden versleuteld opgeslagen in de kluis en nooit teruggezonden naar de browser.
+                </p>
+              </div>
+              {secrets && (
+                <div className="text-xs font-semibold">
+                  {secrets.smtpConfigured ? (
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      SMTP actief ({secrets.smtpSource})
+                    </span>
+                  ) : (
+                    <span className="text-amber-600 dark:text-amber-400">SMTP nog niet geconfigureerd</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-1.5 md:col-span-2">
+                <label className="text-xs font-semibold text-foreground">SMTP Host</label>
+                <Input
+                  value={smtpHost}
+                  onChange={(e) => setSmtpHost(e.target.value)}
+                  placeholder="bijv. smtp.transip.email of mail.echthoogeveen.nl"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">Poort</label>
+                <Input
+                  value={smtpPort}
+                  onChange={(e) => setSmtpPort(e.target.value)}
+                  placeholder="587 of 465"
+                  className="tabular-nums"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">SMTP Gebruikersnaam</label>
+                <Input
+                  value={smtpUser}
+                  onChange={(e) => setSmtpUser(e.target.value)}
+                  placeholder="info@echthoogeveen.nl"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-foreground">SMTP Wachtwoord</label>
+                  {secrets?.hasSmtpPass && (
+                    <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                      {secrets.smtpPassHint}
+                    </span>
+                  )}
+                </div>
+                <Input
+                  type="password"
+                  autoComplete="new-password"
+                  value={smtpPass}
+                  onChange={(e) => setSmtpPass(e.target.value)}
+                  placeholder={
+                    secrets?.hasSmtpPass ? "Laat leeg om huidig wachtwoord te behouden" : "SMTP wachtwoord"
+                  }
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">Afzender (Van-naam & adres)</label>
+                <Input
+                  value={smtpFrom}
+                  onChange={(e) => setSmtpFrom(e.target.value)}
+                  placeholder={`"${form.partyName}" <${form.contactEmail}>`}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between flex-wrap gap-4 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={smtpSecure}
+                  onChange={(e) => setSmtpSecure(e.target.checked)}
+                  className="h-4 w-4 rounded border-border"
+                />
+                <span>Directe SSL/TLS gebruiken (meestal aan bij poort 465, uit bij STARTTLS op poort 587)</span>
+              </label>
+
+              <Button
+                type="button"
+                className="gap-2"
+                onClick={() =>
+                  openStepUpConfirmation("SMTP-instellingen opslaan", {
+                    smtpHost: smtpHost.trim(),
+                    smtpPort: smtpPort.trim() || "587",
+                    smtpSecure,
+                    smtpUser: smtpUser.trim(),
+                    smtpFrom: smtpFrom.trim(),
+                    ...(smtpPass.trim() ? { smtpPass: smtpPass.trim() } : {}),
+                  })
+                }
+              >
+                <ShieldCheck className="w-4 h-4" />
+                SMTP opslaan in kluis
+              </Button>
+            </div>
+
+            {/* Live test email box */}
+            <div className="pt-6 border-t border-border space-y-3">
+              <div className="text-xs font-semibold text-foreground">Verstuur een live testmail</div>
+              <p className="text-xs text-muted-foreground">
+                Sla eerst eventuele wijzigingen op en stuur daarna een testbericht om aflevering direct te controleren.
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2 max-w-xl">
+                <Input
+                  type="email"
+                  value={testEmailTarget}
+                  onChange={(e) => setTestEmailTarget(e.target.value)}
+                  placeholder="ontvanger@voorbeeld.nl"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={sendingTestEmail}
+                  onClick={() => void handleSendTestEmail()}
+                  className="gap-2 shrink-0"
+                >
+                  {sendingTestEmail ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  Testmail verzenden
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= 4. BUURTKAART & WIJKEN ================= */}
+        {activeSection === "map" && (
+          <div className="space-y-6">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">Hero-buurtkaart & automatische wijkverdeling</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Kies de gemeentekaart en beheer de trefwoorden per wijk of dorp. Raadsstukken worden op basis van deze trefwoorden automatisch gekoppeld aan de juiste wijkpagina.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant={form.mapPreset === "hoogeveen" ? "default" : "outline"}
+                  size="sm"
+                  disabled={applyingPreset}
+                  onClick={() => void handleApplyMapPreset("hoogeveen", "replace")}
+                  className="text-xs gap-1.5"
+                >
+                  {applyingPreset ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5" />}
+                  Laad Hoogeveen (24 wijken & dorpen)
+                </Button>
+                <Button
+                  type="button"
+                  variant={form.mapPreset === "steenwijkerland" ? "default" : "outline"}
+                  size="sm"
+                  disabled={applyingPreset}
+                  onClick={() => void handleApplyMapPreset("steenwijkerland", "replace")}
+                  className="text-xs gap-1.5"
+                >
+                  Laad Steenwijkerland (43 kernen)
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={redistributing}
+                  onClick={() => void handleRedistributeWijken()}
+                  className="text-xs gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${redistributing ? "animate-spin" : ""}`} />
+                  Herverdeel raadsstukken nu
+                </Button>
+              </div>
+            </div>
+
+            {/* Search bar */}
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div className="relative w-full sm:max-w-sm">
+                <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+                <Input
+                  value={wijkFilter}
+                  onChange={(e) => setWijkFilter(e.target.value)}
+                  placeholder="Zoek wijk, dorp of trefwoord..."
+                  className="pl-9 h-9 text-xs"
+                />
+              </div>
+              <div className="text-xs text-muted-foreground tabular-nums">
+                {filteredWijken.length} van {wijkenList.length} wijken en kernen weergegeven
+              </div>
+            </div>
+
+            {/* Clean dense table */}
+            <div className="border border-border rounded-lg overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-muted/30 border-b border-border text-muted-foreground uppercase tracking-wider text-[10px]">
+                    <tr>
+                      <th className="py-2.5 px-4 font-semibold">Wijk / Dorp</th>
+                      <th className="py-2.5 px-4 font-semibold">Trefwoorden voor raadsstukken</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Gekoppelde stukken</th>
+                      <th className="py-2.5 px-4 font-semibold text-right">Actie</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {filteredWijken.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-8 px-4 text-center text-muted-foreground">
+                          Geen wijken gevonden. Klik hierboven op een gemeentekaart-preset om direct te starten.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredWijken.map((w) => {
+                        const isEditing = editingWijkSlug === w.slug;
+                        return (
+                          <tr key={w.slug} className="hover:bg-muted/15 transition-colors">
+                            <td className="py-2.5 px-4 align-top whitespace-nowrap">
+                              <div className="font-semibold text-foreground">{w.naam}</div>
+                              <div className="text-[11px] text-muted-foreground">
+                                {w.type || "Wijk/Kern"} · /{w.slug}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-4 align-top">
+                              {isEditing ? (
+                                <div className="space-y-2">
+                                  <Input
+                                    value={editingKeywordsText}
+                                    onChange={(e) => setEditingKeywordsText(e.target.value)}
+                                    placeholder="Kommagescheiden trefwoorden, bijv. wolfsbos, valkenlaan, wijkcentrum"
+                                    className="h-8 text-xs"
+                                  />
+                                  <div className="flex items-center gap-2">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      className="h-7 text-xs"
+                                      disabled={savingWijkKeywords}
+                                      onClick={() => void handleSaveWijkKeywords(w.slug)}
+                                    >
+                                      {savingWijkKeywords ? "Opslaan..." : "Opslaan & herverdelen"}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      className="h-7 text-xs"
+                                      onClick={() => setEditingWijkSlug(null)}
+                                    >
+                                      Annuleren
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="text-muted-foreground leading-relaxed">
+                                  {Array.isArray(w.keywords) && w.keywords.length > 0
+                                    ? w.keywords.join(", ")
+                                    : w.naam.toLowerCase()}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 align-top text-right tabular-nums font-semibold text-foreground">
+                              {w.councilTopicCount ?? 0}
+                            </td>
+                            <td className="py-2.5 px-4 align-top text-right whitespace-nowrap">
+                              {!isEditing && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-7 text-xs text-accent hover:text-accent"
+                                  onClick={() => {
+                                    setEditingWijkSlug(w.slug);
+                                    setEditingKeywordsText((w.keywords || [w.naam.toLowerCase()]).join(", "));
+                                  }}
+                                >
+                                  Trefwoorden
+                                </Button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= 5. RAADSINFORMATIESYSTEEM ================= */}
+        {activeSection === "council" && (
+          <div className="space-y-6">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">Koppeling Raadsinformatiesysteem</h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Kies of deze partij-omgeving gemeenteraadsstukken ophaalt uit <strong>iBabs</strong> of <strong>NotuBiz</strong> (zoals Gemeente Hoogeveen). Opgehaalde agendapunten landen in hetzelfde fractieportaal zodat toewijzen aan fractieleden en automatische wijkverdeling identiek werken.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {(
+                [
+                  {
+                    id: "ibabs" as CouncilProviderId,
+                    title: "iBabs",
+                    desc: "Gebruikt door o.a. Gemeente Steenwijkerland (standaard OSL).",
+                  },
+                  {
+                    id: "notubiz" as CouncilProviderId,
+                    title: "NotuBiz",
+                    desc: "Gebruikt door o.a. Gemeente Hoogeveen (hoogeveen.notubiz.nl).",
+                  },
+                ] as const
+              ).map((opt) => {
+                const selected = form.councilProvider === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      setForm({
+                        ...form,
+                        councilProvider: opt.id,
+                        ...(opt.id === "notubiz" && !form.notubizMunicipalityName
+                          ? {
+                              notubizMunicipalityName: `Gemeente ${form.municipalityName || "Hoogeveen"}`,
+                              notubizPortalUrl: "https://hoogeveen.notubiz.nl",
+                            }
+                          : {}),
+                      })
+                    }
+                    className={`text-left p-4 rounded-lg border transition-colors ${
+                      selected
+                        ? "border-accent bg-accent/10"
+                        : "border-border hover:border-accent/50 bg-background"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-sm text-foreground">{opt.title}</span>
+                      {selected && <CheckCircle2 className="w-4 h-4 text-accent" />}
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-1">{opt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {form.councilProvider === "notubiz" && (
+              <div className="pt-4 border-t border-border space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-foreground">Gemeentenaam in NotuBiz</label>
+                    <Input
+                      value={form.notubizMunicipalityName}
+                      onChange={(e) => setForm({ ...form, notubizMunicipalityName: e.target.value })}
+                      placeholder="Gemeente Hoogeveen"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-foreground">NotuBiz Organisatie-ID</label>
+                    <div className="flex gap-2">
+                      <Input
+                        value={form.notubizOrganisationId}
+                        onChange={(e) => setForm({ ...form, notubizOrganisationId: e.target.value })}
+                        placeholder="Wordt automatisch opgezocht"
+                        className="font-mono"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={testingNotubiz}
+                        onClick={() => void handleLookupOrTestNotubiz(true)}
+                        className="shrink-0 text-xs"
+                      >
+                        Zoek ID
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-foreground">NotuBiz Portaal-URL</label>
+                    <Input
+                      value={form.notubizPortalUrl}
+                      onChange={(e) => setForm({ ...form, notubizPortalUrl: e.target.value })}
+                      placeholder="https://hoogeveen.notubiz.nl"
+                    />
+                  </div>
+                </div>
+
+                {notubizTestResult && (
+                  <div
+                    className={`p-3.5 rounded-lg border text-xs flex items-start gap-2.5 ${
+                      notubizTestResult.ok
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200"
+                        : "border-destructive/30 bg-destructive/10 text-destructive"
+                    }`}
+                  >
+                    {notubizTestResult.ok ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <span>{notubizTestResult.message}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={testingNotubiz}
+                    onClick={() => void handleLookupOrTestNotubiz(false)}
+                    className="text-xs gap-2"
+                  >
+                    {testingNotubiz ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                    Test NotuBiz-verbinding
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={syncingNotubiz}
+                    onClick={() => void handleSyncNotubizNow()}
+                    className="text-xs gap-2"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingNotubiz ? "animate-spin" : ""}`} />
+                    {syncingNotubiz ? "Raadsstukken ophalen..." : "Nu raadsstukken ophalen & verdelen"}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between pt-4 border-t border-border flex-wrap gap-3">
+              <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={form.autoSyncEnabled !== false}
+                  onChange={(e) => setForm({ ...form, autoSyncEnabled: e.target.checked })}
+                  className="h-4 w-4 rounded border-border"
+                />
+                <span>Automatische synchronisatie van nieuwe raadsstukken actief</span>
+              </label>
+
+              <Button
+                type="button"
+                disabled={savingBranding}
+                onClick={() => void handleSaveBranding()}
+                className="gap-2"
+              >
+                {savingBranding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                Raadsinstellingen opslaan
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Recent audit trail */}
+        {recentAudit.length > 0 && (
+          <div className="pt-6 border-t border-border space-y-3">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Recente wijzigingen in partij-instellingen
+            </h4>
+            <div className="border border-border rounded-lg overflow-hidden">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-muted/25 border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
+                  <tr>
+                    <th className="py-2 px-3 font-semibold">Tijdstip</th>
+                    <th className="py-2 px-3 font-semibold">Beheerder</th>
+                    <th className="py-2 px-3 font-semibold">Actie</th>
+                    <th className="py-2 px-3 font-semibold">Velden</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {recentAudit.slice(0, 6).map((log) => (
+                    <tr key={log.id}>
+                      <td className="py-2 px-3 text-muted-foreground tabular-nums whitespace-nowrap">
+                        {log.timestamp ? new Date(log.timestamp).toLocaleString("nl-NL") : "-"}
+                      </td>
+                      <td className="py-2 px-3 font-medium text-foreground">{log.actorUsername}</td>
+                      <td className="py-2 px-3 text-muted-foreground">{log.action}</td>
+                      <td className="py-2 px-3 text-muted-foreground">
+                        {(log.changedFields || []).join(", ") || "-"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Step-up authentication dialog */}
+      <Dialog open={stepUpOpen} onOpenChange={(open) => !savingSensitive && setStepUpOpen(open)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-accent" />
+              <span>{stepUpTitle}</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Voor wijzigingen aan IBAN, Stripe-sleutels of SMTP-gegevens is een extra beveiligingsbevestiging vereist.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleConfirmStepUp} className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-foreground">Huidig beheerderswachtwoord</label>
+              <Input
+                type="password"
+                autoComplete="current-password"
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Voer uw wachtwoord in"
+              />
+            </div>
+
+            {stepUpNeedsTotp && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-foreground">6-cijferige 2FA-code (Google Authenticator)</label>
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value.replace(/[^0-9]/g, ""))}
+                  placeholder="123456"
+                  className="font-mono tracking-widest text-center text-base"
+                />
+              </div>
+            )}
+
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savingSensitive}
+                onClick={() => setStepUpOpen(false)}
+              >
+                Annuleren
+              </Button>
+              <Button type="submit" disabled={savingSensitive} className="gap-2">
+                {savingSensitive ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
+                Bevestigen & versleuteld opslaan
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+};
+
+export default PartySettingsManager;
