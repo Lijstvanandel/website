@@ -323,10 +323,16 @@ export function getDefaultPartySettings(): PublicPartySettings {
     mapCenterName: (process.env.MAP_CENTER_NAME || mapCenter.name).trim(),
     councilProvider,
     notubizMunicipalityName: (process.env.NOTUBIZ_MUNICIPALITY_NAME || `Gemeente ${municipalityName}`).trim(),
-    notubizOrganisationId: (process.env.COUNCIL_ORG_ID || process.env.NOTUBIZ_ORG_ID || "").trim(),
+    notubizOrganisationId: (
+      process.env.COUNCIL_ORG_ID ||
+      process.env.NOTUBIZ_ORG_ID ||
+      (mapPreset === "hoogeveen" || municipalityName.toLowerCase().includes("hoogeveen") ? "572" : "")
+    ).trim(),
     notubizPortalUrl: (
       process.env.NOTUBIZ_PORTAL_URL ||
-      (mapPreset === "hoogeveen" ? "https://hoogeveen.notubiz.nl" : "")
+      (mapPreset === "hoogeveen" || municipalityName.toLowerCase().includes("hoogeveen")
+        ? "https://hoogeveen.raadsinformatie.nl"
+        : "")
     ).trim(),
     autoSyncEnabled: true,
     isBlankStarter: !isOslEnv,
@@ -468,6 +474,29 @@ export function getEffectivePartySettings(): PublicPartySettings {
     mapCenterLng: hasCustomLng ? stored.mapCenterLng! : presetCenter.lng,
     mapCenterName: (stored.mapCenterName || presetCenter.name).trim(),
     councilProvider: stored.councilProvider === "notubiz" ? "notubiz" : "ibabs",
+    notubizMunicipalityName: (
+      stored.notubizMunicipalityName ||
+      defaults.notubizMunicipalityName ||
+      `Gemeente ${municipalityName}`
+    ).trim(),
+    notubizOrganisationId: (
+      stored.notubizOrganisationId ||
+      ((stored.councilProvider === "notubiz" || mapPreset === "hoogeveen") &&
+      (municipalityName.toLowerCase().includes("hoogeveen") ||
+        String(stored.notubizMunicipalityName || "").toLowerCase().includes("hoogeveen"))
+        ? "572"
+        : defaults.notubizOrganisationId)
+    ).trim(),
+    notubizPortalUrl: (() => {
+      const rawUrl = (stored.notubizPortalUrl ?? defaults.notubizPortalUrl ?? "").trim();
+      if (rawUrl === "https://hoogeveen.notubiz.nl" || rawUrl === "http://hoogeveen.notubiz.nl") {
+        return "https://hoogeveen.raadsinformatie.nl";
+      }
+      if (!rawUrl && (mapPreset === "hoogeveen" || municipalityName.toLowerCase().includes("hoogeveen"))) {
+        return "https://hoogeveen.raadsinformatie.nl";
+      }
+      return rawUrl;
+    })(),
     stripePublishableKey: (stored.stripePublishableKey || defaults.stripePublishableKey).trim(),
     isBlankStarter: stored.isBlankStarter ?? !isOsl,
   };

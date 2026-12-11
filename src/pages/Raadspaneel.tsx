@@ -260,8 +260,50 @@ export default function Raadspaneel() {
     )
   );
 
-  // Strict Municipality Determination:
-  const activeMunicipality = "steenwijkerland" as const;
+  // Dynamic council scope based on active provider (preserves "steenwijkerland" cache keys for iBabs OSL)
+  const isNotubizProvider = party.councilProvider === "notubiz";
+  const activeMunicipality = isNotubizProvider
+    ? `notubiz_${(party.notubizOrganisationId || party.municipalityName || "hoogeveen")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")}`
+    : "steenwijkerland";
+  const activePortalUrl = isNotubizProvider
+    ? party.notubizPortalUrl || "https://hoogeveen.raadsinformatie.nl"
+    : "https://steenwijkerland.bestuurlijkeinformatie.nl";
+
+  const resolveClientDocUrl = useCallback(
+    (doc: any, topic?: CouncilAgendaTopic | null): string => {
+      const rawUrl = doc?.url || doc?.bestand_url || doc?.fileUrl || "";
+      let effectiveUrl = rawUrl && rawUrl !== "undefined" && rawUrl !== "null" ? String(rawUrl).trim() : "";
+      const isNb =
+        isNotubizProvider ||
+        topic?.source === "notubiz" ||
+        String(topic?.id || "").startsWith("notubiz-") ||
+        String(doc?.id || "").startsWith("nbdoc-");
+
+      if (effectiveUrl.startsWith("/")) {
+        if (effectiveUrl.startsWith("/uploads/") || effectiveUrl.startsWith("/public/")) {
+          return effectiveUrl;
+        }
+        if (!isNb) {
+          effectiveUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl${effectiveUrl}`;
+        }
+      }
+      if (!effectiveUrl && doc?.id) {
+        const idStr = String(doc.id);
+        if (isNb) {
+          const numericId = idStr.replace(/^nbdoc-/, "");
+          if (/^\d+$/.test(numericId)) {
+            effectiveUrl = `https://api.notubiz.nl/document/${numericId}/1`;
+          }
+        } else {
+          effectiveUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Document/LoadAgendaItemDocument/${idStr}`;
+        }
+      }
+      return effectiveUrl;
+    },
+    [isNotubizProvider]
+  );
 
   const initialDossierSlug = slug || searchParams.get("dossier") || null;
   const tabParam = searchParams.get("tab");
@@ -340,28 +382,35 @@ export default function Raadspaneel() {
   });
   const inFlightTopicRequests = useRef<Set<string>>(new Set());
 
-  // Asynchronous hydration from IndexedDB (handles 2000+ documents without 5MB quota errors)
+  // Asynchronous hydration from IndexedDB (scoped per active provider/municipality)
   useEffect(() => {
     let isMounted = true;
+    setTopics([]);
     (async () => {
       try {
         const idbTopics =
           (await indexedDbStorage.getItem<CouncilAgendaTopic[]>(`osl_idb_topics_${activeMunicipality}`)) ||
-          (await indexedDbStorage.getItem<CouncilAgendaTopic[]>(`lva_idb_topics_${activeMunicipality}`));
+          (!isNotubizProvider
+            ? await indexedDbStorage.getItem<CouncilAgendaTopic[]>(`lva_idb_topics_${activeMunicipality}`)
+            : null);
         if (isMounted && Array.isArray(idbTopics) && idbTopics.length > 0) {
           setTopics((prev) => (prev.length === 0 ? idbTopics : prev));
         }
         const idbMembers =
           (await indexedDbStorage.getItem<any[]>(`osl_idb_members_${activeMunicipality}`)) ||
-          (await indexedDbStorage.getItem<any[]>(`lva_idb_members_${activeMunicipality}`));
+          (!isNotubizProvider
+            ? await indexedDbStorage.getItem<any[]>(`lva_idb_members_${activeMunicipality}`)
+            : null);
         if (isMounted && Array.isArray(idbMembers) && idbMembers.length > 0) {
           setCouncilMembers((prev) => (prev.length === 0 ? idbMembers : prev));
         }
         const idbSummary =
           (await indexedDbStorage.getItem<CouncilMeetingScrapeSummary>(`osl_idb_summary_${activeMunicipality}`)) ||
-          (await indexedDbStorage.getItem<CouncilMeetingScrapeSummary>(`lva_idb_summary_${activeMunicipality}`));
+          (!isNotubizProvider
+            ? await indexedDbStorage.getItem<CouncilMeetingScrapeSummary>(`lva_idb_summary_${activeMunicipality}`)
+            : null);
         if (isMounted && idbSummary) {
-          setSummary((prev) => prev || idbSummary);
+          setSummary(idbSummary);
         }
       } catch {
         // ignore hydration error
@@ -370,7 +419,7 @@ export default function Raadspaneel() {
     return () => {
       isMounted = false;
     };
-  }, [activeMunicipality]);
+  }, [activeMunicipality, isNotubizProvider]);
   const [loading, setLoading] = useState(true);
   const [isScraping, setIsScraping] = useState(false);
   const [isBulkDownloading, setIsBulkDownloading] = useState(false);
@@ -825,23 +874,17 @@ export default function Raadspaneel() {
       if (!res.ok) {
         throw new Error(data.error || "Kon raadsstukken niet ophalen");
       }
-      // Strictly isolate agenda topics to active municipality
-      const rawTopics = Array.isArray(data.topics) ? data.topics : [];
-      const scopedTopics = rawTopics.filter((t: CouncilAgendaTopic) => {
-        const tMuni = (t.municipality || "steenwijkerland").toLowerCase().trim();
-        return tMuni === "steenwijkerland" && !String(t.id || "").startsWith("hg_");
-      });
+      // Server strictly scopes topics to the active council provider (iBabs or NotuBiz)
+      const scopedTopics: CouncilAgendaTopic[] = Array.isArray(data.topics) ? data.topics : [];
+      setTopics(scopedTopics);
+      indexedDbStorage.setItem(`osl_idb_topics_${activeMunicipality}`, scopedTopics);
       if (scopedTopics.length > 0) {
-        setTopics(scopedTopics);
-        indexedDbStorage.setItem(`osl_idb_topics_${activeMunicipality}`, scopedTopics);
         syncLocalVaultWithServer(scopedTopics);
-        try {
-          safeSessionStorage.setItem(`osl_cached_topics_${activeMunicipality}`, JSON.stringify(scopedTopics));
-        } catch {
-          // ignore cache write error
-        }
-      } else if (topics.length === 0) {
-        setTopics([]);
+      }
+      try {
+        safeSessionStorage.setItem(`osl_cached_topics_${activeMunicipality}`, JSON.stringify(scopedTopics));
+      } catch {
+        // ignore cache write error
       }
 
       if (data.summary) {
@@ -854,18 +897,12 @@ export default function Raadspaneel() {
         }
       }
 
-      // Strictly isolate council members to active municipality (with admin/alle support)
       const rawMembers = Array.isArray(data.councilMembers) ? data.councilMembers : [];
-      const scopedMembers = rawMembers.filter((m: any) => {
-        const mMuni = (m.municipality || "steenwijkerland").toLowerCase().trim();
-        return mMuni === activeMunicipality || mMuni === "alle" || m.role === "admin";
-      });
-      const membersToSet = scopedMembers.length > 0 ? scopedMembers : rawMembers;
-      if (membersToSet.length > 0) {
-        setCouncilMembers(membersToSet);
-        indexedDbStorage.setItem(`osl_idb_members_${activeMunicipality}`, membersToSet);
+      if (rawMembers.length > 0) {
+        setCouncilMembers(rawMembers);
+        indexedDbStorage.setItem(`osl_idb_members_${activeMunicipality}`, rawMembers);
         try {
-          safeSessionStorage.setItem(`osl_cached_members_${activeMunicipality}`, JSON.stringify(membersToSet));
+          safeSessionStorage.setItem(`osl_cached_members_${activeMunicipality}`, JSON.stringify(rawMembers));
         } catch {
           // ignore cache write error
         }
@@ -1135,7 +1172,7 @@ export default function Raadspaneel() {
         });
         setCategoryFilter("dumps");
       } else {
-        toast.success("iBabs Watchdog: Up-to-date", {
+        toast.success(`${councilSourceLabel} Watchdog: Up-to-date`, {
           description: data.message,
         });
       }
@@ -2306,7 +2343,7 @@ export default function Raadspaneel() {
 
             {/* Watchdog Status & Polling Bar */}
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-muted/40 border border-border/80 text-xs">
-              <div className="flex items-center gap-2 text-muted-foreground">
+              <div className="flex items-center gap-2 flex-wrap text-muted-foreground">
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
                 <span className="font-semibold text-foreground">{councilSourceLabel} Watchdog Diff-Checker:</span>
                 <span>
@@ -2314,6 +2351,20 @@ export default function Raadspaneel() {
                     ? `Actief (Controleert elke ${summary.activePollingIntervalMinutes} minuten ivm vergaderritme)`
                     : "Actief (Dagelijks + elk uur binnen 24u voor debat)"}
                 </span>
+                <span className="hidden sm:inline text-border">|</span>
+                <a
+                  href={activePortalUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-accent hover:underline font-medium"
+                >
+                  <span>
+                    {isNotubizProvider
+                      ? `${party.notubizMunicipalityName || party.municipalityName}${party.notubizOrganisationId ? ` (ID ${party.notubizOrganisationId})` : ""}`
+                      : `Raadsportaal ${party.municipalityName}`}
+                  </span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
               </div>
               {summary?.lastDiffCheckAt && (
                 <div className="text-[11px] text-muted-foreground">
@@ -2998,7 +3049,7 @@ export default function Raadspaneel() {
                       </Button>
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      De iBabs Diff-Checker heeft geconstateerd dat de documentstructuur van dit agendapunt is gewijzigd na de initiële publicatie. Bekijk de nieuw toegevoegde documenten hieronder zorgvuldig.
+                      De {councilSourceLabel} Diff-Checker heeft geconstateerd dat de documentstructuur van dit agendapunt is gewijzigd na de initiële publicatie. Bekijk de nieuw toegevoegde documenten hieronder zorgvuldig.
                     </p>
                     {selectedTopic.diffAlerts && selectedTopic.diffAlerts.length > 0 && (
                       <div className="pt-2 border-t border-rose-500/20 space-y-1">
@@ -3370,14 +3421,7 @@ export default function Raadspaneel() {
                                 onClick={() => {
                                   const fullTopic = selectedTopic;
                                   const cachedDoc = (fullTopic.documents || []).find((d: any) => String(d.id) === String(doc.id));
-                                  const rawUrl = cachedDoc?.url || doc.url || (doc as any).bestand_url || (doc as any).fileUrl || "";
-                                  let effectiveUrl = (rawUrl && rawUrl !== "undefined" && rawUrl !== "null") ? String(rawUrl).trim() : "";
-                                  if (effectiveUrl.startsWith("/")) {
-                                    effectiveUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl${effectiveUrl}`;
-                                  }
-                                  if (!effectiveUrl && doc.id) {
-                                    effectiveUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Document/LoadAgendaItemDocument/${doc.id}`;
-                                  }
+                                  const effectiveUrl = resolveClientDocUrl(cachedDoc || doc, fullTopic);
                                   const mergedDoc = {
                                     ...doc,
                                     ...(cachedDoc || {}),
@@ -3393,14 +3437,7 @@ export default function Raadspaneel() {
 
                               {/* Direct download link */}
                               {(() => {
-                                const rawUrl = doc.url || (doc as any).bestand_url || (doc as any).fileUrl || "";
-                                let effectiveUrl = (rawUrl && rawUrl !== "undefined" && rawUrl !== "null") ? String(rawUrl).trim() : "";
-                                if (effectiveUrl.startsWith("/")) {
-                                  effectiveUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl${effectiveUrl}`;
-                                }
-                                if (!effectiveUrl && doc.id) {
-                                  effectiveUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Document/LoadAgendaItemDocument/${doc.id}`;
-                                }
+                                const effectiveUrl = resolveClientDocUrl(doc, selectedTopic);
                                 const isAvailable = Boolean(effectiveUrl);
 
                                 return (
@@ -3704,32 +3741,21 @@ export default function Raadspaneel() {
         const docNotes = currentModalTopic?.notes?.filter((n: any) => String(n.documentId) === String(currentModalDoc?.id)) || [];
         const generalNotes = currentModalTopic?.notes?.filter((n: any) => !n.documentId) || [];
 
-        // Resilient document URL resolution
-        const rawResolvedUrl =
-          currentModalDoc?.url ||
-          (currentModalDoc as any)?.bestand_url ||
-          (currentModalDoc as any)?.fileUrl ||
-          activeDoc.doc?.url ||
-          (activeDoc.doc as any)?.bestand_url ||
-          (activeDoc.doc as any)?.fileUrl ||
-          "";
-
-        let resolvedDocUrl = (rawResolvedUrl && rawResolvedUrl !== "undefined" && rawResolvedUrl !== "null") ? String(rawResolvedUrl).trim() : "";
-        if (resolvedDocUrl.startsWith("/")) {
-          resolvedDocUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl${resolvedDocUrl}`;
-        }
+        // Resilient document URL resolution (provider-aware: preserves /uploads/ and NotuBiz API links)
         const docTitle = currentModalDoc?.title || activeDoc.doc?.title || "Raadsdocument";
         const docId = String(currentModalDoc?.id || activeDoc.doc?.id || "");
-
-        if (!resolvedDocUrl && docId) {
-          resolvedDocUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Document/LoadAgendaItemDocument/${docId}`;
-        }
+        const resolvedDocUrl = resolveClientDocUrl(currentModalDoc || activeDoc.doc, currentModalTopic);
 
         const proxyUrl = resolvedDocUrl
           ? `/api/council/document-proxy?url=${encodeURIComponent(resolvedDocUrl)}&documentId=${encodeURIComponent(docId)}&title=${encodeURIComponent(docTitle)}`
           : `/api/council/document-proxy?documentId=${encodeURIComponent(docId)}&title=${encodeURIComponent(docTitle)}`;
 
-        const isOriginAvailable = Boolean(resolvedDocUrl && (resolvedDocUrl.startsWith("http://") || resolvedDocUrl.startsWith("https://")));
+        const isOriginAvailable = Boolean(
+          resolvedDocUrl &&
+            (resolvedDocUrl.startsWith("http://") ||
+              resolvedDocUrl.startsWith("https://") ||
+              resolvedDocUrl.startsWith("/uploads/"))
+        );
 
         return (
           <Dialog open={!!activeDoc} onOpenChange={(open) => !open && setActiveDoc(null)}>

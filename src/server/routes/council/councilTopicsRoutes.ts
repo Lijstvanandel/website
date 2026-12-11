@@ -39,6 +39,7 @@ import {
 import { getEffectivePartySettings } from "../../partySettingsService.js";
 import { scrapeNotubizCouncilAgendas } from "../../notubizCouncilAdapter.js";
 import { redistributeCouncilTopicsToWijken } from "../../wijkDistributionService.js";
+import { syncNotubizAgendaToDossiers } from "../../agendaDossierSyncService.js";
 
 export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Router {
   const router = express.Router();
@@ -52,24 +53,69 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
   // 1. Get all council agenda topics (and scraping status) - strictly isolated per municipality
   const topicsResponseCache = new Map<string, { timestamp: number; data: any }>();
 
+  const isTopicMatchingProvider = (topic: any, provider: "ibabs" | "notubiz") => {
+    const isNotubizTopic =
+      topic?.source === "notubiz" || String(topic?.id || "").startsWith("notubiz-");
+    return provider === "notubiz" ? isNotubizTopic : !isNotubizTopic;
+  };
+
+  const resolveCouncilDocUrl = (
+    d: any,
+    topic: any,
+    provider: "ibabs" | "notubiz"
+  ): string => {
+    const isNotubizTopic =
+      provider === "notubiz" ||
+      topic?.source === "notubiz" ||
+      String(topic?.id || "").startsWith("notubiz-");
+    let docUrl = String(d?.url || d?.bestand_url || d?.fileUrl || "").trim();
+
+    if (docUrl.startsWith("/")) {
+      // Preserve locally cached files under /uploads/ or /public/ without prepending any external host
+      if (docUrl.startsWith("/uploads/") || docUrl.startsWith("/public/")) {
+        return docUrl;
+      }
+      if (!isNotubizTopic) {
+        docUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl${docUrl}`;
+      }
+    }
+
+    if (!docUrl && d?.id) {
+      const idStr = String(d.id);
+      if (isNotubizTopic || idStr.startsWith("nbdoc-")) {
+        const numericId = idStr.replace(/^nbdoc-/, "");
+        if (/^\d+$/.test(numericId)) {
+          docUrl = `https://api.notubiz.nl/document/${numericId}/1`;
+        }
+      } else if (topic?.meetingId) {
+        docUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Agenda/Document/${topic.meetingId}?documentId=${idStr}&agendaItemId=${topic.agendaItemId || ""}`;
+      } else {
+        docUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Document/LoadAgendaItemDocument/${idStr}`;
+      }
+    }
+    return docUrl;
+  };
+
   router.get("/api/council/topics", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
     const db = getDb();
-    const targetMunicipality = resolveRequestMunicipality(req);
+    const partySettings = getEffectivePartySettings();
+    const activeProvider = partySettings.councilProvider === "notubiz" ? "notubiz" : "ibabs";
+    const activeMunicipalityName =
+      activeProvider === "notubiz"
+        ? partySettings.notubizMunicipalityName || partySettings.municipalityName || "Gemeente Hoogeveen"
+        : partySettings.municipalityName || "Steenwijkerland";
     const rawTopics = Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : [];
-    
+
     // Always hydrate with vault contributions to guarantee git-immunity and resurrection of past contributions
     const hydratedTopics = hydrateTopicsWithContributions(rawTopics);
 
-    // Filter agenda topics strictly by municipality
-    const scopedRawTopics = hydratedTopics.filter((t: any) => {
-      const topicMuni = getTopicMunicipality(t);
-      return topicMuni === targetMunicipality;
-    });
+    // Filter agenda topics strictly by active council provider (prevents Steenwijkerland iBabs leaking into Hoogeveen NotuBiz and vice-versa)
+    const scopedRawTopics = hydratedTopics.filter((t: any) => isTopicMatchingProvider(t, activeProvider));
 
-    const cacheKey = `${targetMunicipality}_${scopedRawTopics.length}_${(db.users || []).length}`;
+    const cacheKey = `${activeProvider}_${partySettings.notubizOrganisationId || "ibabs"}_${scopedRawTopics.length}_${(db.users || []).length}_${db.councilScrapeSummary?.lastScrapedAt || ""}`;
     const cached = topicsResponseCache.get(cacheKey);
     const now = Date.now();
-    if (cached && (now - cached.timestamp < 30000)) {
+    if (cached && now - cached.timestamp < 30000) {
       return res.json(cached.data);
     }
 
@@ -77,39 +123,27 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
       const withMember = enrichTopicWithMemberData(t, db);
       const enriched = enrichTopicWithStandpunten(withMember);
 
-      // Compact representation for overview list: trims redundant document justifications to reduce payload while preserving direct document URLs
-      const lightDocs = (enriched.documents || []).map((d: any) => {
-        let docUrl = d.url || (d as any).bestand_url || (d as any).fileUrl || "";
-        if (docUrl && docUrl.startsWith("/")) {
-          docUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl${docUrl}`;
-        }
-        if (!docUrl && d.id) {
-          if (enriched.meetingId) {
-            docUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Agenda/Document/${enriched.meetingId}?documentId=${d.id}&agendaItemId=${enriched.agendaItemId || ""}`;
-          } else {
-            docUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Document/LoadAgendaItemDocument/${d.id}`;
-          }
-        }
-        return {
-          id: String(d.id),
-          title: d.title,
-          url: docUrl,
-          fileType: d.fileType || "PDF",
-          isLateDump: Boolean(d.isLateDump),
-          isNewAfterCompile: Boolean(d.isNewAfterCompile),
-          firstDetectedAt: d.firstDetectedAt,
-          viewedBy: (d.viewedBy || []).map((v: any) => ({ username: v.username, fullName: v.fullName })),
-        };
-      });
+      const lightDocs = (enriched.documents || []).map((d: any) => ({
+        id: String(d.id),
+        title: d.title,
+        url: resolveCouncilDocUrl(d, enriched, activeProvider),
+        fileType: d.fileType || "PDF",
+        isLateDump: Boolean(d.isLateDump),
+        isNewAfterCompile: Boolean(d.isNewAfterCompile),
+        firstDetectedAt: d.firstDetectedAt,
+        viewedBy: (d.viewedBy || []).map((v: any) => ({ username: v.username, fullName: v.fullName })),
+      }));
 
       return {
         id: enriched.id,
-        municipality: "steenwijkerland",
+        source: enriched.source || activeProvider,
+        municipality: enriched.municipality || activeMunicipalityName,
         meetingId: enriched.meetingId,
         meetingDate: enriched.meetingDate,
         meetingDateDisplay: enriched.meetingDateDisplay,
         meetingTitle: enriched.meetingTitle,
         meetingType: enriched.meetingType,
+        meetingUrl: enriched.meetingUrl || enriched.sourceUrl,
         agendaItemNumber: enriched.agendaItemNumber,
         title: enriched.title,
         description: enriched.description || "",
@@ -119,7 +153,7 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
         assignedAt: enriched.assignedAt,
         isArchived: Boolean(enriched.isArchived),
         archivedAt: enriched.archivedAt,
-        sourceUrl: enriched.sourceUrl,
+        sourceUrl: enriched.sourceUrl || enriched.meetingUrl,
         scrapedAt: enriched.scrapedAt,
         isParked: Boolean(enriched.isParked),
         parkedAt: enriched.parkedAt,
@@ -139,14 +173,17 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
       };
     });
 
-    const summary = db.councilScrapeSummary || {
-      lastScrapedAt: null,
-      totalMeetingsScraped: 0,
+    const summary = {
+      ...(db.councilScrapeSummary || {
+        lastScrapedAt: null,
+        totalMeetingsScraped: 0,
+        status: "idle",
+      }),
       totalTopics: topics.length,
       bespreekstukkenCount: topics.filter((t: any) => t.category === "Oordeelvorming - bespreekstukken" && !t.isArchived).length,
       archivedCount: topics.filter((t: any) => t.isArchived).length,
-      status: "idle",
-      municipality: "steenwijkerland",
+      municipality: activeMunicipalityName,
+      provider: activeProvider,
     };
 
     // Get list of council members / fractieleden for assignment dropdown
@@ -159,22 +196,26 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
           u.role === "fractievolger" ||
           u.role === "commissielid" ||
           u.role === "admin";
-        if (!isCouncil) return false;
-        return true;
+        return isCouncil;
       })
       .map((u: any) => ({
         id: u.id,
         username: u.username,
         fullName: u.fullName || u.username,
         role: u.role,
-        municipality: u.municipality || "steenwijkerland",
+        municipality: u.municipality || activeMunicipalityName,
       }));
 
     const responseData = {
-      municipality: targetMunicipality,
+      provider: activeProvider,
+      municipality: activeMunicipalityName,
+      portalUrl:
+        activeProvider === "notubiz"
+          ? partySettings.notubizPortalUrl || "https://hoogeveen.raadsinformatie.nl"
+          : "https://steenwijkerland.bestuurlijkeinformatie.nl",
       topics,
       summary,
-      councilMembers
+      councilMembers,
     };
     topicsResponseCache.set(cacheKey, { timestamp: now, data: responseData });
 
@@ -220,27 +261,16 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
       return res.status(404).json({ error: "Agendapunt niet gevonden." });
     }
 
+    const partySettings = getEffectivePartySettings();
+    const activeProvider = partySettings.councilProvider === "notubiz" ? "notubiz" : "ibabs";
     const withMember = enrichTopicWithMemberData(topic, db);
     const enriched = enrichTopicWithStandpunten(withMember);
     if (Array.isArray(enriched.documents)) {
-      enriched.documents = enriched.documents.map((d: any) => {
-        let docUrl = d.url || (d as any).bestand_url || (d as any).fileUrl || "";
-        if (docUrl && docUrl.startsWith("/")) {
-          docUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl${docUrl}`;
-        }
-        if (!docUrl && d.id) {
-          if (enriched.meetingId) {
-            docUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Agenda/Document/${enriched.meetingId}?documentId=${d.id}&agendaItemId=${enriched.agendaItemId || ""}`;
-          } else {
-            docUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Document/LoadAgendaItemDocument/${d.id}`;
-          }
-        }
-        return {
-          ...d,
-          id: String(d.id),
-          url: docUrl,
-        };
-      });
+      enriched.documents = enriched.documents.map((d: any) => ({
+        ...d,
+        id: String(d.id),
+        url: resolveCouncilDocUrl(d, enriched, activeProvider),
+      }));
     }
 
     return res.json({ topic: enriched });
@@ -260,6 +290,7 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
         if (useNotubiz) {
           if (bgJobId) globalBackgroundJobQueue.updateProgress(bgJobId, 25, `Ophalen vergaderingen van NotuBiz (${partySettings.notubizMunicipalityName})...`);
           const summary = await scrapeNotubizCouncilAgendas();
+          topicsResponseCache.clear();
           if (bgJobId) globalBackgroundJobQueue.updateProgress(bgJobId, 100, "NotuBiz synchronisatie & wijkverdeling afgerond");
           return summary;
         }
@@ -278,6 +309,7 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
         } catch {
           // non-fatal
         }
+        topicsResponseCache.clear();
         if (bgJobId) globalBackgroundJobQueue.updateProgress(bgJobId, 100, "Scraping en verdeling succesvol afgerond");
         return summary;
       };
@@ -327,13 +359,14 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
       const partySettings = getEffectivePartySettings();
       if (partySettings.councilProvider === "notubiz") {
         const db = getDb();
-        const wijkRes = redistributeCouncilTopicsToWijken(db);
+        const wijkRes = redistributeCouncilTopicsToWijken(db, { activeProvider: "notubiz" });
         saveDb(db);
+        const dossierRes = await syncNotubizAgendaToDossiers({ pdfExtractBudget: 8 });
         return res.json({
           success: true,
-          message: `Succesvol gesynchroniseerd: ${wijkRes.topicsMatched} van ${wijkRes.topicsProcessed} raadsonderwerpen verdeeld over wijken en dorpen van ${partySettings.municipalityName}!`,
+          message: `Succesvol gesynchroniseerd: ${wijkRes.topicsMatched} van ${wijkRes.topicsProcessed} raadsonderwerpen (${wijkRes.totalLinksCreated} wijkkoppelingen, +${dossierRes.newDocsAdded} dossierstukken) verdeeld over wijken en dorpen van ${partySettings.municipalityName}!`,
           municipality: partySettings.municipalityName,
-          result: wijkRes,
+          result: { ...wijkRes, dossierSync: dossierRes },
         });
       }
       const distResult = await distributeSteenwijkerlandDossiers();
@@ -358,22 +391,27 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
     res.setHeader("Content-Type", "application/json");
     try {
       const partySettings = getEffectivePartySettings();
+      const activeProvider = partySettings.councilProvider === "notubiz" ? "notubiz" : "ibabs";
       const summary =
-        partySettings.councilProvider === "notubiz"
+        activeProvider === "notubiz"
           ? await scrapeNotubizCouncilAgendas()
           : await scrapeCouncilAgendas(undefined, { isManual: true });
+      topicsResponseCache.clear();
       const db = getDb();
-      const allTopics = db.councilAgendaTopics || [];
-      const topicsWithDumps = allTopics.filter((t: any) => t.hasRecentDump || t.hasDocumentDiff);
-      
+      const scopedTopics = (Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : []).filter(
+        (t: any) => isTopicMatchingProvider(t, activeProvider)
+      );
+      const topicsWithDumps = scopedTopics.filter((t: any) => t.hasRecentDump || t.hasDocumentDiff);
+
       return res.json({
         success: true,
-        message: topicsWithDumps.length > 0
-          ? `Diff-check voltooid! ${topicsWithDumps.length} agendapunt(en) met recente updates of 'vrijdagmiddag-dumps' gevonden.`
-          : `Diff-check voltooid: Alle raadsstukken voor ${partySettings.municipalityName} zijn 100% up-to-date. Geen nieuwe dumps gedetecteerd.`,
+        message:
+          topicsWithDumps.length > 0
+            ? `Diff-check voltooid! ${topicsWithDumps.length} agendapunt(en) met recente updates of 'vrijdagmiddag-dumps' gevonden.`
+            : `Diff-check voltooid: Alle raadsstukken voor ${partySettings.municipalityName} zijn 100% up-to-date. Geen nieuwe dumps gedetecteerd.`,
         summary,
         topicsWithDumpsCount: topicsWithDumps.length,
-        topics: allTopics,
+        topics: scopedTopics,
       });
     } catch (err: any) {
       console.error("[RAADSPANEEL DIFF-CHECK FOUT]", err);
@@ -389,19 +427,22 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
     if (!updated) {
       return res.status(404).json({ error: "Onderwerp niet gevonden" });
     }
+    topicsResponseCache.clear();
     const db = getDb();
     const enriched = enrichTopicWithStandpunten(enrichTopicWithMemberData(updated, db));
     return res.json({ success: true, topic: enriched });
   });
 
-  // 2a-4. Dismiss all diff alerts (strictly scoped to municipality)
+  // 2a-4. Dismiss all diff alerts (strictly scoped to active provider)
   router.post("/api/council/dismiss-all-diffs", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
     res.setHeader("Content-Type", "application/json");
-    const targetMunicipality = resolveRequestMunicipality(req);
+    const partySettings = getEffectivePartySettings();
+    const activeProvider = partySettings.councilProvider === "notubiz" ? "notubiz" : "ibabs";
     const count = dismissAllDiffAlerts(req.user?.username || req.user?.fullName);
+    topicsResponseCache.clear();
     const db = getDb();
     const rawTopics = Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : [];
-    const scopedTopics = rawTopics.filter((t: any) => getTopicMunicipality(t) === targetMunicipality);
+    const scopedTopics = rawTopics.filter((t: any) => isTopicMatchingProvider(t, activeProvider));
     const topics = scopedTopics.map((t: any) => {
       const withMember = enrichTopicWithMemberData(t, db);
       return enrichTopicWithStandpunten(withMember);
@@ -409,20 +450,25 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
     return res.json({ success: true, updatedCount: count, topics });
   });
 
-  // 2b. Clear unassigned scraper topics (preserves assigned topics & notes)
+  // 2b. Clear unassigned scraper topics for the active council provider (preserves assigned topics, notes & other provider)
   router.post("/api/council/clear-unassigned", requireAuth, requireCouncilOrAdmin, (_req: any, res: any) => {
     res.setHeader("Content-Type", "application/json");
     try {
-      const result = clearUnassignedCouncilTopics("steenwijkerland");
+      const partySettings = getEffectivePartySettings();
+      const activeProvider = partySettings.councilProvider === "notubiz" ? "notubiz" : "ibabs";
+      const result = clearUnassignedCouncilTopics(activeProvider);
+      topicsResponseCache.clear();
       const db = getDb();
-      const allTopics = db.councilAgendaTopics || [];
+      const scopedTopics = (Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : []).filter(
+        (t: any) => isTopicMatchingProvider(t, activeProvider)
+      );
       return res.json({
         success: true,
         removedCount: result.removedCount,
         remainingCount: result.remainingCount,
-        topics: allTopics,
+        topics: scopedTopics,
         summary: db.councilScrapeSummary,
-        message: `${result.removedCount} onverdeelde onderwerpen van Steenwijkerland gewist. ${result.remainingCount} toegewezen/actieve onderwerpen behouden.`
+        message: `${result.removedCount} onverdeelde onderwerpen van ${partySettings.municipalityName} gewist. ${result.remainingCount} toegewezen/actieve onderwerpen behouden.`,
       });
     } catch (err: any) {
       console.error("[RAADSPANEEL CLEAR FOUT]", err);
@@ -781,7 +827,11 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
     }
 
     const db = getDb();
-    const allTopics = Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : [];
+    const partySettings = getEffectivePartySettings();
+    const activeProvider = partySettings.councilProvider === "notubiz" ? "notubiz" : "ibabs";
+    const allTopics = (Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : []).filter(
+      (t: any) => isTopicMatchingProvider(t, activeProvider)
+    );
 
     // Filter active (non-archived) topics
     const memberTopics = allTopics

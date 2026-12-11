@@ -22,6 +22,8 @@ import {
   Image as ImageIcon,
   Sparkles,
   AlertTriangle,
+  ExternalLink,
+  Calendar,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -136,7 +138,24 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
     message: string;
     organisationId?: string;
     organisationName?: string;
+    portalUrl?: string;
     eventCount?: number;
+    sampleMeetings?: Array<{ id: string; title: string; date: string; type?: string }>;
+  } | null>(null);
+  const [notubizDaysBack, setNotubizDaysBack] = useState<number>(365);
+  const [notubizSyncSummary, setNotubizSyncSummary] = useState<{
+    municipalityName: string;
+    meetingsFound: number;
+    subMeetingsScraped: number;
+    topicsAdded: number;
+    topicsUpdated: number;
+    documentsFound: number;
+    wijkTopicsMatched: number;
+    wijkLinksCreated?: number;
+    dossiersDocsAdded?: number;
+    dossiersWijkenUpgraded?: number;
+    daysBack?: number;
+    syncedAt: string;
   } | null>(null);
 
   // Step-up auth modal for sensitive updates & clean starter reset
@@ -463,50 +482,65 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
     }
   };
 
-  const handleLookupOrTestNotubiz = async (lookupOnly: boolean) => {
+  const handleLookupOrTestNotubiz = async (
+    lookupOnly: boolean,
+    overrideParams?: { municipalityName?: string; organisationId?: string; portalUrl?: string }
+  ) => {
     if (!form) return;
     setTestingNotubiz(true);
     setNotubizTestResult(null);
     try {
+      const targetMuni = overrideParams?.municipalityName ?? (form.notubizMunicipalityName || form.municipalityName || "Gemeente Hoogeveen");
+      const targetOrgId = lookupOnly ? "" : (overrideParams?.organisationId ?? form.notubizOrganisationId);
+      const targetPortal = overrideParams?.portalUrl ?? form.notubizPortalUrl;
+
       const res = await fetch("/api/admin/party-settings/test-notubiz", {
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({
-          municipalityName: form.notubizMunicipalityName || form.municipalityName || "Hoogeveen",
-          organisationId: lookupOnly ? "" : form.notubizOrganisationId,
+          municipalityName: targetMuni,
+          organisationId: targetOrgId,
+          portalUrl: targetPortal,
           lookupOnly,
         }),
       });
       const data = await safeJson<any>(res, {});
       if (lookupOnly) {
-        if (data?.organisationId) {
+        const foundId = data?.organisationId || data?.found?.id;
+        const foundName = data?.organisationName || data?.found?.name;
+        const foundPortal = data?.portalUrl || data?.found?.portalUrl;
+        if (foundId) {
           setForm((prev) =>
             prev
               ? {
                   ...prev,
-                  notubizOrganisationId: String(data.organisationId),
-                  notubizMunicipalityName: data.organisationName || prev.notubizMunicipalityName,
+                  notubizOrganisationId: String(foundId),
+                  notubizMunicipalityName: foundName || prev.notubizMunicipalityName,
+                  ...(foundPortal ? { notubizPortalUrl: foundPortal } : {}),
                 }
               : prev
           );
           setNotubizTestResult({
             ok: true,
-            organisationId: String(data.organisationId),
-            organisationName: data.organisationName,
-            message: `Organisatie gevonden: ${data.organisationName} (ID ${data.organisationId}). Klik op Opslaan om vast te leggen.`,
+            organisationId: String(foundId),
+            organisationName: foundName,
+            portalUrl: foundPortal,
+            message: `Organisatie gevonden: ${foundName} (ID ${foundId}). Klik op Opslaan om deze koppeling vast te leggen.`,
           });
         } else {
           setNotubizTestResult({
             ok: false,
-            message: "Geen NotuBiz-organisatie gevonden voor deze gemeentenaam. Controleer de spelling of vul het ID handmatig in.",
+            message: "Geen NotuBiz-organisatie gevonden voor deze gemeentenaam. Controleer de spelling of vul het ID handmatig in (bijv. 572 voor Gemeente Hoogeveen).",
           });
         }
       } else {
         setNotubizTestResult({
           ok: Boolean(data?.ok),
           organisationId: data?.organisationId,
-          organisationName: data?.organisationName,
-          eventCount: data?.eventCount,
+          organisationName: data?.organisationName || data?.municipalityName,
+          portalUrl: data?.portalUrl,
+          eventCount: data?.eventCount ?? data?.meetingsPreviewCount,
+          sampleMeetings: Array.isArray(data?.sampleMeetings) ? data.sampleMeetings : [],
           message:
             data?.message ||
             data?.error ||
@@ -514,7 +548,13 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
         });
         if (data?.ok && data?.organisationId && !form.notubizOrganisationId) {
           setForm((prev) =>
-            prev ? { ...prev, notubizOrganisationId: String(data.organisationId) } : prev
+            prev
+              ? {
+                  ...prev,
+                  notubizOrganisationId: String(data.organisationId),
+                  ...(data.portalUrl && !prev.notubizPortalUrl ? { notubizPortalUrl: data.portalUrl } : {}),
+                }
+              : prev
           );
         }
       }
@@ -528,31 +568,65 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
     }
   };
 
-  const handleSyncNotubizNow = async () => {
+  const handleSyncNotubizNow = async (overrideParams?: {
+    organisationId?: string;
+    municipalityName?: string;
+    portalUrl?: string;
+    daysBack?: number;
+  }) => {
     if (!form) return;
     setSyncingNotubiz(true);
+    setNotubizSyncSummary(null);
+    const chosenDaysBack = overrideParams?.daysBack ?? notubizDaysBack;
     try {
       const res = await fetch("/api/admin/party-settings/sync-notubiz", {
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({
-          organisationId: form.notubizOrganisationId || undefined,
-          municipalityName: form.notubizMunicipalityName || form.municipalityName || undefined,
-          downloadPdfs: true,
+          organisationId: overrideParams?.organisationId || form.notubizOrganisationId || undefined,
+          municipalityName: overrideParams?.municipalityName || form.notubizMunicipalityName || form.municipalityName || undefined,
+          portalUrl: overrideParams?.portalUrl || form.notubizPortalUrl || undefined,
+          daysBack: chosenDaysBack,
+          maxMeetings: chosenDaysBack > 180 ? 150 : 20,
+          downloadPdfs: chosenDaysBack <= 180,
         }),
       });
       const data = await safeJson<any>(res, {});
       if (!res.ok) {
         throw new Error(data?.error || "Synchronisatie mislukt.");
       }
+      if (data.summary) {
+        setNotubizSyncSummary(data.summary);
+      }
       toast.success(data.message || "NotuBiz synchronisatie voltooid.");
       await loadSettings();
       await fetchWijkenList();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("party-wijken-updated"));
+      }
     } catch (err: any) {
       toast.error(err?.message || "Fout bij NotuBiz synchronisatie.");
     } finally {
       setSyncingNotubiz(false);
     }
+  };
+
+  const handleApplyHoogeveenNotubizPreset = async () => {
+    if (!form) return;
+    const presetPatch: Partial<PublicPartySettings> = {
+      councilProvider: "notubiz",
+      notubizMunicipalityName: "Gemeente Hoogeveen",
+      notubizOrganisationId: "572",
+      notubizPortalUrl: "https://hoogeveen.raadsinformatie.nl",
+      autoSyncEnabled: true,
+    };
+    setForm({ ...form, ...presetPatch });
+    await handleSaveBranding(presetPatch);
+    await handleLookupOrTestNotubiz(false, {
+      municipalityName: "Gemeente Hoogeveen",
+      organisationId: "572",
+      portalUrl: "https://hoogeveen.raadsinformatie.nl",
+    });
   };
 
   const filteredWijken = useMemo(() => {
@@ -1674,11 +1748,24 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
         {/* ================= 5. RAADSINFORMATIESYSTEEM ================= */}
         {activeSection === "council" && (
           <div className="space-y-6">
-            <div>
-              <h3 className="text-sm font-semibold text-foreground">Koppeling Raadsinformatiesysteem</h3>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Kies of deze partij-omgeving gemeenteraadsstukken ophaalt uit <strong>iBabs</strong> of <strong>NotuBiz</strong> (zoals Gemeente Hoogeveen). Opgehaalde agendapunten landen in hetzelfde fractieportaal zodat toewijzen aan fractieleden en automatische wijkverdeling identiek werken.
-              </p>
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">Koppeling Raadsinformatiesysteem</h3>
+                <p className="text-xs text-muted-foreground mt-0.5 max-w-2xl">
+                  Kies welk systeem <strong className="text-foreground">/raadspaneel?tab=agenda</strong> gebruikt om gemeenteraadsvergaderingen, parallelle raadsavonden en vergaderstukken op te halen. Alle agendapunten en bijlagen worden automatisch gekoppeld aan uw fractie en wijkkaart, zonder dat bestaande gegevens verloren gaan.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={savingBranding || testingNotubiz}
+                onClick={() => void handleApplyHoogeveenNotubizPreset()}
+                className="shrink-0 text-xs gap-1.5 border-accent/50 text-foreground hover:bg-accent/10"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-accent" />
+                Snelkoppeling: Hoogeveen (NotuBiz ID 572)
+              </Button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1687,12 +1774,14 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                   {
                     id: "ibabs" as CouncilProviderId,
                     title: "iBabs",
-                    desc: "Gebruikt door o.a. Gemeente Steenwijkerland (standaard OSL).",
+                    subtitle: "steenwijkerland.bestuurlijkeinformatie.nl",
+                    desc: "Gebruikt door o.a. Gemeente Steenwijkerland (Politieke Markt & Raadsvergadering).",
                   },
                   {
                     id: "notubiz" as CouncilProviderId,
-                    title: "NotuBiz",
-                    desc: "Gebruikt door o.a. Gemeente Hoogeveen (hoogeveen.notubiz.nl).",
+                    title: "NotuBiz / Raadsinformatie",
+                    subtitle: "hoogeveen.raadsinformatie.nl (API v1.17)",
+                    desc: "Gebruikt door o.a. Gemeente Hoogeveen (inclusief parallelle Raadsavonden: Raadzaal & Commissiekamer).",
                   },
                 ] as const
               ).map((opt) => {
@@ -1705,32 +1794,52 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                       setForm({
                         ...form,
                         councilProvider: opt.id,
-                        ...(opt.id === "notubiz" && !form.notubizMunicipalityName
+                        ...(opt.id === "notubiz"
                           ? {
-                              notubizMunicipalityName: `Gemeente ${form.municipalityName || "Hoogeveen"}`,
-                              notubizPortalUrl: "https://hoogeveen.notubiz.nl",
+                              notubizMunicipalityName:
+                                form.notubizMunicipalityName ||
+                                (form.municipalityName.toLowerCase().includes("hoogeveen")
+                                  ? "Gemeente Hoogeveen"
+                                  : `Gemeente ${form.municipalityName || "Hoogeveen"}`),
+                              notubizOrganisationId:
+                                form.notubizOrganisationId ||
+                                (form.municipalityName.toLowerCase().includes("hoogeveen") ? "572" : ""),
+                              notubizPortalUrl:
+                                !form.notubizPortalUrl || form.notubizPortalUrl.includes("hoogeveen.notubiz.nl")
+                                  ? "https://hoogeveen.raadsinformatie.nl"
+                                  : form.notubizPortalUrl,
                             }
                           : {}),
                       })
                     }
-                    className={`text-left p-4 rounded-lg border transition-colors ${
+                    className={`text-left p-4 rounded-xl border transition-all ${
                       selected
-                        ? "border-accent bg-accent/10"
+                        ? "border-accent bg-accent/10 ring-1 ring-accent/40"
                         : "border-border hover:border-accent/50 bg-background"
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-sm text-foreground">{opt.title}</span>
-                      {selected && <CheckCircle2 className="w-4 h-4 text-accent" />}
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-sm text-foreground">{opt.title}</span>
+                        <div className="text-[11px] font-mono text-muted-foreground mt-0.5">{opt.subtitle}</div>
+                      </div>
+                      {selected ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-accent text-accent-foreground">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Actief
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground">Selecteer</span>
+                      )}
                     </div>
-                    <p className="text-xs text-muted-foreground mt-1">{opt.desc}</p>
+                    <p className="text-xs text-muted-foreground mt-2 leading-relaxed">{opt.desc}</p>
                   </button>
                 );
               })}
             </div>
 
             {form.councilProvider === "notubiz" && (
-              <div className="pt-4 border-t border-border space-y-4">
+              <div className="pt-5 border-t border-border space-y-5">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="space-y-1.5">
                     <label className="text-xs font-semibold text-foreground">Gemeentenaam in NotuBiz</label>
@@ -1746,7 +1855,7 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                       <Input
                         value={form.notubizOrganisationId}
                         onChange={(e) => setForm({ ...form, notubizOrganisationId: e.target.value })}
-                        placeholder="Wordt automatisch opgezocht"
+                        placeholder="Bijv. 572 (Hoogeveen)"
                         className="font-mono"
                       />
                       <Button
@@ -1766,48 +1875,158 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                     <Input
                       value={form.notubizPortalUrl}
                       onChange={(e) => setForm({ ...form, notubizPortalUrl: e.target.value })}
-                      placeholder="https://hoogeveen.notubiz.nl"
+                      placeholder="https://hoogeveen.raadsinformatie.nl"
                     />
                   </div>
                 </div>
 
+                <div className="rounded-lg bg-muted/25 border border-border px-4 py-3 text-xs text-muted-foreground flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    De NotuBiz-scraper leest zowel reguliere vergaderingen als <strong className="text-foreground">parallelle bijeenkomsten</strong> (zoals <em>Raadsavond parallel</em> met Raadzaal en Commissiekamer) en koppelt alle PDF-bijlagen direct aan <strong className="text-foreground">/raadspaneel?tab=agenda</strong>.
+                  </span>
+                  {form.notubizPortalUrl && (
+                    <a
+                      href={form.notubizPortalUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-accent hover:underline font-medium shrink-0"
+                    >
+                      <span>Open raadsportaal</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+
                 {notubizTestResult && (
                   <div
-                    className={`p-3.5 rounded-lg border text-xs flex items-start gap-2.5 ${
+                    className={`p-4 rounded-xl border text-xs space-y-2.5 ${
                       notubizTestResult.ok
-                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200"
-                        : "border-destructive/30 bg-destructive/10 text-destructive"
+                        ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100"
+                        : "border-destructive/35 bg-destructive/10 text-destructive"
                     }`}
                   >
-                    {notubizTestResult.ok ? (
-                      <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    )}
-                    <span>{notubizTestResult.message}</span>
+                    <div className="flex items-start gap-2.5">
+                      {notubizTestResult.ok ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      )}
+                      <span className="font-medium">{notubizTestResult.message}</span>
+                    </div>
+
+                    {notubizTestResult.ok &&
+                      Array.isArray(notubizTestResult.sampleMeetings) &&
+                      notubizTestResult.sampleMeetings.length > 0 && (
+                        <div className="pt-2 border-t border-emerald-500/20 space-y-1">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider opacity-80">
+                            Gevonden vergaderingen & bijeenkomsten (voorbeeld):
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                            {notubizTestResult.sampleMeetings.map((m) => (
+                              <div
+                                key={m.id}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-background/70 border border-border/60 text-foreground"
+                              >
+                                <span className="truncate font-medium flex items-center gap-1.5">
+                                  <Calendar className="w-3 h-3 text-accent shrink-0" />
+                                  {m.title}
+                                </span>
+                                <span className="text-[11px] font-mono text-muted-foreground shrink-0">
+                                  {m.date}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-3">
+                {notubizSyncSummary && (
+                  <div className="p-4 rounded-xl border border-accent/35 bg-accent/10 text-xs space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-foreground flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-accent" />
+                        Synchronisatie & wijkverdeling geslaagd voor {notubizSyncSummary.municipalityName}
+                      </span>
+                      <div className="flex items-center gap-3">
+                        <a
+                          href="/wijken-en-kernen"
+                          className="inline-flex items-center gap-1 text-accent hover:underline font-semibold"
+                        >
+                          <span>Bekijk wijken</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                        <a
+                          href="/raadspaneel?tab=agenda"
+                          className="inline-flex items-center gap-1 text-accent hover:underline font-semibold"
+                        >
+                          <span>Bekijk in Raadspaneel</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                      <div className="rounded-md bg-background/70 border border-border/60 px-3 py-2">
+                        <div className="text-[10px] uppercase text-muted-foreground">Vergaderingen</div>
+                        <div className="font-bold text-foreground tabular-nums">{notubizSyncSummary.subMeetingsScraped}</div>
+                      </div>
+                      <div className="rounded-md bg-background/70 border border-border/60 px-3 py-2">
+                        <div className="text-[10px] uppercase text-muted-foreground">Nieuw / bijgewerkt</div>
+                        <div className="font-bold text-foreground tabular-nums">
+                          {notubizSyncSummary.topicsAdded} / {notubizSyncSummary.topicsUpdated}
+                        </div>
+                      </div>
+                      <div className="rounded-md bg-background/70 border border-border/60 px-3 py-2">
+                        <div className="text-[10px] uppercase text-muted-foreground">Raadsstukken</div>
+                        <div className="font-bold text-foreground tabular-nums">{notubizSyncSummary.documentsFound}</div>
+                      </div>
+                      <div className="rounded-md bg-background/70 border border-border/60 px-3 py-2">
+                        <div className="text-[10px] uppercase text-muted-foreground">Wijkkoppelingen</div>
+                        <div className="font-bold text-foreground tabular-nums">
+                          {notubizSyncSummary.wijkLinksCreated ?? notubizSyncSummary.wijkTopicsMatched}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-end gap-3 pt-1">
+                  <div className="space-y-1">
+                    <label htmlFor="notubiz-days-back" className="text-[11px] font-semibold text-muted-foreground block">
+                      Periode ophalen (met terugwerkende kracht)
+                    </label>
+                    <select
+                      id="notubiz-days-back"
+                      value={notubizDaysBack}
+                      onChange={(e) => setNotubizDaysBack(Number(e.target.value))}
+                      disabled={syncingNotubiz}
+                      className="h-9 rounded-md border border-border bg-background px-3 text-xs text-foreground font-medium focus:outline-none focus:ring-1 focus:ring-accent"
+                    >
+                      <option value={90}>Laatste 3 maanden (snel + PDF-cache)</option>
+                      <option value={365}>1 jaar terug (terugwerkende kracht)</option>
+                      <option value={730}>2 jaar terug (terugwerkende kracht)</option>
+                      <option value={1460}>4 jaar terug (volledige raadsperiode)</option>
+                    </select>
+                  </div>
                   <Button
                     type="button"
                     variant="outline"
                     disabled={testingNotubiz}
                     onClick={() => void handleLookupOrTestNotubiz(false)}
-                    className="text-xs gap-2"
+                    className="h-9 text-xs gap-2"
                   >
                     {testingNotubiz ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
                     Test NotuBiz-verbinding
                   </Button>
                   <Button
                     type="button"
-                    variant="outline"
                     disabled={syncingNotubiz}
                     onClick={() => void handleSyncNotubizNow()}
-                    className="text-xs gap-2"
+                    className="h-9 text-xs gap-2"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${syncingNotubiz ? "animate-spin" : ""}`} />
-                    {syncingNotubiz ? "Raadsstukken ophalen..." : "Nu raadsstukken ophalen & verdelen"}
+                    {syncingNotubiz ? "Ophalen & verdelen over wijken..." : "Nu raadsstukken ophalen & verdelen over wijken"}
                   </Button>
                 </div>
               </div>

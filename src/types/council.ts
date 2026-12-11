@@ -181,7 +181,9 @@ export interface CouncilAgendaTopic {
   hasNewDocumentsSinceCompile?: boolean;
   newDocumentsCountSinceCompile?: number;
 
-  // Gemeente isolatie & Geografische wijken
+  // Gemeente isolatie, bronprovider & Geografische wijken
+  source?: "ibabs" | "notubiz" | string;
+  meetingUrl?: string;
   municipality?: "steenwijkerland" | string;
   wijken?: string[];
 

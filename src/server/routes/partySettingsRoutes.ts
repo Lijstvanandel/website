@@ -31,6 +31,7 @@ import {
   testNotubizConnection,
   scrapeNotubizCouncilAgendas,
 } from "../notubizCouncilAdapter.js";
+import { syncNotubizAgendaToDossiers } from "../agendaDossierSyncService.js";
 import { resetDatabaseToCleanPartyStarter } from "../dbStore.js";
 import { clearAllToezeggingenFromDb } from "../toezeggingenService.js";
 import { BUURTKAART_43_WIJKEN } from "../../data/defaultWijken.js";
@@ -483,11 +484,18 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     try {
       const municipalityName = String(req.body?.municipalityName || "").trim();
       const organisationId = String(req.body?.organisationId || "").trim();
+      const portalUrl = String(req.body?.portalUrl || "").trim();
       if (req.body?.lookupOnly === true) {
         const lookup = await discoverNotubizOrganisation(municipalityName || "Hoogeveen");
-        return res.json({ success: true, ...lookup });
+        return res.json({
+          success: true,
+          ...lookup,
+          organisationId: lookup.found?.id || "",
+          organisationName: lookup.found?.name || "",
+          portalUrl: lookup.found?.portalUrl || "",
+        });
       }
-      const testRes = await testNotubizConnection({ municipalityName, organisationId });
+      const testRes = await testNotubizConnection({ municipalityName, organisationId, portalUrl });
       return res.status(testRes.ok ? 200 : 400).json(testRes);
     } catch (err: any) {
       return res.status(502).json({
@@ -497,17 +505,33 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     }
   });
 
-  // 8. Admin: Trigger immediate NotuBiz council sync (with automatic wijk/kern distribution)
+  // 8. Admin: Trigger immediate NotuBiz council sync (supports retroactive daysBack + automatic wijk/dorp & dossier distribution)
   router.post("/api/admin/party-settings/sync-notubiz", requireAuth, requireAdmin, async (req: any, res: any) => {
     try {
+      const rawDaysBack = req.body?.daysBack !== undefined ? Number(req.body.daysBack) : undefined;
+      const daysBack =
+        rawDaysBack !== undefined && Number.isFinite(rawDaysBack)
+          ? Math.max(7, Math.min(1460, Math.round(rawDaysBack)))
+          : undefined;
+      const rawMaxMeetings = req.body?.maxMeetings !== undefined ? Number(req.body.maxMeetings) : undefined;
+      const maxMeetings =
+        rawMaxMeetings !== undefined && Number.isFinite(rawMaxMeetings)
+          ? Math.max(1, Math.min(160, Math.round(rawMaxMeetings)))
+          : undefined;
+      const downloadPdfs =
+        req.body?.downloadPdfs === undefined ? undefined : Boolean(req.body.downloadPdfs);
+
       const summary = await scrapeNotubizCouncilAgendas({
         organisationId: req.body?.organisationId ? String(req.body.organisationId).trim() : undefined,
         municipalityName: req.body?.municipalityName ? String(req.body.municipalityName).trim() : undefined,
-        downloadPdfs: req.body?.downloadPdfs !== false,
+        portalUrl: req.body?.portalUrl ? String(req.body.portalUrl).trim() : undefined,
+        downloadPdfs,
+        daysBack,
+        maxMeetings,
       });
       return res.json({
         success: true,
-        message: `NotuBiz synchronisatie voltooid (${summary.municipalityName}): ${summary.topicsAdded} nieuw, ${summary.topicsUpdated} bijgewerkt, ${summary.wijkTopicsMatched} onderwerpen gekoppeld aan wijken/dorpen.`,
+        message: `NotuBiz synchronisatie voltooid (${summary.municipalityName}): ${summary.subMeetingsScraped} vergaderingen verwerkt, ${summary.topicsAdded} nieuw, ${summary.topicsUpdated} bijgewerkt, ${summary.documentsFound} stukken gevonden (${summary.wijkTopicsMatched} onderwerpen / ${summary.wijkLinksCreated ?? summary.wijkTopicsMatched} wijkkoppelingen actief op de wijkpagina's).`,
         summary,
       });
     } catch (err: any) {
@@ -603,7 +627,8 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
           ? {
               councilProvider: "notubiz",
               notubizMunicipalityName: "Gemeente Hoogeveen",
-              notubizPortalUrl: "https://hoogeveen.notubiz.nl",
+              notubizOrganisationId: "572",
+              notubizPortalUrl: "https://hoogeveen.raadsinformatie.nl",
             }
           : { councilProvider: "ibabs" }),
       },
@@ -627,20 +652,32 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     });
   });
 
-  // 10. Admin: Re-run automatic wijk/kern keyword distribution on all council topics
-  router.post("/api/admin/party-settings/redistribute-wijken", requireAuth, requireAdmin, (_req: any, res: any) => {
+  // 10. Admin: Re-run automatic wijk/kern keyword distribution on all council topics (retroactive)
+  router.post("/api/admin/party-settings/redistribute-wijken", requireAuth, requireAdmin, async (_req: any, res: any) => {
     const db = getDb();
     const dist = redistributeCouncilTopicsToWijken(db);
     saveDb(db);
+
+    let dossierSync = null;
+    try {
+      const party = getEffectivePartySettings();
+      if (party.councilProvider === "notubiz") {
+        dossierSync = await syncNotubizAgendaToDossiers({ pdfExtractBudget: 6 });
+      }
+    } catch {
+      // non-fatal
+    }
+
     return res.json({
       success: true,
-      message: `${dist.topicsMatched} van ${dist.topicsProcessed} raadsonderwerpen automatisch gekoppeld aan wijken en dorpen (${dist.totalLinksCreated} koppelingen).`,
+      message: `${dist.topicsMatched} van ${dist.topicsProcessed} raadsonderwerpen automatisch gekoppeld aan wijken en dorpen (${dist.totalLinksCreated} wijkkoppelingen${dossierSync && (dossierSync.newDocsAdded > 0 || dossierSync.upgradedWijkenCount > 0) ? `, +${dossierSync.newDocsAdded} dossierstukken, ${dossierSync.upgradedWijkenCount} bijgewerkt` : ""}).`,
       distribution: dist,
+      dossierSync,
     });
   });
 
-  // 11. Admin: Update keywords of a specific wijk/dorp directly
-  router.put("/api/admin/party-settings/wijk-keywords/:slug", requireAuth, requireAdmin, (req: any, res: any) => {
+  // 11. Admin: Update keywords of a specific wijk/dorp directly (and redistribute retroactively)
+  router.put("/api/admin/party-settings/wijk-keywords/:slug", requireAuth, requireAdmin, async (req: any, res: any) => {
     const slug = String(req.params.slug || "").trim().toLowerCase();
     const rawKeywords = req.body?.keywords;
     const keywords: string[] = Array.isArray(rawKeywords)
@@ -663,6 +700,15 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     target.updatedAt = new Date().toISOString();
     const dist = redistributeCouncilTopicsToWijken(db);
     saveDb(db);
+
+    try {
+      const party = getEffectivePartySettings();
+      if (party.councilProvider === "notubiz") {
+        await syncNotubizAgendaToDossiers({ pdfExtractBudget: 4 });
+      }
+    } catch {
+      // non-fatal
+    }
 
     return res.json({
       success: true,

@@ -44,6 +44,9 @@ import {
   repairSingleMissingFile,
 } from "../../missingFilesRepairService.js";
 import { LEGACY_SLUG_MAP } from "../../../data/defaultWijken.js";
+import { HOOGEVEEN_WIJKEN_PRESET, HOOGEVEEN_LEGACY_SLUG_MAP } from "../../../data/hoogeveenMapData.js";
+import { getEffectiveWijkKeywords } from "../../wijkDistributionService.js";
+import { getEffectivePartySettings } from "../../partySettingsService.js";
 import { validateUploadedFileOnDisk, looksLikeSvgOrHtml } from "../../uploadValidation.js";
 import type { ServerRouteContext } from "../../serverContext.js";
 import {
@@ -189,30 +192,69 @@ export function createCouncilDossierManagementRouter(ctx: ServerRouteContext): e
         dossierStatsCache.set(statsCacheKey, cachedStatsEntry);
       }
 
-      // Filter & Wijk tailor
+      // Filter & Wijk tailor (supports both Steenwijkerland and dynamic Hoogeveen / db.wijken keywords)
+      const activePartySettings = getEffectivePartySettings();
+      const isNotubizMode = activePartySettings.councilProvider === "notubiz";
+      const dbWijken: any[] = Array.isArray(db.wijken) ? db.wijken : [];
+
       const filtered = allDossiers
         .map((d) => {
           if (wijkSlug) {
-            const canonicalSlug = LEGACY_SLUG_MAP[wijkSlug] || wijkSlug;
+            const canonicalSlug =
+              LEGACY_SLUG_MAP[wijkSlug] || HOOGEVEEN_LEGACY_SLUG_MAP[wijkSlug] || wijkSlug;
             const wijkClean = canonicalSlug.replace(/-/g, " ").toLowerCase();
-            const wijkEntry = WIJKEN_KERNEN_LIST.find(
+
+            const dbWijkEntry = dbWijken.find((w) => {
+              const s = String(w?.slug || "").toLowerCase();
+              const mappedS = HOOGEVEEN_LEGACY_SLUG_MAP[s] || LEGACY_SLUG_MAP[s] || s;
+              return s === wijkSlug || s === canonicalSlug || mappedS === canonicalSlug;
+            });
+            const hoogeveenEntry = HOOGEVEEN_WIJKEN_PRESET.find(
               (w) => w.slug.toLowerCase() === canonicalSlug || w.slug.toLowerCase() === wijkSlug
             );
-            const canonicalNameLower = wijkEntry ? wijkEntry.naam.toLowerCase() : wijkClean;
-            const matchTerms = Array.from(
-              new Set([
-                wijkClean,
-                canonicalNameLower,
-                ...(wijkEntry ? wijkEntry.aliases : []),
-              ])
-            )
-              .map((t) => t.toLowerCase().trim())
+            const swlEntry = WIJKEN_KERNEN_LIST.find(
+              (w) => w.slug.toLowerCase() === canonicalSlug || w.slug.toLowerCase() === wijkSlug
+            );
+
+            const canonicalNameLower = (
+              dbWijkEntry?.naam ||
+              (isNotubizMode && hoogeveenEntry ? hoogeveenEntry.naam : "") ||
+              swlEntry?.naam ||
+              hoogeveenEntry?.naam ||
+              wijkClean
+            ).toLowerCase();
+
+            const dynamicKeywords = dbWijkEntry
+              ? getEffectiveWijkKeywords(dbWijkEntry)
+              : isNotubizMode && hoogeveenEntry
+                ? hoogeveenEntry.keywords
+                : swlEntry
+                  ? swlEntry.aliases
+                  : hoogeveenEntry
+                    ? hoogeveenEntry.keywords
+                    : [];
+
+            const ambiguousSingle = new Set(["noord", "oost", "zuid", "west", "centrum"]);
+            const baseTerms = [
+              ...(ambiguousSingle.has(wijkClean) && dynamicKeywords.length > 0 ? [] : [wijkClean]),
+              ...(ambiguousSingle.has(canonicalNameLower) && dynamicKeywords.length > 0 ? [] : [canonicalNameLower]),
+              ...dynamicKeywords,
+            ];
+            const matchTerms = Array.from(new Set(baseTerms))
+              .map((t) => String(t || "").toLowerCase().trim())
               .filter((t) => t.length >= 3 && t !== "nederland");
             const termRegexes = matchTerms.map(
-              (t) => new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i")
+              (t) => new RegExp(`(?:^|\\s|-|\\b)${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|\\s|-|\\b)`, "i")
             );
 
             const matchingDocs = (d.documents || []).filter((doc) => {
+              const docIdLower = String(doc?.id || "").toLowerCase();
+              if (isNotubizMode && docIdLower.startsWith("swl_")) {
+                return false;
+              }
+              if (!isNotubizMode && docIdLower.startsWith("nb_")) {
+                return false;
+              }
               const docWijk = (doc.wijk_of_kern || "").toLowerCase();
               const docTitle = (doc.titel || "").toLowerCase();
               const docEnt = (doc.entiteiten || []).join(" ").toLowerCase();
@@ -226,7 +268,11 @@ export function createCouncilDossierManagementRouter(ctx: ServerRouteContext): e
                 doc.wijken &&
                 doc.wijken.some((w: string) => {
                   const wl = w.toLowerCase().trim();
-                  return wl === canonicalNameLower || wl.includes(wijkClean) || wijkClean.includes(wl) || termRegexes.some((rx) => rx.test(wl));
+                  return (
+                    wl === canonicalNameLower ||
+                    (!ambiguousSingle.has(wijkClean) && (wl.includes(wijkClean) || wijkClean.includes(wl))) ||
+                    termRegexes.some((rx) => rx.test(wl))
+                  );
                 })
               ) {
                 return true;

@@ -1,4 +1,5 @@
 import { HOOGEVEEN_WIJKEN_PRESET } from "../data/hoogeveenMapData.js";
+import { getEffectivePartySettings } from "./partySettingsService.js";
 
 export interface WijkDistributionResult {
   topicsProcessed: number;
@@ -77,14 +78,77 @@ export function getEffectiveWijkKeywords(wijk: any): string[] {
 }
 
 /**
+ * Matches free text (title, description, document titles or extracted PDF text)
+ * against the active list of configured wijken & dorpen and returns matched wijk names + slugs.
+ */
+export function detectActiveWijkenInText(
+  rawText: string,
+  wijken: any[]
+): Array<{ slug: string; naam: string }> {
+  const haystack = normalizeSearchText(rawText);
+  if (!haystack || !Array.isArray(wijken) || wijken.length === 0) return [];
+  const matches: Array<{ slug: string; naam: string }> = [];
+  for (const w of wijken) {
+    const slug = String(w?.slug || w?.id || "").trim();
+    const naam = String(w?.naam || slug).trim();
+    if (!slug) continue;
+    const keywords = getEffectiveWijkKeywords(w);
+    if (keywords.some((kw) => matchesKeyword(haystack, kw))) {
+      matches.push({ slug, naam });
+    }
+  }
+  return matches;
+}
+
+function isExplicitNotubizTopic(topic: any): boolean {
+  return (
+    String(topic?.source || "").toLowerCase() === "notubiz" ||
+    String(topic?.id || "").toLowerCase().startsWith("notubiz-")
+  );
+}
+
+function isExplicitIbabsTopic(topic: any): boolean {
+  return (
+    String(topic?.source || "").toLowerCase() === "ibabs" ||
+    String(topic?.municipality || "").toLowerCase() === "steenwijkerland"
+  );
+}
+
+/**
  * Automatically distributes council agenda topics (from either iBabs or NotuBiz)
  * across configured wijken & dorpen using each wijk's name and custom keywords.
  * Mutates `db.councilAgendaTopics` (adding `wijkSlugs` / `wijkNames`) and `db.wijken`
  * (adding `linkedCouncilTopics` summary references for fast WijkDetail rendering).
  */
-export function redistributeCouncilTopicsToWijken(db: any): WijkDistributionResult {
+export function redistributeCouncilTopicsToWijken(
+  db: any,
+  options?: { activeProvider?: "ibabs" | "notubiz" | "all" }
+): WijkDistributionResult {
   const wijken: any[] = Array.isArray(db?.wijken) ? db.wijken : [];
-  const topics: any[] = Array.isArray(db?.councilAgendaTopics) ? db.councilAgendaTopics : [];
+  const allTopics: any[] = Array.isArray(db?.councilAgendaTopics) ? db.councilAgendaTopics : [];
+
+  let providerScope: "ibabs" | "notubiz" | "all" = options?.activeProvider || "all";
+  if (!options?.activeProvider) {
+    try {
+      const settings = getEffectivePartySettings();
+      providerScope = settings.councilProvider === "notubiz" ? "notubiz" : "ibabs";
+    } catch {
+      providerScope = "all";
+    }
+  }
+
+  // Scope cleanly so Steenwijkerland iBabs topics never pollute Hoogeveen wijken and vice versa,
+  // while still matching neutral topics (without an explicit conflicting source).
+  const topics = allTopics.filter((t) => {
+    if (!t) return false;
+    if (providerScope === "notubiz") {
+      return isExplicitNotubizTopic(t) || !isExplicitIbabsTopic(t);
+    }
+    if (providerScope === "ibabs") {
+      return !isExplicitNotubizTopic(t);
+    }
+    return true;
+  });
 
   const perWijkCounts: Record<string, number> = {};
   const wijkMatchedTopics: Record<string, any[]> = {};
@@ -106,6 +170,7 @@ export function redistributeCouncilTopicsToWijken(db: any): WijkDistributionResu
   for (const topic of topics) {
     const parts: string[] = [
       topic.title || "",
+      topic.description || "",
       topic.meetingTitle || "",
       topic.summary || "",
       topic.category || "",
@@ -141,13 +206,20 @@ export function redistributeCouncilTopicsToWijken(db: any): WijkDistributionResu
           meetingTitle: topic.meetingTitle || "",
           meetingDate: topic.meetingDate || "",
           source: topic.source || "council",
+          sourceUrl: topic.sourceUrl || topic.meetingUrl || "",
           documentCount: Array.isArray(topic.documents) ? topic.documents.length : 0,
           assignedTo: topic.assignedTo || null,
-          documents: (Array.isArray(topic.documents) ? topic.documents : []).slice(0, 6).map((d: any) => ({
-            id: d.id,
-            title: d.title || d.fileName || "Document",
-            url: d.localPath || d.url || "",
-          })),
+          assignedToName: topic.assignedName || topic.assignedToName || null,
+          documents: (Array.isArray(topic.documents) ? topic.documents : []).slice(0, 8).map((d: any) => {
+            const rawUrl = String(d?.url || "");
+            const localUrl = d?.localPath || (rawUrl.startsWith("/uploads/") ? rawUrl : "");
+            return {
+              id: d.id,
+              title: d.title || d.fileName || "Document",
+              localUrl,
+              url: localUrl || rawUrl,
+            };
+          }),
         });
         totalLinksCreated++;
       }
@@ -165,7 +237,7 @@ export function redistributeCouncilTopicsToWijken(db: any): WijkDistributionResu
     const matched = (wijkMatchedTopics[slug] || []).sort((a, b) =>
       String(b.meetingDate || "").localeCompare(String(a.meetingDate || ""))
     );
-    w.linkedCouncilTopics = matched.slice(0, 40);
+    w.linkedCouncilTopics = matched.slice(0, 80);
     w.councilTopicCount = matched.length;
   }
 

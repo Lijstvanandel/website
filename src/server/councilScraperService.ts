@@ -12,6 +12,7 @@ import {
   isCorruptOrHtmlGarbage,
 } from "./scraperContractValidator.js";
 import { isAllowedOfficialUrl, safeFetchText, DEFAULT_MAX_HTML_BYTES } from "./safeOutboundFetch.js";
+import { getEffectivePartySettings } from "./partySettingsService.js";
 
 const BASE_URL = "https://steenwijkerland.bestuurlijkeinformatie.nl";
 const AGENDAS_API_TEMPLATE = `${BASE_URL}/Agenda/RetrieveAgendasForYear?agendatypeId=100000059&year=`;
@@ -792,6 +793,29 @@ export function calculateAdaptiveInterval(topics: CouncilAgendaTopic[]): {
  */
 let watchdogTimer: NodeJS.Timeout | null = null;
 
+export async function runActiveProviderCouncilSync(options?: { isManual?: boolean }) {
+  const settings = getEffectivePartySettings();
+  if (!options?.isManual && settings.autoSyncEnabled === false) {
+    console.log("[RAADSPANEEL WATCHDOG] Automatische synchronisatie staat uit in partij-instellingen; cyclus overgeslagen.");
+    return null;
+  }
+
+  if (settings.councilProvider === "notubiz") {
+    const { scrapeNotubizCouncilAgendas } = await import("./notubizCouncilAdapter.js");
+    const summary = await scrapeNotubizCouncilAgendas();
+    const db = getDbFromSqlite();
+    const nbTopics = (Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : []).filter(
+      (t: any) => t?.source === "notubiz" || String(t?.id || "").startsWith("notubiz-")
+    );
+    const adaptive = calculateAdaptiveInterval(nbTopics);
+    scheduleNextWatchdogScrape(adaptive.intervalMs);
+    console.log(`[NotuBiz WATCHDOG] Volgende automatische controle voor ${settings.notubizMunicipalityName} gepland over ${adaptive.intervalMinutes} min.`);
+    return summary;
+  }
+
+  return scrapeCouncilAgendas(undefined, { isManual: options?.isManual });
+}
+
 export function scheduleNextWatchdogScrape(delayMs: number) {
   if (watchdogTimer) {
     clearTimeout(watchdogTimer);
@@ -799,11 +823,11 @@ export function scheduleNextWatchdogScrape(delayMs: number) {
   }
 
   watchdogTimer = setTimeout(async () => {
-    console.log("[iBABS WATCHDOG] Starten van geplande automatische scrape en diff-check cyclus...");
+    console.log("[RAADSPANEEL WATCHDOG] Starten van geplande automatische scrape en diff-check cyclus...");
     try {
-      await scrapeCouncilAgendas();
+      await runActiveProviderCouncilSync({ isManual: false });
     } catch (err: any) {
-      console.error("[iBABS WATCHDOG FOUT]:", err?.message);
+      console.error("[RAADSPANEEL WATCHDOG FOUT]:", err?.message);
       // Retry in 30 minutes on error
       scheduleNextWatchdogScrape(30 * 60 * 1000);
     }
@@ -811,9 +835,11 @@ export function scheduleNextWatchdogScrape(delayMs: number) {
 }
 
 export function startCouncilWatchdogScheduler() {
-  // Initial run after 5 seconds on startup
+  // Initial run after 5 seconds on startup (strictly follows active councilProvider: iBabs or NotuBiz)
   setTimeout(() => {
-    scrapeCouncilAgendas().catch((err) => console.error("[RAADSPANEEL SCRAPER INIT FOUT]:", err));
+    runActiveProviderCouncilSync({ isManual: false }).catch((err) =>
+      console.error("[RAADSPANEEL SCRAPER INIT FOUT]:", err)
+    );
   }, 5000);
 }
 
@@ -931,32 +957,40 @@ export function dismissAllDiffAlerts(username?: string): number {
 /**
  * Clear all unassigned topics, leaving topics that are assigned or have notes/activity intact.
  */
-export function clearUnassignedCouncilTopics(targetMunicipality: "steenwijkerland" = "steenwijkerland"): { removedCount: number; remainingCount: number } {
+export function clearUnassignedCouncilTopics(
+  targetProvider: "ibabs" | "notubiz" | "steenwijkerland" = "ibabs"
+): { removedCount: number; remainingCount: number } {
   const db = getDbFromSqlite();
   const allTopics: CouncilAgendaTopic[] = Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : [];
-  
-  const existingTopics = allTopics.filter((t) => (t.municipality || "steenwijkerland") === targetMunicipality);
-  const otherTopics = allTopics.filter((t) => (t.municipality || "steenwijkerland") !== targetMunicipality);
-  
-  // Keep topics that are assigned to someone OR have notes OR have been marked viewed
+  const isNotubizTarget = targetProvider === "notubiz";
+  const matchesProvider = (t: any) => {
+    const isNb = t?.source === "notubiz" || String(t?.id || "").startsWith("notubiz-");
+    return isNotubizTarget ? isNb : !isNb;
+  };
+
+  const existingTopics = allTopics.filter(matchesProvider);
+  const otherTopics = allTopics.filter((t) => !matchesProvider(t));
+
+  // Keep topics that are assigned to someone OR have notes OR have been marked viewed OR parked OR have contributions
   const keptTopics = existingTopics.filter((t) => {
     const isAssigned = !!t.assignedTo;
     const hasNotes = Array.isArray(t.notes) && t.notes.length > 0;
     const hasViewedDocs = Array.isArray(t.documents) && t.documents.some((d) => Array.isArray(d.viewedBy) && d.viewedBy.length > 0);
-    return isAssigned || hasNotes || hasViewedDocs;
+    const hasWork = Boolean(t.isParked || t.bijdragePolitiekeMarkt || t.bijdrageRaadsvergadering);
+    return isAssigned || hasNotes || hasViewedDocs || hasWork;
   });
 
   const removedCount = existingTopics.length - keptTopics.length;
   db.councilAgendaTopics = [...otherTopics, ...keptTopics];
-  
+
   if (db.councilScrapeSummary) {
     db.councilScrapeSummary.totalTopics = keptTopics.length;
     db.councilScrapeSummary.bespreekstukkenCount = keptTopics.filter((t: any) => t.category === "Oordeelvorming - bespreekstukken" && !t.isArchived).length;
     db.councilScrapeSummary.archivedCount = keptTopics.filter((t: any) => t.isArchived).length;
   }
-  
+
   saveDbToSqlite(db);
-  console.log(`[RAADSPANEEL SCRAPER] (${targetMunicipality}) ${removedCount} onverdeelde onderwerpen gewist. ${keptTopics.length} behouden.`);
+  console.log(`[RAADSPANEEL SCRAPER] (${targetProvider}) ${removedCount} onverdeelde onderwerpen gewist. ${keptTopics.length} behouden.`);
   return { removedCount, remainingCount: keptTopics.length };
 }
 

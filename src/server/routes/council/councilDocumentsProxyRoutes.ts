@@ -83,8 +83,9 @@ export function createCouncilDocumentsProxyRouter(ctx: ServerRouteContext): expr
 
         // If still no url found, but queryDocId exists: construct direct download endpoint
         if (!rawDocUrl && queryDocId && queryDocId !== "undefined" && queryDocId !== "null") {
-          if (/^\d+$/.test(queryDocId)) {
-            rawDocUrl = `https://api.notubiz.nl/document/${queryDocId}/1`;
+          const cleanNotubizId = queryDocId.replace(/^nbdoc-/, "");
+          if (/^\d+$/.test(cleanNotubizId)) {
+            rawDocUrl = `https://api.notubiz.nl/document/${cleanNotubizId}/1`;
           } else {
             rawDocUrl = `https://steenwijkerland.bestuurlijkeinformatie.nl/Document/LoadAgendaItemDocument/${queryDocId}`;
           }
@@ -201,6 +202,7 @@ export function createCouncilDocumentsProxyRouter(ctx: ServerRouteContext): expr
           "drents-overijsselse-delta.nl",
           "wdodelta.nl",
           "steenwijkerland.nl",
+          "hoogeveen.nl",
           "alphenaandenrijn.nl",
           "officielebekendmakingen.nl",
           "overheid.nl",

@@ -28,6 +28,13 @@ import {
   buildHoogeveenWijkenRecords,
   redistributeCouncilTopicsToWijken,
 } from "../server/wijkDistributionService.js";
+import {
+  parseNotubizMeetingAgendaItems,
+  formatDutchDateDisplay,
+  HOOGEVEEN_NOTUBIZ_ORG_ID,
+  HOOGEVEEN_NOTUBIZ_PORTAL_URL,
+} from "../server/notubizCouncilAdapter.js";
+import { isAllowedOfficialUrl } from "../server/safeOutboundFetch.js";
 
 function requestJson(
   baseUrl: string,
@@ -267,6 +274,8 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     expect(presetRes.json?.wijkenCount).toBe(32);
     expect(getEffectivePartySettings().mapPreset).toBe("hoogeveen");
     expect(getEffectivePartySettings().councilProvider).toBe("notubiz");
+    expect(getEffectivePartySettings().notubizOrganisationId).toBe(HOOGEVEEN_NOTUBIZ_ORG_ID);
+    expect(getEffectivePartySettings().notubizPortalUrl).toBe(HOOGEVEEN_NOTUBIZ_PORTAL_URL);
 
     const db: any = {
       wijken: buildHoogeveenWijkenRecords(),
@@ -417,5 +426,142 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     expect(mockDb.events).toHaveLength(0);
     expect(mockDb.speerpunten).toHaveLength(0);
     expect(mockDb.users.length).toBe(2);
+  });
+
+  it("parses Hoogeveen NotuBiz v1.17.0 parallel Raadsavond meetings (Raadzaal & Commissiekamer) with versioned PDF links and section classification", () => {
+    const mockRaadzaalMeeting = {
+      id: 1574287,
+      url: "https://hoogeveen.raadsinformatie.nl/vergadering/1574287/Raadsavond+raadzaal",
+      agenda_items: [
+        {
+          id: 10822068,
+          order: 1,
+          type_data: { attributes: [{ id: 1, value: "Plenaire besluitvormende vergadering" }] },
+          documents: [],
+        },
+        {
+          id: 10822069,
+          order: 2,
+          type_data: { attributes: [{ id: 1, value: "Opening" }] },
+          documents: [],
+        },
+        {
+          id: 10822071,
+          order: 4,
+          type_data: { attributes: [{ id: 1, value: "Mondelinge vragen" }] },
+          documents: [],
+        },
+        {
+          id: 10822092,
+          order: 6,
+          type_data: {
+            attributes: [
+              { id: 1, value: "Belastingverordeningen" },
+              { id: 3, value: "<p><strong>Voorstel:</strong> Vaststellen belastingverordeningen 2027.</p>" },
+            ],
+          },
+          documents: [
+            {
+              id: 17728019,
+              title: "RB Belastingverordeningen 2027",
+              url: "https://api.notubiz.nl/document/17728019/2",
+              self: "api.notubiz.nl/document/17728019",
+            },
+          ],
+        },
+        {
+          id: 10822075,
+          order: 19,
+          type_data: { attributes: [{ id: 1, value: "Informerende ronde Raadzaal" }] },
+          documents: [],
+        },
+        {
+          id: 10822076,
+          order: 20,
+          type_data: { attributes: [{ id: 1, value: "Opening informerende ronde" }] },
+          documents: [],
+        },
+        {
+          id: 10822096,
+          order: 22,
+          type_data: {
+            attributes: [
+              { id: 1, value: "Keuze variant gebiedsontwikkeling Nic. Beetsplein e.o." },
+              { id: 3, value: "<p>Informerende bespreking over het Nic. Beetsplein in Hoogeveen.</p>" },
+            ],
+          },
+          documents: [
+            {
+              id: 17728021,
+              title: "Presentatie Nic. Beetsplein",
+              url: "https://api.notubiz.nl/document/17728021/1",
+            },
+          ],
+        },
+        {
+          id: 10822084,
+          order: 25,
+          type_data: { attributes: [{ id: 1, value: "Debatronde Raadzaal" }] },
+          documents: [],
+        },
+        {
+          id: 10822086,
+          order: 26,
+          type_data: { attributes: [{ id: 1, value: "Opening debatronde" }] },
+          documents: [],
+        },
+        {
+          id: 10890291,
+          order: 28,
+          type_data: {
+            attributes: [
+              { id: 1, value: "Hoofdlijnennotitie en strategische keuzes Omgevingsvisie" },
+              { id: 3, value: "<p><strong>Van wie komt de informatie:</strong> wethouder Sieders</p>" },
+            ],
+          },
+          documents: [
+            {
+              id: 17728018,
+              title: "Raadsvoorstel Hoofdlijnennotitie en Nota van Participatie",
+              url: "https://api.notubiz.nl/document/17728018/1",
+            },
+          ],
+        },
+        {
+          id: 10822090,
+          order: 31,
+          type_data: { attributes: [{ id: 1, value: "Sluiting debatronde en vergadering" }] },
+          documents: [],
+        },
+      ],
+    };
+
+    const items = parseNotubizMeetingAgendaItems(mockRaadzaalMeeting);
+    expect(items).toHaveLength(3);
+
+    expect(items[0].title).toBe("Belastingverordeningen");
+    expect(items[0].category).toBe("Oordeelvorming - bespreekstukken");
+    expect(items[0].sectionTitle).toBe("Plenaire besluitvormende vergadering");
+    expect(items[0].description).toContain("Vaststellen belastingverordeningen 2027");
+    expect(items[0].docs[0].url).toBe("https://api.notubiz.nl/document/17728019/2");
+
+    expect(items[1].title).toBe("Keuze variant gebiedsontwikkeling Nic. Beetsplein e.o.");
+    expect(items[1].category).toBe("Informatief");
+    expect(items[1].sectionTitle).toBe("Informerende ronde Raadzaal");
+
+    expect(items[2].title).toBe("Hoofdlijnennotitie en strategische keuzes Omgevingsvisie");
+    expect(items[2].category).toBe("Oordeelvorming - bespreekstukken");
+    expect(items[2].sectionTitle).toBe("Debatronde Raadzaal");
+    expect(items[2].description).toContain("wethouder Sieders");
+    expect(items[2].description).not.toContain("<p>");
+
+    expect(formatDutchDateDisplay("2026-12-10")).toBe("donderdag 10 december 2026");
+
+    // Verify official outbound URL allowlist allows NotuBiz & Hoogeveen portal, blocks internal/untrusted hosts
+    expect(isAllowedOfficialUrl("https://api.notubiz.nl/events?organisation_id=572")).toBe(true);
+    expect(isAllowedOfficialUrl("https://hoogeveen.raadsinformatie.nl/bijeenkomst/1392394")).toBe(true);
+    expect(isAllowedOfficialUrl("http://127.0.0.1:3000/api/admin")).toBe(false);
+    expect(isAllowedOfficialUrl("https://169.254.169.254/latest/meta-data")).toBe(false);
+    expect(isAllowedOfficialUrl("https://evil.example.com/payload.pdf")).toBe(false);
   });
 });
