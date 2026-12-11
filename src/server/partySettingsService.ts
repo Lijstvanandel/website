@@ -628,7 +628,8 @@ export async function verifyAdminStepUpAuth(
   currentPassword: unknown,
   totpCode: unknown
 ): Promise<{ ok: boolean; status?: number; error?: string; requiresTwoFactor?: boolean }> {
-  if (!user || !user.passwordHash) {
+  const storedPasswordHash = String(user?.password || user?.passwordHash || "");
+  if (!user || !storedPasswordHash) {
     return { ok: false, status: 401, error: "Beheerderssessie ongeldig." };
   }
   const passStr = typeof currentPassword === "string" ? currentPassword : "";
@@ -636,10 +637,10 @@ export async function verifyAdminStepUpAuth(
     return {
       ok: false,
       status: 400,
-      error: "Vul uw huidige beheerderswachtwoord in om gevoelige instellingen op te slaan.",
+      error: "Vul uw huidige beheerderswachtwoord in om deze actie te bevestigen.",
     };
   }
-  const passwordValid = await bcrypt.compare(passStr, user.passwordHash);
+  const passwordValid = await bcrypt.compare(passStr, storedPasswordHash);
   if (!passwordValid) {
     return { ok: false, status: 403, error: "Onjuist beheerderswachtwoord." };
   }

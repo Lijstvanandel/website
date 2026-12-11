@@ -103,7 +103,7 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
       role: "admin",
       isActive: true,
       tokenVersion: 1,
-      passwordHash: hashedPassword,
+      password: hashedPassword,
       twoFactorEnabled: true,
       twoFactorSecret: encryptTotpSecret(totpSecret),
     };
@@ -114,7 +114,7 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
       role: "member",
       isActive: true,
       tokenVersion: 1,
-      passwordHash: hashedPassword,
+      password: hashedPassword,
     };
 
     mockDb.users = [adminUser, memberUser];
