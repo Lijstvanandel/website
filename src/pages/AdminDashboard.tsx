@@ -3780,15 +3780,15 @@ export default function AdminDashboard() {
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-11 h-11 rounded-full overflow-hidden border border-border bg-muted shrink-0 relative flex items-center justify-center">
-                        {f.imageUrl || f.imgUrl || partySettings.logoUrl || isDefaultOsl ? (
+                        {f.imageUrl || f.imgUrl || party.logoUrl || isDefaultOsl ? (
                           <img
-                            src={f.imageUrl || f.imgUrl || partySettings.logoUrl || "/assets/osl-logo.png?v=osl2"}
+                            src={f.imageUrl || f.imgUrl || party.logoUrl || "/assets/osl-logo.png?v=osl2"}
                             alt={f.name}
                             className="w-full h-full object-cover"
                             onError={(e) => {
                               const img = e.target as HTMLImageElement;
-                              if (partySettings.logoUrl && img.src !== partySettings.logoUrl) {
-                                img.src = partySettings.logoUrl;
+                              if (party.logoUrl && img.src !== party.logoUrl) {
+                                img.src = party.logoUrl;
                               } else if (isDefaultOsl && !img.src.includes("osl-logo")) {
                                 img.src = "/assets/osl-logo.png?v=osl2";
                               } else {

@@ -6,7 +6,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import initSqlJs from "sql.js";
 import { initDatabase, getKvValue, setKvValue } from "../server/sqliteDatabase.js";
-import { initVaultDatabase, loadVaultKv, saveVaultKv } from "../server/vaultDatabase.js";
+import { initVaultDatabase, loadVaultKv, saveVaultKv, deleteVaultItem, persistVaultSqlite } from "../server/vaultDatabase.js";
 import { createAuthMiddleware } from "../server/middleware/authMiddleware.js";
 import {
   encryptTotpSecret,
@@ -156,6 +156,9 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     }
     setKvValue("partySettings", origPublicSettings ?? null);
     saveVaultKv("partySecrets", origVaultSecrets ?? {});
+    deleteVaultItem("users", "admin-party-test");
+    deleteVaultItem("users", "member-party-test");
+    persistVaultSqlite();
   });
 
   it("validates hex colors, IBANs, and safe URLs strictly", () => {

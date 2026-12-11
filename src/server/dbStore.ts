@@ -297,6 +297,28 @@ export function getDb() {
       mutated = true;
     }
 
+    // Ensure primary admin account exists even in clean starter mode when no admin is present yet
+    if (Array.isArray(db.users) && !db.users.some((u: any) => u.role === "admin" || u.username === "admin")) {
+      const isDefaultAdminPass = !process.env.ADMIN_PASSWORD;
+      const adminPass = process.env.ADMIN_PASSWORD || "admin123";
+      const defaultAdminPass = bcrypt.hashSync(adminPass, 10);
+      db.users.push({
+        id: "user_admin",
+        username: "admin",
+        fullName: `Systeembeheerder ${settings.partyName}`,
+        email: settings.contactEmail || "info@example.nl",
+        role: "admin",
+        isActive: true,
+        billingStatus: "exempt",
+        paidAmount: 0,
+        createdAt: new Date().toISOString(),
+        password: defaultAdminPass,
+        mustChangePassword: isDefaultAdminPass,
+        newsletterSubscribed: true,
+      });
+      mutated = true;
+    }
+
     isInitialDbSeeded = true;
     if (mutated) {
       saveDb(db);
