@@ -579,30 +579,44 @@ function syncFileAcrossUploadDirs(relPathOrAbsPath: string) {
     const pubDest = path.join(pubRoot, relPath);
     const distDest = path.join(distRoot, relPath);
 
+    const isSameUnderlyingFile = (a: string, b: string): boolean => {
+      try {
+        if (!fs.existsSync(a) || !fs.existsSync(b)) return false;
+        const statA = fs.statSync(a);
+        const statB = fs.statSync(b);
+        return statA.dev === statB.dev && statA.ino === statB.ino;
+      } catch {
+        return false;
+      }
+    };
+
+    const safeMirrorFile = (srcFile: string, dstFile: string) => {
+      const dstDir = path.dirname(dstFile);
+      if (!fs.existsSync(dstDir)) {
+        fs.mkdirSync(dstDir, { recursive: true, mode: 0o755 });
+      }
+      // Never copy a file onto itself (e.g. when public/uploads/videos and dist/uploads/videos are bind-mounted to the same disk path)
+      if (isSameUnderlyingFile(srcFile, dstFile)) {
+        try {
+          fs.chmodSync(srcFile, 0o644);
+        } catch (_e) {
+          // ignore
+        }
+        return;
+      }
+      fs.copyFileSync(srcFile, dstFile);
+      try {
+        fs.chmodSync(srcFile, 0o644);
+        fs.chmodSync(dstFile, 0o644);
+      } catch (_e) {
+        // Ignore permission errors in restricted filesystem environments
+      }
+    };
+
     if (fs.existsSync(pubDest)) {
-      const distDir = path.dirname(distDest);
-      if (!fs.existsSync(distDir)) {
-        fs.mkdirSync(distDir, { recursive: true, mode: 0o755 });
-      }
-      fs.copyFileSync(pubDest, distDest);
-      try {
-        fs.chmodSync(pubDest, 0o644);
-        fs.chmodSync(distDest, 0o644);
-      } catch (_e) {
-        // Ignore permission errors in restricted filesystem environments
-      }
+      safeMirrorFile(pubDest, distDest);
     } else if (fs.existsSync(distDest)) {
-      const pubDir = path.dirname(pubDest);
-      if (!fs.existsSync(pubDir)) {
-        fs.mkdirSync(pubDir, { recursive: true, mode: 0o755 });
-      }
-      fs.copyFileSync(distDest, pubDest);
-      try {
-        fs.chmodSync(distDest, 0o644);
-        fs.chmodSync(pubDest, 0o644);
-      } catch (_e) {
-        // Ignore permission errors in restricted filesystem environments
-      }
+      safeMirrorFile(distDest, pubDest);
     }
   } catch (err) {
     console.error("Error in syncFileAcrossUploadDirs:", err);
@@ -807,9 +821,21 @@ async function startServer() {
     };
 
     if (fs.existsSync(uploadsPath)) {
-      syncRecursive(uploadsPath, distUploadsPath);
+      let sameUploadDir = false;
       if (fs.existsSync(distUploadsPath)) {
-        syncRecursive(distUploadsPath, uploadsPath);
+        try {
+          const statPub = fs.statSync(uploadsPath);
+          const statDist = fs.statSync(distUploadsPath);
+          sameUploadDir = statPub.dev === statDist.dev && statPub.ino === statDist.ino;
+        } catch {
+          sameUploadDir = false;
+        }
+      }
+      if (!sameUploadDir) {
+        syncRecursive(uploadsPath, distUploadsPath);
+        if (fs.existsSync(distUploadsPath)) {
+          syncRecursive(distUploadsPath, uploadsPath);
+        }
       }
     }
   } catch (e) {

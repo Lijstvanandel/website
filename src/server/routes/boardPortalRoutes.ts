@@ -832,29 +832,33 @@ export function createBoardPortalRouter(ctx: ServerRouteContext): express.Router
       }
     });
 
-    // Mirror file across all storage locations to prevent any path mismatch
-    if (req.file.path && fs.existsSync(req.file.path)) {
-      if (req.file.path !== targetDocPath) {
-        try {
-          fs.copyFileSync(req.file.path, targetDocPath);
-        } catch (_e) {
-          // ignore copy error
-        }
-      }
+    // Mirror file across all storage locations to prevent any path mismatch (skip same-inode bind mounts)
+    const safeCopyIfDifferent = (src: string, dst: string) => {
+      if (src === dst) return;
       try {
-        fs.copyFileSync(req.file.path, targetDistDocPath);
-        if (req.file.path !== targetUploadsPath) {
-          fs.copyFileSync(req.file.path, targetUploadsPath);
+        if (fs.existsSync(dst)) {
+          const statSrc = fs.statSync(src);
+          const statDst = fs.statSync(dst);
+          if (statSrc.dev === statDst.dev && statSrc.ino === statDst.ino) {
+            return;
+          }
         }
-        const safeOriginalName = path.basename(req.file.originalname).replace(/[^a-zA-Z0-9._-]/g, "_");
-        if (safeOriginalName && safeOriginalName !== filename) {
-          const targetOrigPub = path.join(process.cwd(), "public", "uploads", "documents", safeOriginalName);
-          const targetOrigDist = path.join(process.cwd(), "dist", "uploads", "documents", safeOriginalName);
-          fs.copyFileSync(req.file.path, targetOrigPub);
-          fs.copyFileSync(req.file.path, targetOrigDist);
-        }
+        fs.copyFileSync(src, dst);
       } catch (_e) {
         // ignore copy error
+      }
+    };
+
+    if (req.file.path && fs.existsSync(req.file.path)) {
+      safeCopyIfDifferent(req.file.path, targetDocPath);
+      safeCopyIfDifferent(req.file.path, targetDistDocPath);
+      safeCopyIfDifferent(req.file.path, targetUploadsPath);
+      const safeOriginalName = path.basename(req.file.originalname).replace(/[^a-zA-Z0-9._-]/g, "_");
+      if (safeOriginalName && safeOriginalName !== filename) {
+        const targetOrigPub = path.join(process.cwd(), "public", "uploads", "documents", safeOriginalName);
+        const targetOrigDist = path.join(process.cwd(), "dist", "uploads", "documents", safeOriginalName);
+        safeCopyIfDifferent(req.file.path, targetOrigPub);
+        safeCopyIfDifferent(req.file.path, targetOrigDist);
       }
     }
 

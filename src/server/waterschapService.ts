@@ -647,9 +647,18 @@ export async function startWaterschapSync(): Promise<void> {
 
               if (downloadSuccess) {
                 saved = true;
-                // Copy to dist folder as well for instant serving
+                // Copy to dist folder as well for instant serving (skip if bind-mounted to the same file)
                 try {
-                  fs.copyFileSync(publicFilePath, distFilePath);
+                  const sameFile =
+                    fs.existsSync(distFilePath) &&
+                    (() => {
+                      const a = fs.statSync(publicFilePath);
+                      const b = fs.statSync(distFilePath);
+                      return a.dev === b.dev && a.ino === b.ino;
+                    })();
+                  if (!sameFile) {
+                    fs.copyFileSync(publicFilePath, distFilePath);
+                  }
                 } catch {
                   // ignore
                 }
