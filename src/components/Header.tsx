@@ -64,7 +64,7 @@ export const Header = () => {
   const [belOpen, setBelOpen] = useState(false);
   const { theme, toggle } = useTheme();
   const { user, isAuthenticated, logout } = useAuth();
-  const { settings: partySettings } = usePartySettings();
+  const { settings: partySettings, isDefaultOsl } = usePartySettings();
   const defaultMunicipality = partySettings.municipalityName || "Steenwijkerland";
   const {
     fontSize,
@@ -187,7 +187,7 @@ export const Header = () => {
                     className="hidden dark:block h-12 sm:h-14 lg:h-16 xl:h-[64px] max-w-[180px] w-auto object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
                   />
                 </>
-              ) : (
+              ) : isDefaultOsl ? (
                 <>
                   <img
                     src="/assets/osl-logo-light-256.webp?v=osl5"
@@ -228,6 +228,10 @@ export const Header = () => {
                     className="hidden dark:block h-12 sm:h-14 lg:h-16 xl:h-[68px] w-auto object-contain shrink-0 transition-transform duration-300 group-hover:scale-105"
                   />
                 </>
+              ) : (
+                <span className="font-display text-lg sm:text-xl lg:text-2xl font-bold tracking-tight text-foreground whitespace-nowrap">
+                  {partySettings.partyName}
+                </span>
               )}
               <div className="border-l border-accent/30 pl-2.5 sm:pl-3.5 py-0.5 flex items-center min-w-0">
                 <div className="h-5 overflow-visible flex items-center max-w-[135px] sm:max-w-[200px] xl:max-w-none">

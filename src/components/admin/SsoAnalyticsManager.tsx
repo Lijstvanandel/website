@@ -21,6 +21,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { safeJson } from "@/lib/api";
 import { toast } from "sonner";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 type SsoActorStatus = "anonymous" | "non_member" | "member";
 type SsoExportFormat = "csv" | "json" | "other";
@@ -103,8 +104,10 @@ interface SsoAnalyticsManagerProps {
   token: string | null;
 }
 
-const SNIPPET_CODE = `// Voorbeeld in een gekoppeld dataproduct (bij klik op "Exporteer CSV" of "Exporteer JSON")
-export function trackOslExportClick(format: "csv" | "json", accessToken?: string | null) {
+function buildTelemetrySnippet(origin: string) {
+  const baseUrl = origin.replace(/\/$/, "");
+  return `// Voorbeeld in een gekoppeld dataproduct (bij klik op "Exporteer CSV" of "Exporteer JSON")
+export function trackPartyExportClick(format: "csv" | "json", accessToken?: string | null) {
   const payload = JSON.stringify({
     client_id: "vliegverkeer-radar", // bijv. bekendmakingen, fietsveiligheid, mobiliteit
     event_type: "export_attempt",
@@ -114,9 +117,9 @@ export function trackOslExportClick(format: "csv" | "json", accessToken?: string
   });
 
   if (navigator.sendBeacon) {
-    navigator.sendBeacon("https://onafhankelijksteenwijkerland.nl/api/sso/telemetry", payload);
+    navigator.sendBeacon("${baseUrl}/api/sso/telemetry", payload);
   } else {
-    fetch("https://onafhankelijksteenwijkerland.nl/api/sso/telemetry", {
+    fetch("${baseUrl}/api/sso/telemetry", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: payload,
@@ -124,8 +127,14 @@ export function trackOslExportClick(format: "csv" | "json", accessToken?: string
     }).catch(() => {});
   }
 }`;
+}
 
 export const SsoAnalyticsManager: React.FC<SsoAnalyticsManagerProps> = ({ token }) => {
+  const { settings: party } = usePartySettings();
+  const SNIPPET_CODE = useMemo(
+    () => buildTelemetrySnippet(typeof window !== "undefined" ? window.location.origin : "https://uw-partij.nl"),
+    []
+  );
   const [data, setData] = useState<SsoAnalyticsSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -284,7 +293,7 @@ export const SsoAnalyticsManager: React.FC<SsoAnalyticsManagerProps> = ({ token 
             <h2 className="text-2xl font-display text-foreground">SSO &amp; Dataproduct Exports</h2>
           </div>
           <p className="text-xs text-muted-foreground mt-1 max-w-2xl">
-            Inzicht in hoe vaak bezoekers per OSL-dataproduct op een exportknop drukken of het centrale SSO-inlogscherm openen — uitgesplitst naar anonieme bezoekers, ingelogde niet-leden en actieve partijleden.
+            Inzicht in hoe vaak bezoekers per {party.shortName || party.partyName}-dataproduct op een exportknop drukken of het centrale SSO-inlogscherm openen — uitgesplitst naar anonieme bezoekers, ingelogde niet-leden en actieve partijleden.
           </p>
         </div>
 

@@ -315,7 +315,7 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     expect(db.councilAgendaTopics[2].wijkSlugs).toContain("stuifzand");
   });
 
-  it("persists custom hero texts, stats, contact email, and Hoogeveen map center coordinates", async () => {
+  it("persists custom hero texts, stats, contact email, postalAddress, kvkNumber, and Hoogeveen map center coordinates", async () => {
     const saveRes = await requestJson(baseUrl, "PUT", "/api/admin/party-settings/branding", {
       headers: { Authorization: `Bearer ${adminToken}` },
       body: {
@@ -323,6 +323,8 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
         partyShortName: "EH",
         municipalityName: "Hoogeveen",
         contactEmail: "info@echthoogeveen.nl",
+        postalAddress: "Raadhuisplein 1, 7901 BP Hoogeveen",
+        kvkNumber: "87654321",
         heroBadgeText: "In de Gemeenteraad — Hoogeveen",
         heroHeadlineLine1: "Dichtbij de inwoner",
         heroHeadlineLine2: "Voor elk dorp",
@@ -345,6 +347,9 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     const pubRes = await requestJson(baseUrl, "GET", "/api/party-settings/public");
     expect(pubRes.status).toBe(200);
     expect(pubRes.json?.contactEmail).toBe("info@echthoogeveen.nl");
+    expect(pubRes.json?.postalAddress).toBe("Raadhuisplein 1, 7901 BP Hoogeveen");
+    expect(pubRes.json?.kvkNumber).toBe("87654321");
+    expect(pubRes.json?.donationIban).toBe("NL91 ABNA 0417 1643 00");
     expect(pubRes.json?.municipalityName).toBe("Hoogeveen");
     expect(pubRes.json?.heroBadgeText).toBe("In de Gemeenteraad — Hoogeveen");
     expect(pubRes.json?.heroHeadlineLine3).toBe("Echt Hoogeveen");

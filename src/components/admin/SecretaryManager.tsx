@@ -50,6 +50,7 @@ import { toast } from "sonner";
 import { BelafsprakenManager } from "@/components/BelafsprakenManager";
 import { DocumentManager } from "@/components/DocumentManager";
 import { VacancyManager } from "@/components/VacancyManager";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 export interface SecretaryMeeting {
   id: string;
@@ -189,6 +190,8 @@ export function SecretaryManager({
   defaultSubTab = "overview",
   headers = {},
 }: SecretaryManagerProps) {
+  const { settings: party, isDefaultOsl } = usePartySettings();
+  const defaultPlace = party.mapCenterName || party.municipalityName;
   const [activeSubTab, setActiveSubTab] = useState<string>(defaultSubTab);
   const [loading, setLoading] = useState(true);
 
@@ -216,7 +219,7 @@ export function SecretaryManager({
     type: "ALV" as "ALV" | "Bestuursvergadering",
     date: new Date().toISOString().split("T")[0],
     time: "19:30 - 22:00",
-    location: "Partijkantoor Steenwijk",
+    location: `Partijkantoor ${defaultPlace}`,
     agendaText: "1. Opening door de voorzitter\n2. Vaststelling agenda\n3. Notulen vorige vergadering\n4. Mededelingen secretariaat & ingekomen stukken\n5. Rondvraag en sluiting",
   });
 
@@ -230,7 +233,7 @@ export function SecretaryManager({
   const [actionForm, setActionForm] = useState({
     title: "",
     meetingTitle: "Regulier Secretariaat",
-    assignedTo: currentUser?.fullName || "Anja ter Horst (Secretaris)",
+    assignedTo: currentUser?.fullName || (isDefaultOsl ? "Anja ter Horst (Secretaris)" : "Secretaris"),
     dueDate: new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0],
     priority: "normaal" as "hoog" | "normaal" | "laag",
     notes: "",
@@ -359,7 +362,7 @@ export function SecretaryManager({
           type: "ALV",
           date: new Date().toISOString().split("T")[0],
           time: "19:30 - 22:00",
-          location: "Partijkantoor Steenwijk",
+          location: `Partijkantoor ${defaultPlace}`,
           agendaText: "1. Opening door de voorzitter\n2. Vaststelling agenda\n3. Notulen vorige vergadering\n4. Mededelingen secretariaat\n5. Rondvraag en sluiting",
         });
         loadSecretaryData();
@@ -424,7 +427,7 @@ export function SecretaryManager({
         setActionForm({
           title: "",
           meetingTitle: "Regulier Secretariaat",
-          assignedTo: currentUser?.fullName || "Anja ter Horst (Secretaris)",
+          assignedTo: currentUser?.fullName || (isDefaultOsl ? "Anja ter Horst (Secretaris)" : "Secretaris"),
           dueDate: new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0],
           priority: "normaal",
           notes: "",
@@ -477,25 +480,25 @@ export function SecretaryManager({
   // Handle Daily Board
   const handleOpenEditDailyBoard = () => {
     setDailyBoardForm(dailyBoard || {
-      partyName: "Onafhankelijk Steenwijkerland",
+      partyName: party.partyName,
       boardTitle: "Bestuur",
       boardSubtitle: "Statutaire taakverdeling en wisselwerking binnen het dagelijks bestuur conform verenigingsrecht en de WBTR.",
       status: "Bestuur Compleet & Operationeel",
       chairman: {
         title: "Partijvoorzitter",
-        name: "Sammy van Andel",
+        name: isDefaultOsl ? "Sammy van Andel" : "Voorzitter",
         description: "Leidt ALV en bestuursvergaderingen, bewaakt fractierelatie via 5 instrumenten, stuurt commissies aan en is het gezicht naar buiten.",
         badge: "Voorzitterspaneel"
       },
       secretary: {
         title: "Secretaris",
-        name: "Anja ter Horst",
+        name: isDefaultOsl ? "Anja ter Horst" : "Secretaris",
         description: "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief.",
         badge: "Eigen beveiligd Secretarispaneel"
       },
       treasurer: {
         title: "Penningmeester",
-        name: "Stef Mars",
+        name: isDefaultOsl ? "Stef Mars" : "Penningmeester",
         description: "Beheert begroting, kasboek, contributie-inning via Stripe/SEPA, giftenregister en verantwoording naar de kascommissie.",
         badge: "Eigen beveiligd Penningmeesterpaneel"
       }
@@ -567,12 +570,12 @@ export function SecretaryManager({
   const handleOpenEditCompliance = () => {
     setComplianceForm({
       kvk: {
-        kvkNumber: compliance.kvk?.kvkNumber || "08194821",
-        associationName: compliance.kvk?.associationName || "Onafhankelijk Steenwijkerland",
-        statutorySeat: compliance.kvk?.statutorySeat || "Steenwijkerland",
+        kvkNumber: compliance.kvk?.kvkNumber || party.kvkNumber || (isDefaultOsl ? "08194821" : ""),
+        associationName: compliance.kvk?.associationName || party.partyName,
+        statutorySeat: compliance.kvk?.statutorySeat || party.municipalityName,
         lastMutationDate: compliance.kvk?.lastMutationDate || "2026-04-10",
         status: compliance.kvk?.status || "Actueel",
-        boardMembersRegistered: [...(compliance.kvk?.boardMembersRegistered || ["Sammy van Andel (Voorzitter)", "Anja ter Horst (Secretaris)", "Stef Mars (Penningmeester)"])]
+        boardMembersRegistered: [...(compliance.kvk?.boardMembersRegistered || (isDefaultOsl ? ["Sammy van Andel (Voorzitter)", "Anja ter Horst (Secretaris)", "Stef Mars (Penningmeester)"] : []))]
       },
       wbtr: {
         compliant: compliance.wbtr?.compliant !== false,
@@ -629,7 +632,7 @@ export function SecretaryManager({
   const handleOpenEditElections = () => {
     setElectionsForm({
       campaignEvaluation: {
-        previousResult: elections.campaignEvaluation?.previousResult || "3 zetels in de gemeenteraad Steenwijkerland",
+        previousResult: elections.campaignEvaluation?.previousResult || `Gemeenteraad ${party.municipalityName}`,
         keyLearnings: [...(elections.campaignEvaluation?.keyLearnings || [
           "Vroegtijdige start van de wijkbezoeken en kernengesprekken",
           "Sterk lokaal sociaal en groen profiel met duidelijke actiepunten",
@@ -639,14 +642,14 @@ export function SecretaryManager({
       },
       programCommittee: {
         status: elections.programCommittee?.status || "Actief",
-        lead: elections.programCommittee?.lead || "Commissievoorzitter Sammy van Andel",
+        lead: elections.programCommittee?.lead || (isDefaultOsl ? "Commissievoorzitter Sammy van Andel" : "Commissievoorzitter"),
         deadlineDraft: elections.programCommittee?.deadlineDraft || "15 november 2025",
         alvAdoptionDate: elections.programCommittee?.alvAdoptionDate || "12 januari 2026",
         notes: elections.programCommittee?.notes || "Thematische werkgroepen voor wonen, duurzaamheid en lokale voorzieningen geformeerd."
       },
       candidateCommittee: {
         status: elections.candidateCommittee?.status || "Gesprekken gaande",
-        lead: elections.candidateCommittee?.lead || "Anja ter Horst (Secretaris)",
+        lead: elections.candidateCommittee?.lead || (isDefaultOsl ? "Anja ter Horst (Secretaris)" : "Secretaris"),
         interviewPeriod: elections.candidateCommittee?.interviewPeriod || "September - December 2025",
         kiesraadDeadlinesChecked: elections.candidateCommittee?.kiesraadDeadlinesChecked !== false,
         notes: elections.candidateCommittee?.notes || "Scoutingprofielen opgesteld conform statuten; formele Kiesraad formulieren gereed."
@@ -790,7 +793,7 @@ export function SecretaryManager({
               Secretarispaneel — Organisatie, Governance & Aanspreekpunt
             </h1>
             <p className="text-slate-300 text-sm md:text-base leading-relaxed">
-              Als secretaris vervul je de spilfunctie binnen Onafhankelijk Steenwijkerland. Je bewaakt de
+              Als secretaris vervul je de spilfunctie binnen {party.partyName}. Je bewaakt de
               verenigingsdemocratie (ALV), de bestuurlijke 1-jaarcyclus, alle wettelijke compliance (KvK, WBTR, UBO,
               AVG), het partijarchief en de correspondentie met inwoners en leden.
             </p>
@@ -986,7 +989,7 @@ export function SecretaryManager({
                     </span>
                   </div>
                   <h4 className="font-bold text-base text-foreground mt-1">
-                    {dailyBoard?.chairman?.name || "Sammy van Andel"}
+                    {dailyBoard?.chairman?.name || (isDefaultOsl ? "Sammy van Andel" : "Nog in te vullen")}
                   </h4>
                   <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
                     {dailyBoard?.chairman?.description || "Leidt ALV en bestuursvergaderingen, bewaakt fractierelatie via 5 instrumenten, stuurt commissies aan en is het gezicht naar buiten."}
@@ -1006,7 +1009,7 @@ export function SecretaryManager({
                     </span>
                   </div>
                   <h4 className="font-bold text-base text-foreground mt-1">
-                    {dailyBoard?.secretary?.name || "Anja ter Horst"}
+                    {dailyBoard?.secretary?.name || (isDefaultOsl ? "Anja ter Horst" : "Nog in te vullen")}
                   </h4>
                   <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
                     {dailyBoard?.secretary?.description || "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief."}
@@ -1026,7 +1029,7 @@ export function SecretaryManager({
                     </span>
                   </div>
                   <h4 className="font-bold text-base text-foreground mt-1">
-                    {dailyBoard?.treasurer?.name || "Stef Mars"}
+                    {dailyBoard?.treasurer?.name || (isDefaultOsl ? "Stef Mars" : "Nog in te vullen")}
                   </h4>
                   <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
                     {dailyBoard?.treasurer?.description || "Beheert begroting, kasboek, contributie-inning via Stripe/SEPA, giftenregister en verantwoording naar de kascommissie."}
@@ -1619,11 +1622,11 @@ export function SecretaryManager({
               <div className="space-y-2 text-xs text-muted-foreground">
                 <div className="flex justify-between py-1 border-b border-border/60">
                   <span>KvK Nummer:</span>
-                  <strong className="text-foreground">{compliance.kvk?.kvkNumber || "08194821"}</strong>
+                  <strong className="text-foreground">{compliance.kvk?.kvkNumber || party.kvkNumber || (isDefaultOsl ? "08194821" : "Nog niet ingevuld")}</strong>
                 </div>
                 <div className="flex justify-between py-1 border-b border-border/60">
                   <span>Statutaire zetel:</span>
-                  <strong className="text-foreground">{compliance.kvk?.statutorySeat || "Steenwijkerland"}</strong>
+                  <strong className="text-foreground">{compliance.kvk?.statutorySeat || party.municipalityName}</strong>
                 </div>
                 <div className="flex justify-between py-1 border-b border-border/60">
                   <span>Laatste mutatie bestuur:</span>
@@ -1856,7 +1859,7 @@ export function SecretaryManager({
                         </p>
                         <p className="text-xs text-muted-foreground truncate mt-0.5">{msg.message}</p>
                         <div className="flex items-center justify-between text-[10px] text-muted-foreground mt-2 pt-2 border-t border-border/50">
-                          <span>{msg.wijkNaam || "Steenwijkerland"}</span>
+                          <span>{msg.wijkNaam || party.municipalityName}</span>
                           <span>{new Date(msg.createdAt).toLocaleDateString("nl-NL")}</span>
                         </div>
                       </div>
@@ -1928,7 +1931,7 @@ export function SecretaryManager({
                       <p className="font-bold text-foreground">
                         {selectedMessage.email ? (
                           <a
-                            href={`mailto:${selectedMessage.email}?subject=Reactie Onafhankelijk Steenwijkerland: ${encodeURIComponent(
+                            href={`mailto:${selectedMessage.email}?subject=Reactie ${encodeURIComponent(party.partyName)}: ${encodeURIComponent(
                               selectedMessage.subject || ""
                             )}`}
                             className="text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
@@ -1988,7 +1991,7 @@ export function SecretaryManager({
                     <Textarea
                       value={messageNotes}
                       onChange={(e) => setMessageNotes(e.target.value)}
-                      placeholder="Bijv. Doorgezet naar fractielid Stef Mars voor raadsvragen over het buitengebied..."
+                      placeholder="Bijv. Doorgezet naar een fractielid voor raadsvragen over het buitengebied..."
                       className="text-xs min-h-[90px] rounded-xl"
                     />
                   </div>
@@ -1997,7 +2000,7 @@ export function SecretaryManager({
                   <div className="flex flex-wrap gap-2 pt-2 border-t border-border/80">
                     {selectedMessage.email && (
                       <a
-                        href={`mailto:${selectedMessage.email}?subject=Reactie Onafhankelijk Steenwijkerland: ${encodeURIComponent(
+                        href={`mailto:${selectedMessage.email}?subject=Reactie ${encodeURIComponent(party.partyName)}: ${encodeURIComponent(
                           selectedMessage.subject || "Uw bericht"
                         )}`}
                         className="inline-flex items-center px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm"
@@ -2263,7 +2266,7 @@ export function SecretaryManager({
               <Input
                 value={meetingForm.location}
                 onChange={(e) => setMeetingForm({ ...meetingForm, location: e.target.value })}
-                placeholder="Dorpshuis of zaal in Steenwijkerland"
+                placeholder={`Dorpshuis of zaal in ${party.municipalityName}`}
                 className="mt-1 h-9 text-xs"
               />
             </div>

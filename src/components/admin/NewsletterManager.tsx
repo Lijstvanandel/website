@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { fetchWithAuth, getAuthHeaders as apiGetAuthHeaders } from "@/lib/api";
 import { getVideoThumbnail } from "@/lib/videoUtils";
 import {
@@ -72,6 +73,7 @@ interface NewsletterManagerProps {
 
 export default function NewsletterManager({ token: propToken }: NewsletterManagerProps) {
   const { token: authContextToken } = useAuth();
+  const { settings: party } = usePartySettings();
   const token = propToken || authContextToken || (typeof window !== "undefined" ? localStorage.getItem("auth_token") : "") || "";
 
   const getAuthHeaders = useCallback(() => {
@@ -81,17 +83,17 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
   const [activeTab, setActiveTab] = useState<"compose" | "preview" | "history" | "subscribers">("compose");
 
   // Newsletter Draft State
-  const [newsletter, setNewsletter] = useState<NewsletterData>({
-    subject: "Fractie-update Onafhankelijk Steenwijkerland: Belangrijke besluiten Steenwijkerland",
+  const [newsletter, setNewsletter] = useState<NewsletterData>(() => ({
+    subject: `Fractie-update ${party.partyName}: Belangrijke besluiten ${party.municipalityName}`,
     preheader: "Lees het laatste nieuws, onze nieuwste video's en komende fractiebijeenkomsten.",
-    bannerUrl: DEFAULT_BANNER,
-    introTitle: "Beste inwoner van Steenwijkerland,",
-    introText: "Hierbij ontvangt u onze nieuwste nieuwsbrief. Als Onafhankelijk Steenwijkerland blijven we ons onvermoeibaar inzetten voor nuchter lokaal bestuur, betaalbare starterswoningen, en het behoud van onze prachtige dorpskernen en natuur. Hieronder vindt u een overzicht van onze recente activiteiten en standpunten.",
+    bannerUrl: party.heroImageUrl || DEFAULT_BANNER,
+    introTitle: `Beste inwoner van ${party.municipalityName},`,
+    introText: `Hierbij ontvangt u onze nieuwste nieuwsbrief. Als ${party.partyName} blijven we ons inzetten voor nuchter lokaal bestuur, leefbare wijken en dorpen, en betrokkenheid in ${party.municipalityName}. Hieronder vindt u een overzicht van onze recente activiteiten en standpunten.`,
     ctaButtonText: "Steun onze fractie met een donatie",
     ctaButtonUrl: "/doneren",
-    ctaButtonColor: "#EAB308",
+    ctaButtonColor: party.accentColor || "#EAB308",
     items: [],
-  });
+  }));
 
   // Data sources from the website
   const [newsList, setNewsList] = useState<any[]>([]);
@@ -262,7 +264,7 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
       title: event.title || "Bijeenkomst",
       subtitle: dateLabel,
       dateLabel,
-      text: event.shortDescription || (event.description ? event.description.replace(/<[^>]*>/g, "").slice(0, 220) + "..." : "Kom naar onze bijeenkomst van Onafhankelijk Steenwijkerland."),
+      text: event.shortDescription || (event.description ? event.description.replace(/<[^>]*>/g, "").slice(0, 220) + "..." : `Kom naar onze bijeenkomst van ${party.partyName}.`),
       imageUrl: thumb,
       buttonText: "Bekijk evenement & Aanmelden",
       buttonUrl: `/agenda/${event.id}`,
@@ -643,7 +645,7 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
                     <Input
                       value={newsletter.subject}
                       onChange={(e) => setNewsletter({ ...newsletter, subject: e.target.value })}
-                      placeholder="bijv. Fractie-update Onafhankelijk Steenwijkerland: Maandoverzicht"
+                      placeholder={`bijv. Fractie-update ${party.partyName}: Maandoverzicht`}
                       className="text-xs"
                     />
                   </div>
@@ -692,7 +694,7 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
                     <Input
                       value={newsletter.introTitle || ""}
                       onChange={(e) => setNewsletter({ ...newsletter, introTitle: e.target.value })}
-                      placeholder="Beste inwoner van Steenwijkerland,"
+                      placeholder={`Beste inwoner van ${party.municipalityName},`}
                       className="text-xs"
                     />
                   </div>
@@ -1193,7 +1195,7 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
                         <div>
                           <div className="font-semibold text-xs text-foreground line-clamp-1">{video.title}</div>
                           <div className="text-[11px] text-muted-foreground line-clamp-1">
-                            {video.description || "Video van Onafhankelijk Steenwijkerland"}
+                            {video.description || `Video van ${party.partyName}`}
                           </div>
                         </div>
                       </div>
@@ -1212,7 +1214,7 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
                 <div className="text-center py-6 text-xs text-muted-foreground">Geen evenementen gevonden.</div>
               ) : (
                 filteredEvents.map((ev) => {
-                  const thumb = ev.thumbnailUrl || ev.image || ev.imageUrl || "/assets/markt-steenwijk.jpg";
+                  const thumb = ev.thumbnailUrl || ev.image || ev.imageUrl || party.heroImageUrl || "";
                   return (
                     <div
                       key={ev.id}
@@ -1220,11 +1222,17 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
                       className="p-3 rounded border border-border hover:border-accent/60 hover:bg-accent/5 cursor-pointer transition-colors flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-3">
-                        <img src={thumb} alt="" className="w-14 h-11 object-cover rounded bg-muted shrink-0 border border-border" />
+                        {thumb ? (
+                          <img src={thumb} alt="" className="w-14 h-11 object-cover rounded bg-muted shrink-0 border border-border" />
+                        ) : (
+                          <div className="w-14 h-11 rounded bg-muted shrink-0 border border-border flex items-center justify-center text-muted-foreground">
+                            <Calendar className="w-4 h-4" />
+                          </div>
+                        )}
                         <div>
                           <div className="font-semibold text-xs text-foreground line-clamp-1">{ev.title}</div>
                           <div className="text-[11px] text-muted-foreground line-clamp-1">
-                            {ev.date ? new Date(ev.date).toLocaleDateString("nl-NL") : ""} • {ev.location || "Steenwijk"}
+                            {ev.date ? new Date(ev.date).toLocaleDateString("nl-NL") : ""} • {ev.location || party.mapCenterName || party.municipalityName}
                           </div>
                         </div>
                       </div>

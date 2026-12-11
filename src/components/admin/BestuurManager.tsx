@@ -37,6 +37,7 @@ import { getSafeDocumentUrl } from "@/lib/documentUrl";
 const sammyImg = "/assets/sammy.webp";
 const stefImg = "/assets/stef-mars.webp";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 export interface OrganisatieDocItem {
   id: string;
@@ -88,6 +89,10 @@ interface BestuurManagerProps {
 
 export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken, headers = {}, onUpdated }) => {
   const { token: authContextToken } = useAuth();
+  const { settings: party, isDefaultOsl } = usePartySettings();
+  const partyEmailDomain =
+    (party.contactEmail && party.contactEmail.includes("@") ? party.contactEmail.split("@")[1] : "") ||
+    (typeof window !== "undefined" ? window.location.hostname : "partij.nl");
   const effectiveToken = propToken || authContextToken || (typeof window !== "undefined" ? (localStorage.getItem("auth_token") || localStorage.getItem("token")) : "") || "";
 
   const authHeaders = useMemo(() => {
@@ -103,18 +108,18 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
   const [uploadingImageFor, setUploadingImageFor] = useState<string | null>(null);
 
   // Form State
-  const [formData, setFormData] = useState<BestuurFormData>({
-    partyName: "Onafhankelijk Steenwijkerland",
+  const [formData, setFormData] = useState<BestuurFormData>(() => ({
+    partyName: party.partyName,
     boardTitle: "Bestuur",
-    boardSubtitle: "Het bestuur bewaakt de koers van Onafhankelijk Steenwijkerland, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.",
-    pageIntro: "Het bestuur bewaakt de koers van Onafhankelijk Steenwijkerland, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.",
+    boardSubtitle: `Het bestuur bewaakt de koers van ${party.partyName}, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.`,
+    pageIntro: `Het bestuur bewaakt de koers van ${party.partyName}, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.`,
     status: "Bestuur Compleet & Operationeel",
     chairman: {
       roleTitle: "Partijvoorzitter",
-      name: "Sammy van Andel",
-      description: "Leidt ALV en bestuursvergaderingen, bewaakt fractierelatie via 5 instrumenten, stuurt commissies aan en is het gezicht naar buiten.",
-      bio: "Voorzitter van het bestuur van Onafhankelijk Steenwijkerland. Bewaakt koers, samenhang en verbinding tussen bestuur en fractie.",
-      email: "voorzitter@onafhankelijksteenwijkerland.nl",
+      name: isDefaultOsl ? "Sammy van Andel" : "",
+      description: "Leidt ALV en bestuursvergaderingen, bewaakt fractierelatie, stuurt commissies aan en is het gezicht naar buiten.",
+      bio: `Voorzitter van het bestuur van ${party.partyName}. Bewaakt koers, samenhang en verbinding tussen bestuur en fractie.`,
+      email: `voorzitter@${partyEmailDomain}`,
       phone: "",
       img: "",
       socials: { instagram: "", facebook: "", linkedin: "" },
@@ -122,10 +127,10 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
     },
     secretary: {
       roleTitle: "Secretaris",
-      name: "Anja ter Horst",
+      name: isDefaultOsl ? "Anja ter Horst" : "",
       description: "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief.",
-      bio: "Bestuurslid van Onafhankelijk Steenwijkerland. Betrokken bij organisatie, leden en lokale verankering van de partij.",
-      email: "secretariaat@onafhankelijksteenwijkerland.nl",
+      bio: `Bestuurslid van ${party.partyName}. Betrokken bij organisatie, leden en lokale verankering van de partij.`,
+      email: `secretariaat@${partyEmailDomain}`,
       phone: "",
       img: "",
       socials: { instagram: "", facebook: "", linkedin: "" },
@@ -133,10 +138,10 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
     },
     treasurer: {
       roleTitle: "Penningmeester",
-      name: "Stef Mars",
+      name: isDefaultOsl ? "Stef Mars" : "",
       description: "Beheert begroting, kasboek, contributie-inning via Stripe/SEPA, giftenregister en verantwoording naar de kascommissie.",
-      bio: "Bestuurslid van Onafhankelijk Steenwijkerland. Met een nuchtere blik en oog voor detail draagt hij bij aan een gezonde partijorganisatie.",
-      email: "penningmeester@onafhankelijksteenwijkerland.nl",
+      bio: `Bestuurslid van ${party.partyName}. Draagt bij aan een gezonde en transparante partijorganisatie.`,
+      email: `penningmeester@${partyEmailDomain}`,
       phone: "",
       img: "",
       socials: { instagram: "", facebook: "", linkedin: "" },
@@ -144,7 +149,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
     },
     additionalMembers: [],
     organisatieDocs: []
-  });
+  }));
 
   // Document Modal state
   const [isDocModalOpen, setIsDocModalOpen] = useState(false);
@@ -171,17 +176,17 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
         const data = await safeJson(res, null);
         if (data) {
           setFormData({
-            partyName: data.partyName || "Onafhankelijk Steenwijkerland",
+            partyName: data.partyName || party.partyName,
             boardTitle: data.boardTitle || "Bestuur",
-            boardSubtitle: data.boardSubtitle || "Het bestuur bewaakt de koers van Onafhankelijk Steenwijkerland, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.",
-            pageIntro: data.pageIntro || data.boardSubtitle || "Het bestuur bewaakt de koers van Onafhankelijk Steenwijkerland, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.",
+            boardSubtitle: data.boardSubtitle || `Het bestuur bewaakt de koers van ${party.partyName}, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.`,
+            pageIntro: data.pageIntro || data.boardSubtitle || `Het bestuur bewaakt de koers van ${party.partyName}, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.`,
             status: data.status || "Bestuur Compleet & Operationeel",
             chairman: {
               roleTitle: data.chairman?.roleTitle || "Partijvoorzitter",
-              name: data.chairman?.name || "Sammy van Andel",
-              description: data.chairman?.description || "Leidt ALV en bestuursvergaderingen, bewaakt fractierelatie via 5 instrumenten, stuurt commissies aan en is het gezicht naar buiten.",
-              bio: data.chairman?.bio || data.chairman?.description || "Voorzitter van het bestuur van Onafhankelijk Steenwijkerland. Bewaakt koers, samenhang en verbinding tussen bestuur en fractie.",
-              email: data.chairman?.email || "voorzitter@onafhankelijksteenwijkerland.nl",
+              name: data.chairman?.name ?? (isDefaultOsl ? "Sammy van Andel" : ""),
+              description: data.chairman?.description || "Leidt ALV en bestuursvergaderingen, bewaakt fractierelatie, stuurt commissies aan en is het gezicht naar buiten.",
+              bio: data.chairman?.bio || data.chairman?.description || `Voorzitter van het bestuur van ${party.partyName}. Bewaakt koers, samenhang en verbinding tussen bestuur en fractie.`,
+              email: data.chairman?.email || `voorzitter@${partyEmailDomain}`,
               phone: data.chairman?.phone || "",
               img: data.chairman?.img || "",
               socials: data.chairman?.socials || { instagram: "", facebook: "", linkedin: "" },
@@ -189,10 +194,10 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
             },
             secretary: {
               roleTitle: data.secretary?.roleTitle || "Secretaris",
-              name: data.secretary?.name || "Anja ter Horst",
+              name: data.secretary?.name ?? (isDefaultOsl ? "Anja ter Horst" : ""),
               description: data.secretary?.description || "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief.",
-              bio: data.secretary?.bio || data.secretary?.description || "Bestuurslid van Onafhankelijk Steenwijkerland. Betrokken bij organisatie, leden en lokale verankering van de partij.",
-              email: data.secretary?.email || "secretariaat@onafhankelijksteenwijkerland.nl",
+              bio: data.secretary?.bio || data.secretary?.description || `Bestuurslid van ${party.partyName}. Betrokken bij organisatie, leden en lokale verankering van de partij.`,
+              email: data.secretary?.email || `secretariaat@${partyEmailDomain}`,
               phone: data.secretary?.phone || "",
               img: data.secretary?.img || "",
               socials: data.secretary?.socials || { instagram: "", facebook: "", linkedin: "" },
@@ -200,10 +205,10 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
             },
             treasurer: {
               roleTitle: data.treasurer?.roleTitle || "Penningmeester",
-              name: data.treasurer?.name || "Stef Mars",
+              name: data.treasurer?.name ?? (isDefaultOsl ? "Stef Mars" : ""),
               description: data.treasurer?.description || "Beheert begroting, kasboek, contributie-inning via Stripe/SEPA, giftenregister en verantwoording naar de kascommissie.",
-              bio: data.treasurer?.bio || data.treasurer?.description || "Bestuurslid van Onafhankelijk Steenwijkerland. Met een nuchtere blik en oog voor detail draagt hij bij aan een gezonde partijorganisatie.",
-              email: data.treasurer?.email || "penningmeester@onafhankelijksteenwijkerland.nl",
+              bio: data.treasurer?.bio || data.treasurer?.description || `Bestuurslid van ${party.partyName}. Draagt bij aan een gezonde en transparante partijorganisatie.`,
+              email: data.treasurer?.email || `penningmeester@${partyEmailDomain}`,
               phone: data.treasurer?.phone || "",
               img: data.treasurer?.img || "",
               socials: data.treasurer?.socials || { instagram: "", facebook: "", linkedin: "" },
@@ -220,7 +225,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [party.partyName, partyEmailDomain, isDefaultOsl]);
 
   useEffect(() => {
     loadData();
@@ -319,8 +324,8 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
       roleTitle: "Algemeen Bestuurslid",
       name: "",
       description: "Ondersteunt verenigingsprojecten, wijkcontacten en organisatie.",
-      bio: "Betrokken bij lokale initiatieven en versterking van de dorpskernen in Steenwijkerland.",
-      email: "bestuur@onafhankelijksteenwijkerland.nl",
+      bio: `Betrokken bij lokale initiatieven en versterking van de wijken en dorpen in ${party.municipalityName}.`,
+      email: `bestuur@${partyEmailDomain}`,
       phone: "",
       img: "",
       socials: { instagram: "", facebook: "", linkedin: "" }
@@ -553,7 +558,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
               <Input
                 value={formData.partyName}
                 onChange={(e) => setFormData({ ...formData, partyName: e.target.value })}
-                placeholder="Onafhankelijk Steenwijkerland"
+                placeholder={party.partyName}
                 required
               />
             </div>
@@ -587,7 +592,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
               rows={2}
               value={formData.pageIntro}
               onChange={(e) => setFormData({ ...formData, pageIntro: e.target.value, boardSubtitle: e.target.value })}
-              placeholder="Het bestuur bewaakt de koers van Onafhankelijk Steenwijkerland, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving."
+              placeholder={`Het bestuur bewaakt de koers van ${party.partyName}, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.`}
               required
             />
           </div>
@@ -627,7 +632,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
                 <div className="flex items-center gap-3">
                   <div className="w-16 h-16 rounded-xl border border-border overflow-hidden bg-muted relative shrink-0">
                     <img
-                      src={formData.chairman.img || sammyImg}
+                      src={formData.chairman.img || (isDefaultOsl ? sammyImg : placeholder)}
                       alt={formData.chairman.name}
                       onError={(e) => { (e.target as HTMLImageElement).src = placeholder; }}
                       className="w-full h-full object-cover"
@@ -677,7 +682,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
                           chairman: { ...formData.chairman, name: e.target.value }
                         })
                       }
-                      placeholder="Sammy van Andel"
+                      placeholder="Naam voorzitter"
                       required
                     />
                   </div>
@@ -695,7 +700,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
                           chairman: { ...formData.chairman, email: e.target.value }
                         })
                       }
-                      placeholder="voorzitter@onafhankelijksteenwijkerland.nl"
+                      placeholder={`voorzitter@${partyEmailDomain}`}
                     />
                   </div>
                   <div>
@@ -852,7 +857,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
                           secretary: { ...formData.secretary, name: e.target.value }
                         })
                       }
-                      placeholder="Anja ter Horst"
+                      placeholder="Naam secretaris"
                       required
                     />
                   </div>
@@ -870,7 +875,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
                           secretary: { ...formData.secretary, email: e.target.value }
                         })
                       }
-                      placeholder="secretariaat@onafhankelijksteenwijkerland.nl"
+                      placeholder={`secretariaat@${partyEmailDomain}`}
                     />
                   </div>
                   <div>
@@ -977,7 +982,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
                 <div className="flex items-center gap-3">
                   <div className="w-16 h-16 rounded-xl border border-border overflow-hidden bg-muted relative shrink-0">
                     <img
-                      src={formData.treasurer.img || stefImg}
+                      src={formData.treasurer.img || (isDefaultOsl ? stefImg : placeholder)}
                       alt={formData.treasurer.name}
                       onError={(e) => { (e.target as HTMLImageElement).src = placeholder; }}
                       className="w-full h-full object-cover"
@@ -1027,7 +1032,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
                           treasurer: { ...formData.treasurer, name: e.target.value }
                         })
                       }
-                      placeholder="Stef Mars"
+                      placeholder="Naam penningmeester"
                       required
                     />
                   </div>
@@ -1045,7 +1050,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
                           treasurer: { ...formData.treasurer, email: e.target.value }
                         })
                       }
-                      placeholder="penningmeester@onafhankelijksteenwijkerland.nl"
+                      placeholder={`penningmeester@${partyEmailDomain}`}
                     />
                   </div>
                   <div>
@@ -1261,7 +1266,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
                           updated[index].email = e.target.value;
                           setFormData({ ...formData, additionalMembers: updated });
                         }}
-                        placeholder="bestuur@onafhankelijksteenwijkerland.nl"
+                        placeholder={`bestuur@${partyEmailDomain}`}
                       />
                     </div>
                     <div>

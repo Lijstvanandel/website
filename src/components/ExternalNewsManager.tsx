@@ -12,6 +12,7 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface ExternalNewsItem {
   id: string;
@@ -28,6 +29,7 @@ interface ExternalNewsManagerProps {
 }
 
 export function ExternalNewsManager({ token }: ExternalNewsManagerProps) {
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const [externalNews, setExternalNews] = useState<ExternalNewsItem[]>([]);
   const [extTitle, setExtTitle] = useState("");
   const [extSourceName, setExtSourceName] = useState("");
@@ -153,7 +155,8 @@ export function ExternalNewsManager({ token }: ExternalNewsManagerProps) {
               {editingExtId ? "Extern Nieuws Bewerken" : "Nieuws Extern Toevoegen"}
             </h2>
             <p className="text-xs text-muted-foreground mt-1">
-              Beheer artikelen en publicaties van kranten & media over Onafhankelijk Steenwijkerland (OSL).
+              Beheer artikelen en publicaties van kranten & media over {party.partyName}
+              {party.shortName ? ` (${party.shortName})` : ""}.
             </p>
           </div>
           {editingExtId && (
@@ -189,7 +192,7 @@ export function ExternalNewsManager({ token }: ExternalNewsManagerProps) {
               required
               value={extTitle}
               onChange={(e) => setExtTitle(e.target.value)}
-              placeholder="bijv. Onafhankelijk Steenwijkerland pleit voor meer starterswoningen..."
+              placeholder={`bijv. ${party.partyName} pleit voor meer starterswoningen...`}
             />
           </div>
 
@@ -200,7 +203,11 @@ export function ExternalNewsManager({ token }: ExternalNewsManagerProps) {
                 required
                 value={extSourceName}
                 onChange={(e) => setExtSourceName(e.target.value)}
-                placeholder="bijv. Steenwijker Courant, De Stentor, RTV Oost"
+                placeholder={
+                  isDefaultOsl
+                    ? "bijv. Steenwijker Courant, De Stentor, RTV Oost"
+                    : "bijv. Lokale krant, Dagblad, Regionale omroep"
+                }
               />
             </div>
 
@@ -237,7 +244,11 @@ export function ExternalNewsManager({ token }: ExternalNewsManagerProps) {
               type="url"
               value={extUrl}
               onChange={(e) => setExtUrl(e.target.value)}
-              placeholder="https://www.steenwijkercourant.nl/nieuws/..."
+              placeholder={
+                isDefaultOsl
+                  ? "https://www.steenwijkercourant.nl/nieuws/..."
+                  : "https://www.regionalekrant.nl/nieuws/..."
+              }
             />
           </div>
 

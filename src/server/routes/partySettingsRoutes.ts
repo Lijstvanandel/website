@@ -129,6 +129,7 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     setStr("twoFactorIssuer", 80);
     setStr("municipalityName", 100);
     setStr("postalAddress", 200);
+    setStr("kvkNumber", 40);
     setStr("notubizMunicipalityName", 120);
     setStr("notubizOrganisationId", 40);
     setStr("heroBadgeText", 120);

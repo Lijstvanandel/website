@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { getAuthToken } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -142,6 +143,8 @@ interface TreasurerManagerProps {
 
 export function TreasurerManager(props?: TreasurerManagerProps) {
   const { token: ctxToken, user: ctxUser } = useAuth();
+  const { settings: party, isDefaultOsl } = usePartySettings();
+  const defaultPlace = party.mapCenterName || party.municipalityName;
   const rawToken = props?.token || ctxToken;
   const token = (rawToken && rawToken !== "null" && rawToken !== "undefined") ? rawToken : getAuthToken();
   const user = props?.currentUser || ctxUser;
@@ -576,7 +579,7 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
                   </span>
                 </div>
                 <p className="text-sm text-muted-foreground">
-                  Integraal financieel beheer van Onafhankelijk Steenwijkerland: rekeningen, vierogenprincipe, contributies, giften en kascommissie.
+                  Integraal financieel beheer van {party.partyName}: rekeningen, vierogenprincipe, contributies, giften en kascommissie.
                 </p>
               </div>
             </div>
@@ -794,7 +797,7 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
                     Bankrekeningen & Kaspositie
                   </h3>
                   <p className="text-xs text-muted-foreground">
-                    RegioBank Steenwijkerland • Gescheiden beheer conform gemeentelijke richtlijnen
+                    {isDefaultOsl ? "RegioBank Steenwijkerland • " : ""}Gescheiden beheer conform gemeentelijke richtlijnen
                   </p>
                 </div>
                 <Button
@@ -1123,7 +1126,7 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
             <div>
               <strong className="font-semibold">Richtlijn Fractiegelden (Art. 33 Gemeentewet):</strong>
               <p className="mt-0.5">
-                De fractiebijdrage wordt verstrekt door de Gemeente Steenwijkerland en mag uitsluitend worden aangewend voor de ondersteuning van de fractiewerkzaamheden. Deze gelden mogen onder geen beding worden gebruikt voor de verkiezingscampagne of partijpolitieke activiteiten van de vereniging. Jaarlijks dient een separate financiële verantwoording te worden ingediend bij de gemeenteraad.
+                De fractiebijdrage wordt verstrekt door de Gemeente {party.municipalityName} en mag uitsluitend worden aangewend voor de ondersteuning van de fractiewerkzaamheden. Deze gelden mogen onder geen beding worden gebruikt voor de verkiezingscampagne of partijpolitieke activiteiten van de vereniging. Jaarlijks dient een separate financiële verantwoording te worden ingediend bij de gemeenteraad.
               </p>
             </div>
           </div>
@@ -1340,7 +1343,7 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
                         <div className="text-[11px] text-muted-foreground">{m.email || m.username}</div>
                       </td>
                       <td className="px-4 py-3 text-muted-foreground">
-                        {m.city || "Steenwijkerland"}
+                        {m.city || party.municipalityName}
                       </td>
                       <td className="px-4 py-3">
                         <span
@@ -1500,7 +1503,7 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
               Afdrachtenregeling Politieke Ambtsdragers
             </h3>
             <p className="text-xs text-muted-foreground">
-              Conform het partijstatuut van Onafhankelijk Steenwijkerland dragen gekozen volksvertegenwoordigers een periodieke bijdrage af aan de partijkas
+              Conform het partijstatuut van {party.partyName} dragen gekozen volksvertegenwoordigers een periodieke bijdrage af aan de partijkas
             </p>
           </div>
 
@@ -1774,7 +1777,7 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
               <div className="space-y-1.5">
                 <label className="font-semibold text-foreground">Crediteur / Leverancier / Declarerende *</label>
                 <Input
-                  placeholder="Bijv. Dorpshuis De Burght of Sammy van Andel"
+                  placeholder="Bijv. Dorpshuis of declarerend fractielid"
                   value={newInvoiceCreditor}
                   onChange={(e) => setNewInvoiceCreditor(e.target.value)}
                   className="text-xs h-9"
@@ -1785,7 +1788,7 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
               <div className="space-y-1.5">
                 <label className="font-semibold text-foreground">Omschrijving van de uitgave *</label>
                 <Input
-                  placeholder="Bijv. Zaalhuur ALV Steenwijk of Drukwerk flyers kernen"
+                  placeholder={`Bijv. Zaalhuur ALV ${defaultPlace} of Drukwerk flyers`}
                   value={newInvoiceDesc}
                   onChange={(e) => setNewInvoiceDesc(e.target.value)}
                   className="text-xs h-9"
@@ -1830,8 +1833,8 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
                   onChange={(e) => setNewInvoiceAccount(e.target.value)}
                   className="w-full text-xs h-9 px-3 rounded-lg border border-border bg-background"
                 >
-                  <option value="acc_lopend">Lopende Rekening (RegioBank)</option>
-                  <option value="acc_fractie">Fractierekening (Art. 33 Steenwijkerland)</option>
+                  <option value="acc_lopend">Lopende Rekening</option>
+                  <option value="acc_fractie">Fractierekening (Art. 33 {party.municipalityName})</option>
                   <option value="acc_kas">Contant Kasgeld</option>
                 </select>
               </div>
@@ -1939,7 +1942,7 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
               <div className="space-y-1.5">
                 <label className="font-semibold text-foreground">Opmerking / Bericht</label>
                 <Input
-                  placeholder="Bijv. Campagnesteun flyeractie Steenwijk"
+                  placeholder={`Bijv. Campagnesteun flyeractie ${defaultPlace}`}
                   value={donationMsg}
                   onChange={(e) => setDonationMsg(e.target.value)}
                   className="text-xs h-9"

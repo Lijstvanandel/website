@@ -664,7 +664,7 @@ export default function Register() {
                   <FormItem>
                     <FormLabel>Woonplaats</FormLabel>
                     <FormControl>
-                      <Input placeholder="Bijv. Steenwijk, Giethoorn..." {...field} />
+                      <Input placeholder={`Bijv. ${party.mapCenterName || party.municipalityName}...`} {...field} />
                     </FormControl>
                     <FormMessage />
                   </FormItem>

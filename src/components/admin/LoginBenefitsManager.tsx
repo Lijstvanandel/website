@@ -53,6 +53,7 @@ import {
   LOGIN_BENEFIT_ICONS,
 } from "@/data/loginBenefits";
 import { Link } from "react-router-dom";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 export const ICON_COMPONENTS_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Users,
@@ -90,6 +91,7 @@ interface LoginBenefitsManagerProps {
 }
 
 export function LoginBenefitsManager({ headers }: LoginBenefitsManagerProps) {
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const [benefits, setBenefits] = useState<LoginBenefitItem[]>(DEFAULT_LOGIN_BENEFITS);
   const [customImages, setCustomImages] = useState<LoginImageOption[]>([]);
   const [presetImages, setPresetImages] = useState<LoginImageOption[]>(PRESET_LOGIN_IMAGES);
@@ -249,10 +251,10 @@ export function LoginBenefitsManager({ headers }: LoginBenefitsManagerProps) {
   const handleAddBenefit = () => {
     const newItem: LoginBenefitItem = {
       id: `benefit-${Date.now()}`,
-      text: "Nieuw voordeel voor leden van Onafhankelijk Steenwijkerland",
+      text: `Nieuw voordeel voor leden van ${party.partyName}`,
       icon: "CheckCircle2",
-      imageUrl: allAvailableImages[0]?.url || "/assets/markt-steenwijk.jpg",
-      imageAlt: "Voordeel Onafhankelijk Steenwijkerland",
+      imageUrl: allAvailableImages[0]?.url || party.heroImageUrl || "",
+      imageAlt: `Voordeel ${party.partyName}`,
       order: benefits.length + 1,
     };
     const next = [...benefits, newItem];
@@ -408,7 +410,7 @@ export function LoginBenefitsManager({ headers }: LoginBenefitsManagerProps) {
             Beheer /login Afbeeldingen, Voordelen &amp; Carrousel
           </h2>
           <p className="text-xs text-muted-foreground mt-1 max-w-2xl">
-            Pas hier de voordelen op <strong>/login</strong> aan (zoals <em>&ldquo;Ontmoet u andere OSL&apos;ers die de gemeente een warm hart toedragen&rdquo;</em>), kies per voordeel een icoon en een gekoppelde afbeelding die boven het balkje wordt getoond, en bepaal de volgorde van het automatisch scrollende carrousel.
+            Pas hier de voordelen op <strong>/login</strong> aan (zoals <em>&ldquo;Ontmoet andere leden van {party.partyName} die {party.municipalityName} een warm hart toedragen&rdquo;</em>), kies per voordeel een icoon en een gekoppelde afbeelding die boven het balkje wordt getoond, en bepaal de volgorde van het automatisch scrollende carrousel.
           </p>
         </div>
 
@@ -630,7 +632,7 @@ export function LoginBenefitsManager({ headers }: LoginBenefitsManagerProps) {
                   onChange={(e) =>
                     handleUpdateBenefitField(selectedBenefitIndex, "text", e.target.value)
                   }
-                  placeholder="Bijv. Ontmoet u andere OSL'ers die de gemeente een warm hart toedragen"
+                  placeholder={`Bijv. Ontmoet andere leden van ${party.partyName} die ${party.municipalityName} een warm hart toedragen`}
                   className="text-sm font-medium"
                 />
               </div>
@@ -1077,7 +1079,7 @@ export function LoginBenefitsManager({ headers }: LoginBenefitsManagerProps) {
               </div>
             ) : (
               <p className="text-xs text-muted-foreground italic">
-                Nog geen eigen foto&apos;s geüpload. U kunt hierboven een eigen foto uploaden of kiezen uit de {presetImages.length} standaard Steenwijkerland/OSL afbeeldingen.
+                Nog geen eigen foto&apos;s geüpload. U kunt hierboven een eigen foto uploaden{isDefaultOsl ? ` of kiezen uit de ${presetImages.length} standaard Steenwijkerland/OSL afbeeldingen` : ""}.
               </p>
             )}
           </div>

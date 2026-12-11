@@ -10,6 +10,7 @@ import { getVideoThumbnail, getVideoThumbnailFallbackUrl } from "@/lib/videoUtil
 import { getInitialPublicSnapshot } from "@/lib/publicSnapshotClient";
 import { DEFAULT_FRACTIELEDEN } from "@/data/fractieleden";
 import { NewsItem } from "@/data/news";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface VideoItem {
   id: string;
@@ -58,8 +59,9 @@ function filterMemberNews(allNews: NewsItem[], memberId?: string, memberName?: s
 
 export default function FractielidVideos() {
   const { id } = useParams<{ id: string }>();
+  const { settings: partySettings, isDefaultOsl } = usePartySettings();
 
-  // Synchronous 0ms hydration from Server-Side Public Snapshot or DEFAULT_FRACTIELEDEN
+  // Synchronous 0ms hydration from Server-Side Public Snapshot (or DEFAULT_FRACTIELEDEN for default OSL)
   const initialSnapshot = React.useMemo(() => getInitialPublicSnapshot(), []);
 
   const defaultMember = React.useMemo(() => {
@@ -67,8 +69,11 @@ export default function FractielidVideos() {
       const snapFound = initialSnapshot.fractieleden.find((m: any) => String(m.id) === String(id));
       if (snapFound) return snapFound as FractielidItem;
     }
-    return DEFAULT_FRACTIELEDEN.find((m) => String(m.id) === String(id)) || null;
-  }, [id, initialSnapshot]);
+    if (isDefaultOsl) {
+      return DEFAULT_FRACTIELEDEN.find((m) => String(m.id) === String(id)) || null;
+    }
+    return null;
+  }, [id, initialSnapshot, isDefaultOsl]);
 
   const initialVideos = React.useMemo(() => {
     if (initialSnapshot?.videos?.length && id) {
@@ -170,21 +175,21 @@ export default function FractielidVideos() {
         setNewsLoading(false);
       });
 
-    // 3. Only fetch fractieleden if not already in initialSnapshot
-    if (!initialSnapshot?.fractieleden?.length) {
-      fetch("/api/fractieleden")
-        .then((res) => (res.ok ? res.json() : []))
-        .then((ledenData: FractielidItem[]) => {
-          if (Array.isArray(ledenData)) {
-            const found = ledenData.find((l) => String(l.id) === String(id));
-            if (found) {
-              setMember(found);
-            }
+    // 3. Always revalidate fractieleden from API so newly added or starter-reset fractieleden always load
+    fetch("/api/fractieleden")
+      .then((res) => (res.ok ? res.json() : []))
+      .then((ledenData: FractielidItem[]) => {
+        if (Array.isArray(ledenData)) {
+          const found = ledenData.find((l) => String(l.id) === String(id));
+          if (found) {
+            setMember(found);
+          } else if (!defaultMember) {
+            setMember(null);
           }
-        })
-        .catch(() => {})
-        .finally(() => setLoading(false));
-    }
+        }
+      })
+      .catch(() => {})
+      .finally(() => setLoading(false));
   }, [id, defaultMember, initialSnapshot]);
 
   // Reset paginering als het fractielid verandert
@@ -235,28 +240,31 @@ export default function FractielidVideos() {
     setBelOpen(true);
   };
 
+  const partyFallbackLogo = partySettings.logoUrl || partySettings.logoDarkUrl || (isDefaultOsl ? "/assets/osl-logo.png?v=osl2" : "");
+
   const handleShareMemberPage = () => {
     const pageUrl = window.location.origin + window.location.pathname;
     setShareData({
-      title: `${member?.name || "Fractielid"} | Onafhankelijk Steenwijkerland`,
-      description: `Bekijk de debatten, videobijdragen en nieuwsberichten van ${member?.name || "Onafhankelijk Steenwijkerland"} in Steenwijkerland.`,
+      title: `${member?.name || "Fractielid"} | ${partySettings.partyName}`,
+      description: `Bekijk de debatten, videobijdragen en nieuwsberichten van ${member?.name || partySettings.partyName} in ${partySettings.municipalityName}.`,
       url: pageUrl,
-      imageUrl: member?.imgUrl || "/assets/osl-logo.png?v=osl2",
+      imageUrl: member?.imgUrl || partyFallbackLogo,
     });
     setShareDialogOpen(true);
   };
 
   const handleShareVideo = (video: VideoItem) => {
     let cleanVTitle = (video.burgerraadslidTitle || video.title || "").trim();
-    const nameOverRegex = new RegExp(`^${member?.name || "Onafhankelijk Steenwijkerland"}\\s+over\\s+`, "i");
+    const escapedSpeaker = (member?.name || partySettings.partyName).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const nameOverRegex = new RegExp(`^${escapedSpeaker}\\s+over\\s+`, "i");
     cleanVTitle = cleanVTitle.replace(nameOverRegex, "");
     cleanVTitle = cleanVTitle.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
     cleanVTitle = cleanVTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
-    const formattedTitle = `${member?.name || "Onafhankelijk Steenwijkerland"} over ‘${cleanVTitle}’`;
+    const formattedTitle = `${member?.name || partySettings.partyName} over ‘${cleanVTitle}’`;
     const videoUrl = `${window.location.origin}/video/${video.id}`;
     setShareData({
-      title: `${formattedTitle} | Onafhankelijk Steenwijkerland`,
-      description: video.description || `Bekijk hoe ${member?.name || "Onafhankelijk Steenwijkerland"} spreekt over ‘${cleanVTitle}’ in de gemeenteraad van Steenwijkerland.`,
+      title: `${formattedTitle} | ${partySettings.partyName}`,
+      description: video.description || `Bekijk hoe ${member?.name || partySettings.partyName} spreekt over ‘${cleanVTitle}’ in de gemeenteraad van ${partySettings.municipalityName}.`,
       url: videoUrl,
       imageUrl: video.thumbnailUrl || `/api/videos/${video.id}/thumbnail.jpg`,
     });
@@ -266,10 +274,10 @@ export default function FractielidVideos() {
   const handleShareArticle = (article: NewsItem) => {
     const articleUrl = `${window.location.origin}/nieuws/${article.id}`;
     setShareData({
-      title: `${article.title} - ${member?.name || "Onafhankelijk Steenwijkerland"}`,
-      description: article.excerpt || article.description || `Lees dit bericht van ${member?.name || "Onafhankelijk Steenwijkerland"}.`,
+      title: `${article.title} - ${member?.name || partySettings.partyName}`,
+      description: article.excerpt || article.description || `Lees dit bericht van ${member?.name || partySettings.partyName}.`,
       url: articleUrl,
-      imageUrl: article.thumbnailUrl || article.headerUrl || member?.imgUrl || "/assets/osl-logo.png?v=osl2",
+      imageUrl: article.thumbnailUrl || article.headerUrl || member?.imgUrl || partyFallbackLogo,
     });
     setShareDialogOpen(true);
   };
@@ -350,7 +358,7 @@ export default function FractielidVideos() {
         </h1>
         <p className="text-base text-muted-foreground">
           Bekijk alle geregistreerde debatten, videobijdragen en gekoppelde nieuwsberichten van {member.name} in de
-          gemeenteraad van Steenwijkerland.
+          gemeenteraad van {partySettings.municipalityName}.
         </p>
       </div>
 
@@ -442,11 +450,12 @@ export default function FractielidVideos() {
               <div className={`grid grid-cols-1 ${paginatedVideos.length > 1 ? "sm:grid-cols-2" : "sm:grid-cols-1"} gap-5 pt-2`}>
                 {paginatedVideos.map((v, idx) => {
                   let cleanVideoTitle = (v.burgerraadslidTitle || v.title || "").trim();
-                  const nameOverRegex = new RegExp(`^${member?.name || "Onafhankelijk Steenwijkerland"}\\s+over\\s+`, "i");
+                  const escapedMember = (member?.name || partySettings.partyName).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                  const nameOverRegex = new RegExp(`^${escapedMember}\\s+over\\s+`, "i");
                   cleanVideoTitle = cleanVideoTitle.replace(nameOverRegex, "");
                   cleanVideoTitle = cleanVideoTitle.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
                   cleanVideoTitle = cleanVideoTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
-                  const displayTitle = `${member?.name || "Onafhankelijk Steenwijkerland"} over ‘${cleanVideoTitle}’`;
+                  const displayTitle = `${member?.name || partySettings.partyName} over ‘${cleanVideoTitle}’`;
                   const effectivePoster =
                     getVideoThumbnail(v.videoUrl, v.thumbnailUrl, v.id, member?.id) ||
                     `/uploads/thumbnails/video-${v.id}.webp`;

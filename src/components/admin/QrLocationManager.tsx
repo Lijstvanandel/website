@@ -29,12 +29,14 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface QrLocationManagerProps {
   token: string | null;
 }
 
 export function QrLocationManager({ token }: QrLocationManagerProps) {
+  const { settings: party } = usePartySettings();
   const [locations, setLocations] = useState<Array<QrLocation & { submissionCount?: number }>>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -199,7 +201,7 @@ export function QrLocationManager({ token }: QrLocationManagerProps) {
             </span>
           </div>
           <p className="text-xs text-muted-foreground mt-1 max-w-2xl">
-            Maak unieke QR-codes en stickers aan voor fysieke locaties in Steenwijkerland (bijv. skateparken, horeca toiletten, sportkantines, dorpshuizen). Bezoekers die de QR-code scannen kunnen direct <strong>anoniem</strong> hun mening geven op specifieke stellingen.
+            Maak unieke QR-codes en stickers aan voor fysieke locaties in {party.municipalityName} (bijv. skateparken, horeca toiletten, sportkantines, dorpshuizen). Bezoekers die de QR-code scannen kunnen direct <strong>anoniem</strong> hun mening geven op specifieke stellingen.
           </p>
         </div>
 
@@ -387,7 +389,7 @@ export function QrLocationManager({ token }: QrLocationManagerProps) {
               {editingId ? "QR-Locatie Bewerken" : "Nieuwe QR-Locatie Aanmaken"}
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Koppel stickers met een eigen slogan aan fysieke plekken in Steenwijkerland.
+              Koppel stickers met een eigen slogan aan fysieke plekken in {party.municipalityName}.
             </DialogDescription>
           </DialogHeader>
 
@@ -398,7 +400,7 @@ export function QrLocationManager({ token }: QrLocationManagerProps) {
               </label>
               <Input
                 required
-                placeholder="Bijv. Skatebaan Steenwijk of WC Café De Markt"
+                placeholder={`Bijv. Skatebaan ${party.mapCenterName || party.municipalityName} of WC Café De Markt`}
                 value={formName}
                 onChange={(e) => setFormName(e.target.value)}
               />
@@ -423,7 +425,7 @@ export function QrLocationManager({ token }: QrLocationManagerProps) {
                 Adres / Vindplaats (Optioneel)
               </label>
               <Input
-                placeholder="Bijv. Gagelsweg, Steenwijk"
+                placeholder={`Bijv. Hoofdstraat 1, ${party.mapCenterName || party.municipalityName}`}
                 value={formAddress}
                 onChange={(e) => setFormAddress(e.target.value)}
               />
@@ -434,7 +436,7 @@ export function QrLocationManager({ token }: QrLocationManagerProps) {
                 Aangepaste URL Slug (Optioneel)
               </label>
               <Input
-                placeholder="Bijv. skatebaan-steenwijk (wordt automatisch gegenereerd indien leeg)"
+                placeholder={`Bijv. skatebaan-${(party.mapCenterName || party.municipalityName).toLowerCase().replace(/[^a-z0-9]+/g, "-")} (wordt automatisch gegenereerd indien leeg)`}
                 value={formSlug}
                 onChange={(e) => setFormSlug(e.target.value)}
               />
@@ -487,10 +489,10 @@ export function QrLocationManager({ token }: QrLocationManagerProps) {
               >
                 <div className="flex items-center gap-2">
                   <div className="w-8 h-8 rounded-full bg-accent flex items-center justify-center text-white font-black text-xs">
-                    OSL
+                    {(party.shortName || party.partyName.slice(0, 3)).toUpperCase().slice(0, 4)}
                   </div>
                   <span className="font-display font-black text-sm tracking-wider uppercase text-slate-900">
-                    Onafhankelijk Steenwijkerland
+                    {party.partyName}
                   </span>
                 </div>
 

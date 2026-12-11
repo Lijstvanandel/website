@@ -119,7 +119,8 @@ import { PartySettingsManager } from "@/components/admin/PartySettingsManager";
 import { TwoFactorSettingsCard } from "@/components/TwoFactorSettingsCard";
 import { safeJson } from "@/lib/api";
 import { useFeatureFlags } from "@/lib/featureFlags";
-import { WIJKEN_EN_KERNEN } from "@/data/wijken";
+import { useDynamicWijken } from "@/hooks/useDynamicWijken";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { NewsItem, LinkedStandpuntItem, NewsSourceDocument, getArticleSourceDocuments } from "@/data/news";
 import { PodcastItem } from "@/types/podcast";
 import { hoofdstukken } from "@/data/partijprogramma";
@@ -276,6 +277,16 @@ export interface ContactMessage {
 
 export default function AdminDashboard() {
   const { user, token, isAuthenticated, updateUser } = useAuth();
+  const { settings: party, isDefaultOsl } = usePartySettings();
+  const {
+    wijken: dynamicWijken,
+    stadswijken,
+    dorpenEnKernen,
+    overig: overigeWijken,
+  } = useDynamicWijken();
+  const memberEmailDomain =
+    (party.contactEmail && party.contactEmail.includes("@") ? party.contactEmail.split("@")[1] : "") ||
+    (typeof window !== "undefined" ? window.location.hostname : "partij.nl");
   const features = useFeatureFlags();
   const [activeTab, setActiveTab] = useState(
     user?.role === "voorzitter"
@@ -428,9 +439,10 @@ export default function AdminDashboard() {
   const [videoRaadslidFilter, setVideoRaadslidFilter] = useState<string>("all");
   const [videoCurrentPage, setVideoCurrentPage] = useState<number>(1);
 
-  // Beschikbare fractieleden (state of defaults als fallback)
+  // Beschikbare fractieleden (state of defaults als fallback voor OSL)
   const availableFractieleden = useMemo(() => {
     if (fractieleden && fractieleden.length > 0) return fractieleden;
+    if (!isDefaultOsl) return [];
     return DEFAULT_FRACTIELEDEN.map((df) => ({
       id: df.id,
       name: df.name,
@@ -442,7 +454,7 @@ export default function AdminDashboard() {
       imageUrl: df.imgUrl,
       cutoutImageUrl: df.cutoutImageUrl,
     }));
-  }, [fractieleden]);
+  }, [fractieleden, isDefaultOsl]);
 
   // Aantal video's per raadslid
   const raadslidVideoCounts = useMemo(() => {
@@ -737,12 +749,12 @@ export default function AdminDashboard() {
   const [settingsAmount, setSettingsAmount] = useState("12.00");
   const [settingsEnabled, setSettingsEnabled] = useState(true);
   const [settingsRequirePayment, setSettingsRequirePayment] = useState(true);
-  const [settingsProductName, setSettingsProductName] = useState("Lidmaatschap Onafhankelijk Steenwijkerland (1 jaar)");
+  const [settingsProductName, setSettingsProductName] = useState(() => `Lidmaatschap ${party.partyName} (1 jaar)`);
   const [settingsDescription, setSettingsDescription] = useState("Jaarlijkse contributie voor partijleden");
 
   // Dynamic Word Lid Pop-up & Bank transfer settings
-  const [settingsBankIban, setSettingsBankIban] = useState("NL91 RBRB 0823 4192 11");
-  const [settingsBankAccountName, setSettingsBankAccountName] = useState("Onafhankelijk Steenwijkerland");
+  const [settingsBankIban, setSettingsBankIban] = useState(() => party.donationIban || "");
+  const [settingsBankAccountName, setSettingsBankAccountName] = useState(() => party.partyName);
   const [settingsManualPaymentAmount, setSettingsManualPaymentAmount] = useState("25.00");
   const [settingsPopupEnabled, setSettingsPopupEnabled] = useState(true);
   const [settingsPopupDelaySeconds, setSettingsPopupDelaySeconds] = useState("90");
@@ -761,7 +773,7 @@ export default function AdminDashboard() {
             setSettingsAmount(String(data.settings.amount ?? 12.00));
             setSettingsEnabled(data.settings.enabled !== false);
             setSettingsRequirePayment(data.settings.requirePaymentAtRegistration !== false);
-            setSettingsProductName(data.settings.productName || "Lidmaatschap Onafhankelijk Steenwijkerland (1 jaar)");
+            setSettingsProductName(data.settings.productName || `Lidmaatschap ${party.partyName} (1 jaar)`);
             setSettingsDescription(data.settings.description || "Jaarlijkse contributie voor partijleden");
             
             // Populate bank & popup settings
@@ -776,7 +788,7 @@ export default function AdminDashboard() {
         }
       })
       .catch(console.error);
-  }, [token]);
+  }, [token, party.partyName]);
 
   const handleSaveMembershipSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1246,20 +1258,21 @@ export default function AdminDashboard() {
     }
   };
 
-  const changeUserMunicipality = async (id: string, newMunicipality: string = "steenwijkerland") => {
+  const changeUserMunicipality = async (id: string, newMunicipality?: string) => {
+    const targetMunicipality = (newMunicipality || party.municipalityName || "gemeente").toLowerCase();
     setUsers((prev) =>
-      prev.map((u) => (u.id === id ? { ...u, municipality: "steenwijkerland" } : u))
+      prev.map((u) => (u.id === id ? { ...u, municipality: targetMunicipality } : u))
     );
     if (user?.id === id) {
-      updateUser({ municipality: "steenwijkerland" });
+      updateUser({ municipality: targetMunicipality });
     }
-    toast.success("Gemeente ingesteld op Steenwijkerland");
+    toast.success(`Gemeente ingesteld op ${party.municipalityName}`);
 
     try {
       const res = await fetch(`/api/admin/users/${id}/municipality`, {
         method: "PATCH",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ municipality: "steenwijkerland" }),
+        body: JSON.stringify({ municipality: targetMunicipality }),
       });
       if (!res.ok) {
         toast.error("Fout bij opslaan gemeente op server");
@@ -1948,7 +1961,7 @@ export default function AdminDashboard() {
       return;
     }
 
-    const selectedWijkObj = WIJKEN_EN_KERNEN.find((w) => w.slug === nWijkSlug);
+    const selectedWijkObj = dynamicWijken.find((w) => w.slug === nWijkSlug);
     const selectedAuthor = fractieleden.find((f) => String(f.id) === String(nAuthorId));
 
     const parsedPubDate = nPublishedAt ? new Date(nPublishedAt) : new Date();
@@ -2357,7 +2370,7 @@ export default function AdminDashboard() {
               Voorzitterpaneel
             </h1>
             <p className="text-muted-foreground text-sm max-w-3xl">
-              Exclusief voorzitterportaal: vergaderingleiding (ALV & Bestuur), de 5 fractie-instrumenten, organisatie van het bestuur & commissies, 4-jaarcyclus, integriteitsborging en inwonersverbinding in Steenwijkerland.
+              Exclusief voorzitterportaal: vergaderingleiding (ALV & Bestuur), de 5 fractie-instrumenten, organisatie van het bestuur & commissies, 4-jaarcyclus, integriteitsborging en inwonersverbinding in {party.municipalityName}.
             </p>
           </div>
           <div className="flex items-center gap-3">
@@ -2475,9 +2488,6 @@ export default function AdminDashboard() {
       </div>
     );
   }
-
-  const wijkenInSteenwijk = WIJKEN_EN_KERNEN.filter((w) => w.type === "Wijk");
-  const kernenInSteenwijkerland = WIJKEN_EN_KERNEN.filter((w) => w.type === "Kern");
 
   const formatMessageDate = (dateStr?: string | null) => {
     if (!dateStr) return "";
@@ -2854,7 +2864,7 @@ export default function AdminDashboard() {
                             @{pUser.username} &bull; {pUser.email || "Geen e-mail"}
                           </div>
                           <div className="text-[11px] text-amber-700 dark:text-amber-300 font-medium mt-1">
-                            Steenwijkerland &bull; In afwachting
+                            {party.municipalityName} &bull; In afwachting
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -2899,7 +2909,7 @@ export default function AdminDashboard() {
                 </thead>
                 <tbody>
                   {users.map((u) => {
-                    const resolvedEmail = (u.email && u.email.trim()) || (u.username.includes("@") ? u.username : `${u.username.toLowerCase()}@leden.onafhankelijksteenwijkerland.nl`);
+                    const resolvedEmail = (u.email && u.email.trim()) || (u.username.includes("@") ? u.username : `${u.username.toLowerCase()}@leden.${memberEmailDomain}`);
                     const isSubscribed = u.newsletterSubscribed !== false;
 
                     return (
@@ -2970,7 +2980,7 @@ export default function AdminDashboard() {
                         </td>
                         <td className="px-4 py-3">
                           <span className="text-xs font-medium text-foreground">
-                            Steenwijkerland
+                            {party.municipalityName}
                           </span>
                         </td>
                         <td className="px-4 py-3">
@@ -3148,11 +3158,11 @@ export default function AdminDashboard() {
                     <Input
                       value={settingsBankIban}
                       onChange={(e) => setSettingsBankIban(e.target.value)}
-                      placeholder="bijv. NL91 RBRB 0823 4192 11"
+                      placeholder={party.donationIban || "bijv. NL00 BANK 0123 4567 89"}
                       className="text-xs h-9 font-mono"
                     />
                     <span className="text-[11px] text-muted-foreground block">
-                      Het officiële partijrekeningnummer van Onafhankelijk Steenwijkerland.
+                      Het officiële partijrekeningnummer van {party.partyName}.
                     </span>
                   </div>
 
@@ -3163,7 +3173,7 @@ export default function AdminDashboard() {
                     <Input
                       value={settingsBankAccountName}
                       onChange={(e) => setSettingsBankAccountName(e.target.value)}
-                      placeholder="Onafhankelijk Steenwijkerland"
+                      placeholder={party.partyName}
                       className="text-xs h-9"
                     />
                   </div>
@@ -3769,15 +3779,28 @@ export default function AdminDashboard() {
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-11 h-11 rounded-full overflow-hidden border border-border bg-muted shrink-0 relative">
-                        <img
-                          src={f.imageUrl || f.imgUrl || "/assets/osl-logo.png?v=osl2"}
-                          alt={f.name}
-                          className="w-full h-full object-cover"
-                          onError={(e) => {
-                            (e.target as HTMLImageElement).src = "/assets/osl-logo.png?v=osl2";
-                          }}
-                        />
+                      <div className="w-11 h-11 rounded-full overflow-hidden border border-border bg-muted shrink-0 relative flex items-center justify-center">
+                        {f.imageUrl || f.imgUrl || partySettings.logoUrl || isDefaultOsl ? (
+                          <img
+                            src={f.imageUrl || f.imgUrl || partySettings.logoUrl || "/assets/osl-logo.png?v=osl2"}
+                            alt={f.name}
+                            className="w-full h-full object-cover"
+                            onError={(e) => {
+                              const img = e.target as HTMLImageElement;
+                              if (partySettings.logoUrl && img.src !== partySettings.logoUrl) {
+                                img.src = partySettings.logoUrl;
+                              } else if (isDefaultOsl && !img.src.includes("osl-logo")) {
+                                img.src = "/assets/osl-logo.png?v=osl2";
+                              } else {
+                                img.style.display = "none";
+                              }
+                            }}
+                          />
+                        ) : (
+                          <span className="text-xs font-bold text-muted-foreground uppercase">
+                            {(f.name || "RL").slice(0, 2)}
+                          </span>
+                        )}
                       </div>
                       <div className="min-w-0">
                         <div className="font-semibold text-sm leading-tight flex items-center gap-1.5 truncate">
@@ -3902,11 +3925,33 @@ export default function AdminDashboard() {
                     onChange={(e) => setNewVWijk(e.target.value)}
                   >
                     <option value="">Geen wijk / kern koppeling</option>
-                    {WIJKEN_EN_KERNEN.map((w) => (
-                      <option key={w.slug} value={w.slug}>
-                        {w.naam} ({w.type})
-                      </option>
-                    ))}
+                    {stadswijken.length > 0 && (
+                      <optgroup label={`Wijken in ${party.mapCenterName || party.municipalityName}`}>
+                        {stadswijken.map((w) => (
+                          <option key={w.slug} value={w.slug}>
+                            {w.naam} ({w.type || "Wijk"})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {dorpenEnKernen.length > 0 && (
+                      <optgroup label={`Dorpen & Kernen in ${party.municipalityName}`}>
+                        {dorpenEnKernen.map((w) => (
+                          <option key={w.slug} value={w.slug}>
+                            {w.naam} ({w.type || "Dorp"})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {overigeWijken.length > 0 && (
+                      <optgroup label="Overige gebieden">
+                        {overigeWijken.map((w) => (
+                          <option key={w.slug} value={w.slug}>
+                            {w.naam}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 </div>
                 <div>
@@ -3974,7 +4019,7 @@ export default function AdminDashboard() {
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    De thumbnail van elke video wordt standaard automatisch opgebouwd als <strong className="text-foreground">&apos;%naam%&apos; over &apos;%titel van de video%&apos;</strong> met daarnaast de foto zonder achtergrond, en op de achtergrond de foto van de betreffende wijk- of kernpagina (of de algemene luchtfoto van Steenwijk indien niet gekoppeld). Dit werkt direct met terugwerkende kracht zodra er een nieuwe vrijstaande foto wordt geüpload.
+                    De thumbnail van elke video wordt standaard automatisch opgebouwd als <strong className="text-foreground">&apos;%naam%&apos; over &apos;%titel van de video%&apos;</strong> met daarnaast de foto zonder achtergrond, en op de achtergrond de foto van de betreffende wijk- of kernpagina (of de algemene achtergrond van {party.municipalityName} indien niet gekoppeld). Dit werkt direct met terugwerkende kracht zodra er een nieuwe vrijstaande foto wordt geüpload.
                   </p>
                   
                   {/* Live preview canvas image */}
@@ -4010,8 +4055,8 @@ export default function AdminDashboard() {
                       📍 Achtergrond:{" "}
                       <strong className="text-foreground">
                         {(() => {
-                          const w = WIJKEN_EN_KERNEN.find((wk) => wk.slug === newVWijk);
-                          return w ? `${w.naam} (${w.type})` : "Luchtfoto Steenwijk (standaard)";
+                          const w = dynamicWijken.find((wk) => wk.slug === newVWijk);
+                          return w ? `${w.naam} (${w.type || "Gebied"})` : `Algemeen ${party.municipalityName} (standaard)`;
                         })()}
                       </strong>
                     </span>
@@ -4430,9 +4475,10 @@ export default function AdminDashboard() {
                   const linkedMember = v.fractieledenIds && v.fractieledenIds.length > 0
                     ? availableFractieleden.find((f) => String(f.id) === String(v.fractieledenIds[0]))
                     : null;
-                  const speakerName = linkedMember ? linkedMember.name : "Onafhankelijk Steenwijkerland";
+                  const speakerName = linkedMember ? linkedMember.name : party.partyName;
                   let cleanVTitle = (v.burgerraadslidTitle || v.title || "").trim();
-                  const nameOverRegex = new RegExp(`^${speakerName}\\s+over\\s+`, "i");
+                  const escapedSpeakerName = speakerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                  const nameOverRegex = new RegExp(`^${escapedSpeakerName}\\s+over\\s+`, "i");
                   cleanVTitle = cleanVTitle.replace(nameOverRegex, "");
                   cleanVTitle = cleanVTitle.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
                   cleanVTitle = cleanVTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
@@ -4692,7 +4738,7 @@ export default function AdminDashboard() {
                   <p className="text-xs text-muted-foreground">
                     {editingNewsId
                       ? "Pas de titel, categorie, inhoud of afbeeldingen van dit bericht aan."
-                      : "Publiceer actuele nieuwsberichten voor inwoners van Steenwijkerland."}
+                      : `Publiceer actuele nieuwsberichten voor inwoners van ${party.municipalityName}.`}
                   </p>
                 </div>
                 {editingNewsId && (
@@ -4715,7 +4761,7 @@ export default function AdminDashboard() {
                     required
                     value={nTitle}
                     onChange={(e) => setNTitle(e.target.value)}
-                    placeholder="Bijv. Onafhankelijk Steenwijkerland pleit voor nieuwe impulsen..."
+                    placeholder={`Bijv. ${party.partyName} pleit voor nieuwe impulsen...`}
                   />
                 </div>
 
@@ -4802,21 +4848,34 @@ export default function AdminDashboard() {
                     value={nWijkSlug}
                     onChange={(e) => setNWijkSlug(e.target.value)}
                   >
-                    <option value="">Geen specifieke wijk of kern (Algemeen Steenwijkerland)</option>
-                    <optgroup label="Wijken in Steenwijk">
-                      {wijkenInSteenwijk.map((w) => (
-                        <option key={w.slug} value={w.slug}>
-                          {w.naam}
-                        </option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="Kernen in Steenwijkerland">
-                      {kernenInSteenwijkerland.map((w) => (
-                        <option key={w.slug} value={w.slug}>
-                          {w.naam}
-                        </option>
-                      ))}
-                    </optgroup>
+                    <option value="">Geen specifieke wijk of kern (Algemeen {party.municipalityName})</option>
+                    {stadswijken.length > 0 && (
+                      <optgroup label={`Wijken in ${party.mapCenterName || party.municipalityName}`}>
+                        {stadswijken.map((w) => (
+                          <option key={w.slug} value={w.slug}>
+                            {w.naam}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {dorpenEnKernen.length > 0 && (
+                      <optgroup label={`Dorpen & Kernen in ${party.municipalityName}`}>
+                        {dorpenEnKernen.map((w) => (
+                          <option key={w.slug} value={w.slug}>
+                            {w.naam}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {overigeWijken.length > 0 && (
+                      <optgroup label="Overige gebieden">
+                        {overigeWijken.map((w) => (
+                          <option key={w.slug} value={w.slug}>
+                            {w.naam}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                   <p className="text-[11px] text-muted-foreground mt-1">
                     Als u een wijk of kern kiest, wordt dit bericht ook automatisch getoond op de betreffende wijkpagina.
@@ -4836,7 +4895,7 @@ export default function AdminDashboard() {
                     value={nAuthorId}
                     onChange={(e) => setNAuthorId(e.target.value)}
                   >
-                    <option value="">Geen specifieke auteur (Onafhankelijk Steenwijkerland)</option>
+                    <option value="">Geen specifieke auteur ({party.partyName})</option>
                     <optgroup label="(Burger)raadsleden & Fractieleden">
                       {fractieleden.map((f) => (
                         <option key={f.id} value={f.id}>
@@ -5924,7 +5983,7 @@ export default function AdminDashboard() {
                     required
                     value={eTitle}
                     onChange={(e) => setETitle(e.target.value)}
-                    placeholder="Bijv. Inloopavond Steenwijkerland — Tijd voor verbetering"
+                    placeholder={`Bijv. Inloopavond ${party.municipalityName} — Tijd voor verbetering`}
                   />
                 </div>
 
@@ -5944,7 +6003,7 @@ export default function AdminDashboard() {
                       required
                       value={eAddress}
                       onChange={(e) => setEAddress(e.target.value)}
-                      placeholder="Bijv. Markt 1, Steenwijk"
+                      placeholder={`Bijv. Markt 1, ${party.mapCenterName || party.municipalityName}`}
                     />
                   </div>
                 </div>
@@ -6288,7 +6347,7 @@ export default function AdminDashboard() {
                           {e.date} | {e.startTime} - {e.endTime}
                         </div>
                         <div className="text-xs text-muted-foreground mt-0.5">
-                          Locatie: {e.address || "Steenwijk"}
+                          Locatie: {e.address || party.mapCenterName || party.municipalityName}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 mt-2">
                           <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-accent/15 text-accent font-semibold">
@@ -6716,7 +6775,7 @@ export default function AdminDashboard() {
                       {selectedMsg.email ? (
                         <a
                           href={`mailto:${selectedMsg.email}?subject=${encodeURIComponent(
-                            `Re: ${selectedMsg.subject || "Uw bericht aan Onafhankelijk Steenwijkerland"}`
+                            `Re: ${selectedMsg.subject || `Uw bericht aan ${party.partyName}`}`
                           )}`}
                           className="text-sm text-accent hover:underline flex items-center gap-1 font-medium truncate"
                           title="Klik om e-mail te sturen"
@@ -6770,7 +6829,7 @@ export default function AdminDashboard() {
                         >
                           <a
                             href={`mailto:${selectedMsg.email}?subject=${encodeURIComponent(
-                              `Re: ${selectedMsg.subject || "Uw bericht aan Onafhankelijk Steenwijkerland"}`
+                              `Re: ${selectedMsg.subject || `Uw bericht aan ${party.partyName}`}`
                             )}`}
                           >
                             <Send className="w-3.5 h-3.5 mr-1.5" />

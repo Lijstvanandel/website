@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Navigate, Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { 
   LogOut, 
   Calendar, 
@@ -89,6 +90,10 @@ export interface PositionItem {
 
 export default function Dashboard() {
   const { user, logout, token, updateUser, loading } = useAuth();
+  const { settings: party } = usePartySettings();
+  const memberEmailDomain =
+    (party.contactEmail && party.contactEmail.includes("@") ? party.contactEmail.split("@")[1] : "") ||
+    (typeof window !== "undefined" ? window.location.hostname : "partij.nl");
   const [searchParams, setSearchParams] = useSearchParams();
   
   const [attendingEvents, setAttendingEvents] = useState<EventItem[]>([]);
@@ -245,13 +250,13 @@ export default function Dashboard() {
           title: `Vertegenwoordiger ${formattedWijk}`,
           wijkNaam: formattedWijk,
           wijkSlug: applyWijk,
-          gemeente: "Steenwijkerland",
+          gemeente: party.municipalityName,
           category: "Wijkvertegenwoordiger",
-          description: `Als vertegenwoordiger voor ${formattedWijk} bent u het centrale aanspreekpunt voor signalen en wensen uit de buurt. U brengt deze rechtstreeks in bij de fractie van Onafhankelijk Steenwijkerland.`,
+          description: `Als vertegenwoordiger voor ${formattedWijk} bent u het centrale aanspreekpunt voor signalen en wensen uit de buurt. U brengt deze rechtstreeks in bij de fractie van ${party.partyName}.`,
           tasks: [
             "Aanspreekpunt zijn voor inwoners uit de buurt",
             "Signalen, kansen en knelpunten bespreken met de fractie",
-            "Meedenken over dossiers in Steenwijkerland",
+            `Meedenken over dossiers in ${party.municipalityName}`,
           ],
           isOpen: true,
           isWijk: true,
@@ -438,7 +443,7 @@ export default function Dashboard() {
           vacancyTitle: selectedVacancy.title,
           wijkNaam: selectedVacancy.wijkNaam,
           applicantName: user.fullName,
-          applicantEmail: user.email || (user.username?.includes("@") ? user.username : `${user.username}@leden.onafhankelijksteenwijkerland.nl`),
+          applicantEmail: user.email || (user.username?.includes("@") ? user.username : `${user.username}@leden.${memberEmailDomain}`),
           motivation: motivationText.trim(),
         }),
       });
@@ -607,7 +612,7 @@ export default function Dashboard() {
     }
   };
 
-  const currentEmail = user?.email || (user?.username ? (user.username.includes("@") ? user.username : `${user.username.toLowerCase()}@leden.onafhankelijksteenwijkerland.nl`) : "");
+  const currentEmail = user?.email || (user?.username ? (user.username.includes("@") ? user.username : `${user.username.toLowerCase()}@leden.${memberEmailDomain}`) : "");
 
   // Filtered positions for full overview modal
   const filteredPositions = allPositions.filter((pos) => {
@@ -669,7 +674,7 @@ export default function Dashboard() {
               )}
             </div>
             <p className="text-muted-foreground text-sm sm:text-base">
-              Ledendashboard • {user.city || "Steenwijkerland"} • Lidnummer #{user.id.slice(-5)}
+              Ledendashboard • {user.city || party.municipalityName} • Lidnummer #{user.id.slice(-5)}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -803,7 +808,7 @@ export default function Dashboard() {
                         Laat uw stem horen in onze fractie
                       </h2>
                       <p className="text-xs sm:text-sm text-muted-foreground mt-1 max-w-xl leading-relaxed">
-                        Swipe door actuele stellingen over Steenwijkerland (eens / oneens of schaal 1-10) en geef uw mening mee voor de fractievergadering.
+                        Swipe door actuele stellingen over {party.municipalityName} (eens / oneens of schaal 1-10) en geef uw mening mee voor de fractievergadering.
                       </p>
                     </div>
                   </div>
@@ -850,7 +855,7 @@ export default function Dashboard() {
                         <span>Lidmaatschap & Contributie</span>
                       </h2>
                       <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
-                        Uw jaarlijkse partijcontributie voor Onafhankelijk Steenwijkerland ter ondersteuning van lokale politiek.
+                        Uw jaarlijkse partijcontributie voor {party.partyName} ter ondersteuning van lokale politiek.
                       </p>
                     </div>
                   </div>
@@ -896,7 +901,7 @@ export default function Dashboard() {
                         </span>
                       </div>
                       <p className="text-xs text-muted-foreground leading-relaxed">
-                        Conform het partijreglement van Onafhankelijk Steenwijkerland wordt een nieuw account <strong>24 uur na registratie/afrekenen</strong> officieel erkend als volwaardig lid. Zodra deze termijn verstreken is, worden alle stem- en raadplegingsfuncties automatisch voor u ontgrendeld.
+                        Conform het partijreglement van {party.partyName} wordt een nieuw account <strong>24 uur na registratie/afrekenen</strong> officieel erkend als volwaardig lid. Zodra deze termijn verstreken is, worden alle stem- en raadplegingsfuncties automatisch voor u ontgrendeld.
                       </p>
                     </div>
                   ) : user.billingStatus === "paid" ? (
@@ -917,7 +922,7 @@ export default function Dashboard() {
                         </span>
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        Hartelijk dank voor uw steun. Uw contributie wordt direct ingezet voor fractiewerk en lokale burgerinitiatieven in Steenwijkerland.
+                        Hartelijk dank voor uw steun. Uw contributie wordt direct ingezet voor fractiewerk en lokale burgerinitiatieven in {party.municipalityName}.
                       </p>
                     </div>
                   ) : user.billingStatus === "exempt" ? (
@@ -927,7 +932,7 @@ export default function Dashboard() {
                         Vrijgesteld van contributie
                       </div>
                       <p className="text-xs text-muted-foreground mt-1">
-                        Als bestuurs- of fractielid van Onafhankelijk Steenwijkerland bent u vrijgesteld van de jaarlijkse ledencontributie.
+                        Als bestuurs- of fractielid van {party.partyName} bent u vrijgesteld van de jaarlijkse ledencontributie.
                       </p>
                     </div>
                   ) : (
@@ -978,7 +983,7 @@ export default function Dashboard() {
                     </div>
                     <div>
                       <h2 className="text-xl sm:text-2xl font-display text-foreground flex items-center gap-2.5">
-                        <span>Nieuwsbrief van Onafhankelijk Steenwijkerland</span>
+                        <span>Nieuwsbrief van {party.partyName}</span>
                       </h2>
                       <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
                         Blijf direct op de hoogte van moties, besluiten in de gemeenteraad en acties in uw wijk.
@@ -1377,7 +1382,7 @@ export default function Dashboard() {
                   </div>
                   <div className="flex justify-between py-2 border-b border-border/50">
                     <span className="text-muted-foreground">Woonplaats</span>
-                    <span className="font-semibold">{user.city || "Steenwijkerland"}</span>
+                    <span className="font-semibold">{user.city || party.municipalityName}</span>
                   </div>
                   <div className="flex justify-between py-2 border-b border-border/50">
                     <span className="text-muted-foreground">Nieuwsbrief</span>
@@ -1452,7 +1457,7 @@ export default function Dashboard() {
           <DialogHeader>
             <DialogTitle className="text-2xl font-display flex items-center gap-2.5">
               <Briefcase className="w-6 h-6 text-accent" />
-              <span>Alle Beschikbare Posities in Steenwijkerland</span>
+              <span>Alle Beschikbare Posities in {party.municipalityName}</span>
             </DialogTitle>
             <DialogDescription>
               Overzicht van alle wijken en kernen die nog een vertegenwoordiger zoeken, plus openstaande vrijwilligersfuncties.
@@ -1685,7 +1690,7 @@ export default function Dashboard() {
               <span>Account definitief verwijderen?</span>
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground pt-1">
-              Weet u zeker dat u uw account bij Onafhankelijk Steenwijkerland wilt opzeggen en verwijderen?
+              Weet u zeker dat u uw account bij {party.partyName} wilt opzeggen en verwijderen?
             </DialogDescription>
           </DialogHeader>
 
@@ -1845,7 +1850,7 @@ export default function Dashboard() {
               Veilige Stripe Betaalomgeving
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground pt-1">
-              Jaarlijkse lidmaatschapscontributie Onafhankelijk Steenwijkerland
+              Jaarlijkse lidmaatschapscontributie {party.partyName}
             </DialogDescription>
           </DialogHeader>
 

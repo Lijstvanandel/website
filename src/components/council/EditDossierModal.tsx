@@ -17,7 +17,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import type { Dossier } from "@/types/dossier";
-import { WIJKEN_EN_KERNEN } from "@/data/wijken";
+import { useDynamicWijken } from "@/hooks/useDynamicWijken";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface EditDossierModalProps {
   isOpen: boolean;
@@ -71,6 +72,8 @@ export const EditDossierModal: React.FC<EditDossierModalProps> = ({
   onUpdated,
   onDeleted,
 }) => {
+  const { settings: party } = usePartySettings();
+  const { wijken, stadswijken, dorpenEnKernen, overig } = useDynamicWijken();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("Gemeenteraad & Beleid");
@@ -157,7 +160,7 @@ export const EditDossierModal: React.FC<EditDossierModalProps> = ({
 
     setIsSubmitting(true);
     try {
-      const selectedWijk = WIJKEN_EN_KERNEN.find((w) => w.slug === wijkSlug);
+      const selectedWijk = wijken.find((w) => w.slug === wijkSlug);
       const token = localStorage.getItem("auth_token") || localStorage.getItem("token");
       const res = await fetch(`/api/council/dossiers/${encodeURIComponent(dossier.slug || dossier.id)}`, {
         method: "PUT",
@@ -303,21 +306,34 @@ export const EditDossierModal: React.FC<EditDossierModalProps> = ({
               onChange={(e) => setWijkSlug(e.target.value)}
               className="w-full h-9 rounded-xl border border-input bg-background px-3 text-xs text-foreground focus:outline-hidden focus:ring-1 focus:ring-ring"
             >
-              <option value="">Geen / Gemeentebreed (Algemeen)</option>
-              <optgroup label="Stadswijken Steenwijk">
-                {WIJKEN_EN_KERNEN.filter((w) => w.type === "Wijk").map((w) => (
-                  <option key={w.slug} value={w.slug}>
-                    {w.naam}
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="Kernen & Dorpen">
-                {WIJKEN_EN_KERNEN.filter((w) => w.type === "Kern").map((w) => (
-                  <option key={w.slug} value={w.slug}>
-                    {w.naam}
-                  </option>
-                ))}
-              </optgroup>
+              <option value="">Geen / Gemeentebreed ({party.municipalityName})</option>
+              {stadswijken.length > 0 && (
+                <optgroup label={`Wijken (${party.mapCenterName || party.municipalityName})`}>
+                  {stadswijken.map((w) => (
+                    <option key={w.slug} value={w.slug}>
+                      {w.naam}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {dorpenEnKernen.length > 0 && (
+                <optgroup label="Dorpen & Kernen">
+                  {dorpenEnKernen.map((w) => (
+                    <option key={w.slug} value={w.slug}>
+                      {w.naam}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {overig.length > 0 && (
+                <optgroup label="Overige gebieden">
+                  {overig.map((w) => (
+                    <option key={w.slug} value={w.slug}>
+                      {w.naam}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </div>
 
@@ -511,7 +527,7 @@ export const EditDossierModal: React.FC<EditDossierModalProps> = ({
                     handleAddTag();
                   }
                 }}
-                placeholder="Nieuwe hashtag (bijv. Woningbouw, Steenwijk)..."
+                placeholder={`Nieuwe hashtag (bijv. Woningbouw, ${party.mapCenterName || party.municipalityName})...`}
                 className="text-xs rounded-xl flex-1"
               />
               <Button
@@ -535,7 +551,7 @@ export const EditDossierModal: React.FC<EditDossierModalProps> = ({
                 "Raadsvoorstel",
                 "Participatie",
                 "Financiën",
-                "Steenwijk",
+                party.mapCenterName || party.municipalityName,
                 "Kernen",
               ].map((sug) => (
                 <button

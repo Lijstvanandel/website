@@ -45,12 +45,14 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface StellingenManagerProps {
   token: string | null;
 }
 
 export function StellingenManager({ token }: StellingenManagerProps) {
+  const { settings: party } = usePartySettings();
   const [stellingen, setStellingen] = useState<StellingItem[]>([]);
   const [qrLocations, setQrLocations] = useState<QrLocation[]>([]);
   const [submissions, setSubmissions] = useState<StellingSubmission[]>([]);
@@ -1181,7 +1183,7 @@ export function StellingenManager({ token }: StellingenManagerProps) {
                       </div>
                       <div className="text-xs text-muted-foreground flex items-center gap-1 mt-0.5">
                         <MapPin className="w-3 h-3 text-accent" />
-                        <span>{rem.qrLocationName || rem.city || "Steenwijkerland"}</span>
+                        <span>{rem.qrLocationName || rem.city || party.municipalityName}</span>
                       </div>
                     </div>
                     <div className="text-right">
@@ -1233,7 +1235,7 @@ export function StellingenManager({ token }: StellingenManagerProps) {
               </label>
               <Input
                 required
-                placeholder="Bijv. Voorrang voor eigen inwoners bij nieuwbouw in Steenwijkerland"
+                placeholder={`Bijv. Voorrang voor eigen inwoners bij nieuwbouw in ${party.municipalityName}`}
                 value={formTitle}
                 onChange={(e) => setFormTitle(e.target.value)}
               />

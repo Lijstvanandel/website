@@ -31,6 +31,7 @@ export interface PublicPartySettings {
   heroStats: HeroStatItem[];
   contactEmail: string;
   postalAddress: string;
+  kvkNumber: string;
   facebookUrl: string;
   instagramUrl: string;
   primaryColor: string;
@@ -306,6 +307,7 @@ export function getDefaultPartySettings(): PublicPartySettings {
     heroStats: isOslEnv ? [...OSL_DEFAULT_HERO_STATS] : [...PARTNER_DEFAULT_HERO_STATS],
     contactEmail,
     postalAddress: (process.env.PARTY_ADDRESS || (isOslEnv ? "Vendelweg 1, 8331 XE Steenwijk" : "")).trim(),
+    kvkNumber: (process.env.PARTY_KVK_NUMBER || "").trim(),
     facebookUrl: isOslEnv ? "https://www.facebook.com/onafhankelijksteenwijkerland" : "",
     instagramUrl: isOslEnv ? "https://www.instagram.com/onafhankelijksteenwijkerland" : "",
     primaryColor: DEFAULT_HEX_PRIMARY,
@@ -431,6 +433,7 @@ export function getEffectivePartySettings(): PublicPartySettings {
           ? defaults.postalAddress
           : ""
     ).trim(),
+    kvkNumber: (stored.kvkNumber !== undefined ? stored.kvkNumber : defaults.kvkNumber).trim(),
     facebookUrl: (
       stored.facebookUrl !== undefined
         ? stored.facebookUrl

@@ -27,12 +27,15 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { PodcastItem } from "@/types/podcast";
-import { WIJKEN_EN_KERNEN } from "@/data/wijken";
-import { DEFAULT_FRACTIELEDEN } from "@/data/fractieleden";
+import { useDynamicWijken } from "@/hooks/useDynamicWijken";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 export function PodcastManager() {
   const { token } = useAuth();
+  const { settings: party } = usePartySettings();
+  const { wijken, stadswijken, dorpenEnKernen, overig } = useDynamicWijken();
+  const [fractieleden, setFractieleden] = useState<{ id: string; name: string; role?: string }[]>([]);
   const [podcasts, setPodcasts] = useState<PodcastItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -46,8 +49,8 @@ export function PodcastManager() {
   const [wijkSlug, setWijkSlug] = useState("");
   const [duration, setDuration] = useState("");
   const [date, setDate] = useState("");
-  const [author, setAuthor] = useState("Sammy van Andel");
-  const [authorId, setAuthorId] = useState("1");
+  const [author, setAuthor] = useState("");
+  const [authorId, setAuthorId] = useState("");
   const [spotifyUrl, setSpotifyUrl] = useState("");
   const [appleUrl, setAppleUrl] = useState("");
 
@@ -67,9 +70,6 @@ export function PodcastManager() {
   // Audio player preview in dashboard
   const [previewPlayingId, setPreviewPlayingId] = useState<string | null>(null);
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
-
-  const wijkenInSteenwijk = WIJKEN_EN_KERNEN.filter((w) => w.type === "Wijk");
-  const kernenInSteenwijkerland = WIJKEN_EN_KERNEN.filter((w) => w.type === "Kern");
 
   const defaultCategories = [
     "Fractie Gesprek",
@@ -110,6 +110,12 @@ export function PodcastManager() {
 
   useEffect(() => {
     fetchPodcasts();
+    fetch("/api/fractieleden")
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (Array.isArray(data)) setFractieleden(data);
+      })
+      .catch(() => {});
   }, [fetchPodcasts]);
 
   const resetForm = () => {
@@ -121,8 +127,8 @@ export function PodcastManager() {
     setWijkSlug("");
     setDuration("");
     setDate(new Date().toISOString().split("T")[0]);
-    setAuthor("Sammy van Andel");
-    setAuthorId("1");
+    setAuthor(party.partyName);
+    setAuthorId("");
     setSpotifyUrl("");
     setAppleUrl("");
     setThumbnailFile(null);
@@ -149,7 +155,7 @@ export function PodcastManager() {
     setWijkSlug(item.wijkSlug || "");
     setDuration(item.duration || "");
     setDate(item.date || new Date().toISOString().split("T")[0]);
-    setAuthor(item.author || "Sammy van Andel");
+    setAuthor(item.author || party.partyName);
     setAuthorId(item.authorId || "");
     setSpotifyUrl(item.spotifyUrl || "");
     setAppleUrl(item.appleUrl || "");
@@ -186,7 +192,7 @@ export function PodcastManager() {
     }
 
     const finalCategory = category === "other" ? (customCategory.trim() || "Algemeen") : category;
-    const selectedWijk = WIJKEN_EN_KERNEN.find((w) => w.slug === wijkSlug);
+    const selectedWijk = wijken.find((w) => w.slug === wijkSlug);
 
     const formData = new FormData();
     formData.append("title", title.trim());
@@ -196,7 +202,7 @@ export function PodcastManager() {
     formData.append("wijkNaam", selectedWijk ? selectedWijk.naam : "");
     formData.append("duration", duration.trim());
     formData.append("date", date || new Date().toISOString().split("T")[0]);
-    formData.append("author", author.trim());
+    formData.append("author", (author || party.partyName).trim());
     formData.append("authorId", authorId);
     formData.append("spotifyUrl", spotifyUrl.trim());
     formData.append("appleUrl", appleUrl.trim());
@@ -312,11 +318,11 @@ export function PodcastManager() {
               Podcast Beheer
             </div>
             <h2 className="text-2xl md:text-3xl font-display text-foreground">
-              Podcasts van Onafhankelijk Steenwijkerland
+              Podcasts van {party.partyName}
             </h2>
             <p className="text-xs md:text-sm text-muted-foreground mt-1 max-w-2xl">
               Beheer hier zelfstandige podcastafleveringen. Afleveringen worden overzichtelijk gepresenteerd op{" "}
-              <strong className="text-foreground">/nieuws</strong> in het specifieke podcastvak onder 'Onafhankelijk Steenwijkerland in het nieuws'.
+              <strong className="text-foreground">/nieuws</strong> in het specifieke podcastvak onder &apos;{party.partyName} in het nieuws&apos;.
             </p>
           </div>
 
@@ -375,7 +381,7 @@ export function PodcastManager() {
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Bijv. Stem van Steenwijkerland: Wonen en Starters"
+                placeholder={`Bijv. Stem van ${party.municipalityName}: Wonen en Starters`}
                 className="text-xs"
               />
             </div>
@@ -442,21 +448,34 @@ export function PodcastManager() {
                   onChange={(e) => setWijkSlug(e.target.value)}
                   className="w-full h-9 px-3 rounded-md border border-input bg-background text-xs"
                 >
-                  <option value="">Geen wijk / Algemeen Steenwijkerland</option>
-                  <optgroup label="Wijken in Steenwijk">
-                    {wijkenInSteenwijk.map((w) => (
-                      <option key={w.slug} value={w.slug}>
-                        {w.naam}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="Kernen in Steenwijkerland">
-                    {kernenInSteenwijkerland.map((w) => (
-                      <option key={w.slug} value={w.slug}>
-                        {w.naam}
-                      </option>
-                    ))}
-                  </optgroup>
+                  <option value="">Geen wijk / Algemeen {party.municipalityName}</option>
+                  {stadswijken.length > 0 && (
+                    <optgroup label={`Wijken in ${party.mapCenterName || party.municipalityName}`}>
+                      {stadswijken.map((w) => (
+                        <option key={w.slug} value={w.slug}>
+                          {w.naam}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {dorpenEnKernen.length > 0 && (
+                    <optgroup label={`Dorpen & Kernen in ${party.municipalityName}`}>
+                      {dorpenEnKernen.map((w) => (
+                        <option key={w.slug} value={w.slug}>
+                          {w.naam}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {overig.length > 0 && (
+                    <optgroup label="Overige gebieden">
+                      {overig.map((w) => (
+                        <option key={w.slug} value={w.slug}>
+                          {w.naam}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
               </div>
             </div>
@@ -601,14 +620,14 @@ export function PodcastManager() {
                 onChange={(e) => {
                   const val = e.target.value;
                   setAuthorId(val);
-                  const member = DEFAULT_FRACTIELEDEN.find((m) => String(m.id) === val);
+                  const member = fractieleden.find((m) => String(m.id) === val);
                   if (member) setAuthor(member.name);
-                  else if (!val) setAuthor("Onafhankelijk Steenwijkerland");
+                  else if (!val) setAuthor(party.partyName);
                 }}
                 className="w-full h-9 px-3 rounded-md border border-input bg-background text-xs mb-1.5"
               >
-                <option value="">Onafhankelijk Steenwijkerland (Algemeen)</option>
-                {DEFAULT_FRACTIELEDEN.map((m) => (
+                <option value="">{party.partyName} (Algemeen)</option>
+                {fractieleden.map((m) => (
                   <option key={m.id} value={String(m.id)}>
                     {m.name} ({m.role || "Fractielid"})
                   </option>
@@ -790,7 +809,7 @@ export function PodcastManager() {
                             })}
                           </span>
                           <span>•</span>
-                          <span>{item.author || "Onafhankelijk Steenwijkerland"}</span>
+                          <span>{item.author || party.partyName}</span>
                           <span>•</span>
                           <span className="flex items-center gap-1 font-mono font-medium text-foreground">
                             <Eye className="w-3 h-3 text-accent" />

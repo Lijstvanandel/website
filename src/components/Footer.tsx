@@ -10,7 +10,7 @@ import { usePartySettings } from "@/context/PartySettingsContext";
 
 export const Footer = () => {
   const features = useFeatureFlags();
-  const { settings: party } = usePartySettings();
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const socials = [
     ...(party.facebookUrl ? [{ icon: Facebook, label: "Facebook", href: party.facebookUrl }] : []),
     ...(party.instagramUrl ? [{ icon: Instagram, label: "Instagram", href: party.instagramUrl }] : []),
@@ -88,7 +88,7 @@ export const Footer = () => {
                   className="hidden dark:block h-20 sm:h-24 lg:h-28 w-auto max-w-[240px] object-contain shrink-0 transition-transform duration-300 group-hover:scale-[1.02]"
                 />
               </>
-            ) : (
+            ) : isDefaultOsl ? (
               <>
                 <img
                   src="/assets/osl-logo-light-480.webp?v=osl5"
@@ -129,6 +129,15 @@ export const Footer = () => {
                   className="hidden dark:block h-24 sm:h-28 lg:h-32 w-auto max-w-full object-contain shrink-0 transition-transform duration-300 group-hover:scale-[1.02]"
                 />
               </>
+            ) : (
+              <div className="inline-flex flex-col border-l-2 border-accent pl-3 py-1">
+                <span className="font-display text-2xl font-bold tracking-tight text-foreground leading-none">
+                  {party.partyName}
+                </span>
+                <span className="text-[11px] uppercase tracking-widest text-accent mt-1">
+                  Gemeente {party.municipalityName}
+                </span>
+              </div>
             )}
           </Link>
           <p className="text-sm text-muted-foreground leading-relaxed">
@@ -164,19 +173,28 @@ export const Footer = () => {
 
         <div>
           <h4 className="font-display text-lg text-accent mb-3">Gemeente & Steun</h4>
-          <p className="text-sm text-muted-foreground leading-relaxed mb-4">
-            Gemeente {party.municipalityName}<br />
-            {party.postalAddress}<br />
+          <div className="text-sm text-muted-foreground leading-relaxed mb-4 space-y-1">
+            <p>Gemeente {party.municipalityName}</p>
+            {party.postalAddress && <p>{party.postalAddress}</p>}
             {party.contactEmail && (
-              <>
+              <p>
                 <a href={`mailto:${party.contactEmail}`} className="hover:text-accent transition-colors">
                   {party.contactEmail}
                 </a>
-                <br />
-              </>
+              </p>
             )}
-            <span className="text-xs text-muted-foreground/80">Fractiekamer {party.partyName}</span>
-          </p>
+            {party.kvkNumber && (
+              <p className="text-xs text-muted-foreground/90">
+                KvK: <span className="font-mono tabular-nums text-foreground/90">{party.kvkNumber}</span>
+              </p>
+            )}
+            {party.donationIban && (
+              <p className="text-xs text-muted-foreground/90">
+                IBAN: <span className="font-mono tabular-nums text-foreground/90">{party.donationIban}</span>
+              </p>
+            )}
+            <p className="text-xs text-muted-foreground/80 pt-0.5">Fractiekamer {party.partyName}</p>
+          </div>
 
           <div className="pt-2 border-t border-accent/20">
             <Link to="/doneren" className="inline-block w-full">

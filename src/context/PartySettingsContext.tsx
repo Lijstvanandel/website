@@ -27,6 +27,7 @@ export interface PublicPartySettings {
   heroStats: HeroStatItem[];
   contactEmail: string;
   postalAddress: string;
+  kvkNumber: string;
   facebookUrl: string;
   instagramUrl: string;
   primaryColor: string;
@@ -78,6 +79,7 @@ export const DEFAULT_PARTY_SETTINGS: PublicPartySettings = {
   ],
   contactEmail: "info@onafhankelijksteenwijkerland.nl",
   postalAddress: "Vendelweg 1, 8331 XE Steenwijk",
+  kvkNumber: "",
   facebookUrl: "https://www.facebook.com/onafhankelijksteenwijkerland",
   instagramUrl: "https://www.instagram.com/onafhankelijksteenwijkerland",
   primaryColor: DEFAULT_HEX_PRIMARY,
@@ -293,6 +295,7 @@ export const PartySettingsProvider: React.FC<{ children: React.ReactNode }> = ({
         applyPartyThemeTokens(merged);
         try {
           window.localStorage.setItem(CACHE_KEY, JSON.stringify(merged));
+          window.dispatchEvent(new Event("party-settings-updated"));
         } catch {
           // ignore quota error
         }

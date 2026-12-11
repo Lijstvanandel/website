@@ -56,6 +56,7 @@ import {
 import { toast } from "sonner";
 import { BelafsprakenManager } from "@/components/BelafsprakenManager";
 import { BestuurManager } from "@/components/admin/BestuurManager";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 export interface ChairmanMeeting {
   id: string;
@@ -235,6 +236,11 @@ interface Props {
 }
 
 export function ChairmanManager({ token, currentUser, headers }: Props) {
+  const { settings: party, isDefaultOsl } = usePartySettings();
+  const partyEmailDomain =
+    (party.contactEmail && party.contactEmail.includes("@") ? party.contactEmail.split("@")[1] : "") ||
+    (typeof window !== "undefined" ? window.location.hostname : "partij.nl");
+  const defaultPlace = party.mapCenterName || party.municipalityName;
   const [activeSubTab, setActiveSubTab] = useState<
     "overzicht" | "vergaderingen" | "fractie" | "commissies" | "jaarcyclus" | "integriteit" | "netwerk" | "bestuur"
   >("overzicht");
@@ -282,31 +288,31 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
   });
 
   const [isCoffeeModalOpen, setIsCoffeeModalOpen] = useState(false);
-  const [coffeeForm, setCoffeeForm] = useState<Partial<CoffeeChat>>({
+  const [coffeeForm, setCoffeeForm] = useState<Partial<CoffeeChat>>(() => ({
     date: new Date().toISOString().split("T")[0],
-    location: "Fractiekamer / Steenwijk",
+    location: `Fractiekamer / ${defaultPlace}`,
     topics: "",
     conclusions: "",
     actionAgreed: ""
-  });
+  }));
 
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
-  const [attendanceForm, setAttendanceForm] = useState<Partial<FractieAttendance>>({
+  const [attendanceForm, setAttendanceForm] = useState<Partial<FractieAttendance>>(() => ({
     date: new Date().toISOString().split("T")[0],
-    attendee: "Sammy van Andel (Partijvoorzitter)",
+    attendee: currentUser?.fullName ? `${currentUser.fullName} (Partijvoorzitter)` : "Partijvoorzitter",
     keyTopics: "",
     alignmentNotes: "",
     nextDate: ""
-  });
+  }));
 
   const [isSignalModalOpen, setIsSignalModalOpen] = useState(false);
-  const [signalForm, setSignalForm] = useState<Partial<CommunitySignal>>({
-    location: "Steenwijk",
+  const [signalForm, setSignalForm] = useState<Partial<CommunitySignal>>(() => ({
+    location: defaultPlace,
     topic: "",
     source: "Inwonergesprek",
     status: "nieuw",
     followUp: ""
-  });
+  }));
 
   const [isCommitteeModalOpen, setIsCommitteeModalOpen] = useState(false);
   const [editingCommittee, setEditingCommittee] = useState<ChairmanCommittee | null>(null);
@@ -352,34 +358,34 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
   });
 
   const [isDailyBoardModalOpen, setIsDailyBoardModalOpen] = useState(false);
-  const [dailyBoardForm, setDailyBoardForm] = useState<ChairmanDailyBoard>({
-    partyName: "Onafhankelijk Steenwijkerland",
+  const [dailyBoardForm, setDailyBoardForm] = useState<ChairmanDailyBoard>(() => ({
+    partyName: party.partyName,
     boardTitle: "Bestuur",
     boardSubtitle: "Statutaire taakverdeling en wisselwerking binnen het dagelijks bestuur conform verenigingsrecht en de WBTR.",
     status: "Bestuur Compleet & Operationeel",
     chairman: {
       roleTitle: "Partijvoorzitter",
-      name: "Sammy van Andel",
-      description: "Leidt ALV en bestuursvergaderingen, bewaakt fractierelatie via 5 instrumenten, stuurt commissies aan en is het gezicht naar buiten.",
-      email: "voorzitter@onafhankelijksteenwijkerland.nl",
+      name: isDefaultOsl ? "Sammy van Andel" : "",
+      description: "Leidt ALV en bestuursvergaderingen, bewaakt fractierelatie, stuurt commissies aan en is het gezicht naar buiten.",
+      email: `voorzitter@${partyEmailDomain}`,
       panelNote: "U bevindt zich in het Voorzitterpaneel"
     },
     secretary: {
       roleTitle: "Secretaris",
-      name: "Anja ter Horst",
+      name: isDefaultOsl ? "Anja ter Horst" : "",
       description: "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief.",
-      email: "secretariaat@onafhankelijksteenwijkerland.nl",
+      email: `secretariaat@${partyEmailDomain}`,
       panelNote: "Eigen beveiligd Secretarispaneel"
     },
     treasurer: {
       roleTitle: "Penningmeester",
-      name: "Stef Mars",
+      name: isDefaultOsl ? "Stef Mars" : "",
       description: "Beheert begroting, kasboek, contributie-inning via Stripe/SEPA, giftenregister en verantwoording naar de kascommissie.",
-      email: "penningmeester@onafhankelijksteenwijkerland.nl",
+      email: `penningmeester@${partyEmailDomain}`,
       panelNote: "Eigen beveiligd Penningmeesterpaneel"
     },
     additionalMembers: []
-  });
+  }));
 
   const [isColleagueChairModalOpen, setIsColleagueChairModalOpen] = useState(false);
   const [editingColleagueChair, setEditingColleagueChair] = useState<ColleagueChair | null>(null);
@@ -563,7 +569,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
         setIsCoffeeModalOpen(false);
         setCoffeeForm({
           date: new Date().toISOString().split("T")[0],
-          location: "Fractiekamer / Steenwijk",
+          location: `Fractiekamer / ${defaultPlace}`,
           topics: "",
           conclusions: "",
           actionAgreed: ""
@@ -613,7 +619,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
         setIsAttendanceModalOpen(false);
         setAttendanceForm({
           date: new Date().toISOString().split("T")[0],
-          attendee: "Sammy van Andel (Partijvoorzitter)",
+          attendee: currentUser?.fullName ? `${currentUser.fullName} (Partijvoorzitter)` : "Partijvoorzitter",
           keyTopics: "",
           alignmentNotes: "",
           nextDate: ""
@@ -662,7 +668,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
         toast.success("Inwonerssignaal geregistreerd");
         setIsSignalModalOpen(false);
         setSignalForm({
-          location: "Steenwijk",
+          location: defaultPlace,
           topic: "",
           source: "Inwonergesprek",
           status: "nieuw",
@@ -1014,31 +1020,31 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
   const handleOpenEditDailyBoard = () => {
     if (dailyBoard) {
       setDailyBoardForm({
-        partyName: dailyBoard.partyName || "Onafhankelijk Steenwijkerland",
+        partyName: dailyBoard.partyName || party.partyName,
         boardTitle: dailyBoard.boardTitle || "Bestuur",
         boardSubtitle: dailyBoard.boardSubtitle || "Statutaire taakverdeling en wisselwerking binnen het dagelijks bestuur conform verenigingsrecht en de WBTR.",
         status: dailyBoard.status || "Bestuur Compleet & Operationeel",
         chairman: {
           roleTitle: dailyBoard.chairman?.roleTitle || "Partijvoorzitter",
-          name: dailyBoard.chairman?.name || "Sammy van Andel",
-          description: dailyBoard.chairman?.description || "Leidt ALV en bestuursvergaderingen, bewaakt fractierelatie via 5 instrumenten, stuurt commissies aan en is het gezicht naar buiten.",
-          email: dailyBoard.chairman?.email || "voorzitter@onafhankelijksteenwijkerland.nl",
+          name: dailyBoard.chairman?.name ?? (isDefaultOsl ? "Sammy van Andel" : ""),
+          description: dailyBoard.chairman?.description || "Leidt ALV en bestuursvergaderingen, bewaakt fractierelatie, stuurt commissies aan en is het gezicht naar buiten.",
+          email: dailyBoard.chairman?.email || `voorzitter@${partyEmailDomain}`,
           phone: dailyBoard.chairman?.phone || "",
           panelNote: dailyBoard.chairman?.panelNote || "U bevindt zich in het Voorzitterpaneel"
         },
         secretary: {
           roleTitle: dailyBoard.secretary?.roleTitle || "Secretaris",
-          name: dailyBoard.secretary?.name || "Anja ter Horst",
+          name: dailyBoard.secretary?.name ?? (isDefaultOsl ? "Anja ter Horst" : ""),
           description: dailyBoard.secretary?.description || "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief.",
-          email: dailyBoard.secretary?.email || "secretariaat@onafhankelijksteenwijkerland.nl",
+          email: dailyBoard.secretary?.email || `secretariaat@${partyEmailDomain}`,
           phone: dailyBoard.secretary?.phone || "",
           panelNote: dailyBoard.secretary?.panelNote || "Eigen beveiligd Secretarispaneel"
         },
         treasurer: {
           roleTitle: dailyBoard.treasurer?.roleTitle || "Penningmeester",
-          name: dailyBoard.treasurer?.name || "Stef Mars",
+          name: dailyBoard.treasurer?.name ?? (isDefaultOsl ? "Stef Mars" : ""),
           description: dailyBoard.treasurer?.description || "Beheert begroting, kasboek, contributie-inning via Stripe/SEPA, giftenregister en verantwoording naar de kascommissie.",
-          email: dailyBoard.treasurer?.email || "penningmeester@onafhankelijksteenwijkerland.nl",
+          email: dailyBoard.treasurer?.email || `penningmeester@${partyEmailDomain}`,
           phone: dailyBoard.treasurer?.phone || "",
           panelNote: dailyBoard.treasurer?.panelNote || "Eigen beveiligd Penningmeesterpaneel"
         },
@@ -1109,13 +1115,13 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
                 <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30">
                   Partijvoorzitter & Bestuursleiding
                 </span>
-                <span className="text-xs text-muted-foreground">• Steenwijkerland</span>
+                <span className="text-xs text-muted-foreground">• {party.municipalityName}</span>
               </div>
               <h2 className="text-2xl md:text-3xl font-display font-semibold tracking-tight">
                 Voorzitterscockpit
               </h2>
               <p className="text-sm text-muted-foreground mt-1 max-w-2xl leading-relaxed">
-                Leidend orgaan voor vergaderingen, de 5 fractie-instrumenten, organisatie van het bestuur & commissies, 4-jaarcyclus, integriteitsborging en verbinding met de inwoners van Steenwijkerland.
+                Leidend orgaan voor vergaderingen, de 5 fractie-instrumenten, organisatie van het bestuur & commissies, 4-jaarcyclus, integriteitsborging en verbinding met de inwoners van {party.municipalityName}.
               </p>
             </div>
           </div>
@@ -1683,7 +1689,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
               <div className="flex items-center justify-between mb-4">
                 <h3 className="text-base font-semibold font-display flex items-center gap-2">
                   <HeartHandshake className="w-4 h-4 text-amber-600" />
-                  Recente Inwonerssignalen uit Steenwijkerland
+                  Recente Inwonerssignalen uit {party.municipalityName}
                 </h3>
                 <Button
                   size="sm"
@@ -1746,7 +1752,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
                   1. Opening & Sfeerzetting
                 </div>
                 <p className="text-xs text-muted-foreground leading-relaxed">
-                  Start met een bondig openingswoord, schets de politieke context in Steenwijkerland, noem successen van de fractie en heet nieuwe leden expliciet welkom.
+                  Start met een bondig openingswoord, schets de politieke context in {party.municipalityName}, noem successen van de fractie en heet nieuwe leden expliciet welkom.
                 </p>
               </div>
 
@@ -2440,7 +2446,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
                   De Voorzitter als Verbinder met Inwoners
                 </h3>
                 <p className="text-xs text-muted-foreground">
-                  Signalen ophalen uit de kernen (Oldemarkt, Blokzijl, Giethoorn, Steenwijk) en doorspelen naar de fractie.
+                  Signalen ophalen uit alle wijken en dorpen in {party.municipalityName} en doorspelen naar de fractie.
                 </p>
               </div>
               <Button
@@ -2504,7 +2510,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
                 <h4 className="font-semibold text-sm text-foreground flex items-center gap-2">
                   <Users className="w-4 h-4 text-amber-600" />
-                  Contacten met Collega-Voorzitters in Steenwijkerland
+                  Contacten met Collega-Voorzitters in {party.municipalityName}
                 </h4>
                 <Button
                   size="sm"
@@ -2719,7 +2725,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
                 rows={3}
                 value={meetingNotesForm.chairmanOpeningNotes}
                 onChange={(e) => setMeetingNotesForm({ ...meetingNotesForm, chairmanOpeningNotes: e.target.value })}
-                placeholder="Welkomstwoord voor leden, schetsen van politieke highlights Steenwijkerland..."
+                placeholder={`Welkomstwoord voor leden, schetsen van politieke highlights ${party.municipalityName}...`}
               />
             </div>
 
@@ -2834,7 +2840,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
           <DialogHeader>
             <DialogTitle className="font-display text-xl">Bijwonen Fractievergadering</DialogTitle>
             <DialogDescription className="text-xs">
-              Logboek bestuursafvaardiging bij de fractie voor de gemeenteraad van Steenwijkerland.
+              Logboek bestuursafvaardiging bij de fractie voor de gemeenteraad van {party.municipalityName}.
             </DialogDescription>
           </DialogHeader>
 
@@ -2908,7 +2914,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
                 <Input
                   value={signalForm.location || ""}
                   onChange={(e) => setSignalForm({ ...signalForm, location: e.target.value })}
-                  placeholder="Oldemarkt, Blokzijl, Giethoorn..."
+                  placeholder={`Bijv. ${defaultPlace}, dorp of wijk...`}
                   required
                 />
               </div>
@@ -3036,7 +3042,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
                 rows={4}
                 value={tussenbalansForm.summary || ""}
                 onChange={(e) => setTussenbalansForm({ ...tussenbalansForm, summary: e.target.value })}
-                placeholder="Hoe functioneert de fractie in Steenwijkerland? Wat zijn de sterke punten..."
+                placeholder={`Hoe functioneert de fractie in ${party.municipalityName}? Wat zijn de sterke punten...`}
               />
             </div>
 
@@ -3614,7 +3620,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
               <span>{editingColleagueChair ? "Collega-voorzitter Bewerken" : "Collega-voorzitter Toevoegen"}</span>
             </DialogTitle>
             <DialogDescription>
-              Onderhoud contacten met voorzitters van andere politieke partijen in Steenwijkerland.
+              Onderhoud contacten met voorzitters van andere politieke partijen in {party.municipalityName}.
             </DialogDescription>
           </DialogHeader>
 
@@ -3623,7 +3629,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
               <label className="text-xs font-semibold">Partij of Fractie *</label>
               <Input
                 required
-                placeholder="Bijv. BGL, VVD Steenwijkerland, CDA, CPB"
+                placeholder={`Bijv. VVD ${party.municipalityName}, CDA, lokale partij`}
                 value={colleagueChairForm.party}
                 onChange={(e) => setColleagueChairForm({ ...colleagueChairForm, party: e.target.value })}
                 className="text-xs h-9"

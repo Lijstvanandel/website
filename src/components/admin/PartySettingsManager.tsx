@@ -347,6 +347,9 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       if (data.secrets) setSecrets(data.secrets);
       await refreshPartySettings();
       await fetchWijkenList();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("party-wijken-updated"));
+      }
       toast.success(
         data.message ||
           (stepUpMode === "reset-starter"
@@ -400,6 +403,9 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       if (data.settings) setForm(data.settings);
       await refreshPartySettings();
       await fetchWijkenList();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("party-wijken-updated"));
+      }
       toast.success(data.message || "Buurtkaart en wijken bijgewerkt.");
       void loadSettings();
     } catch (err: any) {
@@ -422,6 +428,9 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       }
       toast.success(data.message || "Raadsstukken opnieuw verdeeld over wijken.");
       await fetchWijkenList();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("party-wijken-updated"));
+      }
     } catch (err: any) {
       toast.error(err?.message || "Fout bij herverdelen.");
     } finally {
@@ -444,6 +453,9 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       toast.success("Trefwoorden opgeslagen en raadsstukken direct herverdeeld.");
       setEditingWijkSlug(null);
       await fetchWijkenList();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("party-wijken-updated"));
+      }
     } catch (err: any) {
       toast.error(err?.message || "Fout bij opslaan trefwoorden.");
     } finally {
@@ -1095,9 +1107,9 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
             {/* Public contact info */}
             <div className="space-y-4">
               <div>
-                <h3 className="text-sm font-semibold text-foreground">Contact & Social Media</h3>
+                <h3 className="text-sm font-semibold text-foreground">Contact, KvK-nummer & Social Media</h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Zichtbaar in de voettekst, contactpagina en e-mails aan leden.
+                  Zichtbaar in de voettekst (samen met het donatie-IBAN hieronder), op de contactpagina en in e-mails aan leden.
                 </p>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1111,11 +1123,20 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label className="text-xs font-semibold text-foreground">Bezoek- of postadres</label>
+                  <label className="text-xs font-semibold text-foreground">Bezoek- of postadres (zichtbaar in footer)</label>
                   <Input
                     value={form.postalAddress}
                     onChange={(e) => setForm({ ...form, postalAddress: e.target.value })}
                     placeholder="Raadhuisplein 1, 7901 BP Hoogeveen"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground">KvK-nummer (zichtbaar in footer)</label>
+                  <Input
+                    value={form.kvkNumber || ""}
+                    onChange={(e) => setForm({ ...form, kvkNumber: e.target.value })}
+                    placeholder="Bijv. 12345678"
+                    className="font-mono"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -1126,7 +1147,7 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                     placeholder="https://www.facebook.com/..."
                   />
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-1.5 md:col-span-2">
                   <label className="text-xs font-semibold text-foreground">Instagram URL</label>
                   <Input
                     value={form.instagramUrl}
