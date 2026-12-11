@@ -467,7 +467,7 @@ U hoeft voor een tweede lokale politieke partij (zoals **Echt Hoogeveen**) **gee
 
 * **Huisstijl, logo's, kleuren, hero-teksten & hero-foto:** rechtstreeks instelbaar in **Admin Dashboard &rarr; Partij-instellingen**.
 * **Contactmail, bezoekadres, donatie-IBAN, Stripe & SMTP:** veilig per partij opgeslagen in de eigen versleutelde kluis (met wachtwoord- en 2FA-bevestiging).
-* **Buurtkaart, agendakaart (Leaflet) & raadsinformatiesysteem (iBabs of NotuBiz):** met één klik om te schakelen (inclusief de 24 wijken & dorpen van Gemeente Hoogeveen).
+* **Buurtkaart, agendakaart (Leaflet) & raadsinformatiesysteem (iBabs of NotuBiz):** met één klik om te schakelen (inclusief de 32 wijken & dorpen van Gemeente Hoogeveen).
 * **Schone start zonder OSL-inhoud:** zet `PARTY_SEED_MODE=blank` in het `.env`-bestand van de nieuwe partij (of gebruik de knop **"Schone start uitvoeren"** onder *Partij-instellingen*). De website start dan volledig schoon met maximaal 1 neutraal start-raadslid (zonder foto) en 1 welkomstbericht.
 
 #### Stap 2: Gescheiden mappen en opslag aanmaken voor Partij 2

@@ -9,7 +9,7 @@ import { BelafspraakDialog } from "@/components/BelafspraakDialog";
 import { HeroBuurtkaart } from "@/components/HeroBuurtkaart";
 import { WijkItem } from "@/types/wijk";
 import { BUURTKAART_WIJKEN, LEGACY_SLUG_MAP } from "@/data/defaultWijken";
-import { HOOGEVEEN_WIJKEN_PRESET } from "@/data/hoogeveenMapData";
+import { HOOGEVEEN_WIJKEN_PRESET, HOOGEVEEN_LEGACY_SLUG_MAP } from "@/data/hoogeveenMapData";
 import { usePartySettings } from "@/context/PartySettingsContext";
 import { format, parseISO } from "date-fns";
 import { nl } from "date-fns/locale";
@@ -35,7 +35,7 @@ const normalizeSlug = (s: string): string => {
     .replace(/[,]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return LEGACY_SLUG_MAP[clean] || clean;
+  return LEGACY_SLUG_MAP[clean] || HOOGEVEEN_LEGACY_SLUG_MAP[clean] || clean;
 };
 
 const DEFAULT_FRACTIELEDEN = [

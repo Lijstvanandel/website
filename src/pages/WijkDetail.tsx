@@ -54,7 +54,7 @@ import { useAuth } from "@/context/AuthContext";
 import { usePartySettings } from "@/context/PartySettingsContext";
 import { getSubdossierClientThumbnail } from "@/lib/dossierClientUtils";
 import { BUURTKAART_WIJKEN, LEGACY_SLUG_MAP } from "@/data/defaultWijken";
-import { HOOGEVEEN_WIJKEN_PRESET } from "@/data/hoogeveenMapData";
+import { HOOGEVEEN_WIJKEN_PRESET, HOOGEVEEN_LEGACY_SLUG_MAP } from "@/data/hoogeveenMapData";
 import { FormattedMathText } from "@/utils/mathRenderer";
 import { getVideoThumbnail } from "@/lib/videoUtils";
 import { buildCanonicalUrl, stripHtmlForMeta, updateClientSeoHead } from "@/lib/seoHead";
@@ -125,7 +125,7 @@ const WijkDetail = () => {
   const initialWijk = useMemo<WijkItem | null>(() => {
     if (!slug) return null;
     const cleanSlug = slug.toLowerCase();
-    const mapped = LEGACY_SLUG_MAP[cleanSlug] || cleanSlug;
+    const mapped = LEGACY_SLUG_MAP[cleanSlug] || HOOGEVEEN_LEGACY_SLUG_MAP[cleanSlug] || cleanSlug;
 
     const hoogeveenMatch = HOOGEVEEN_WIJKEN_PRESET.find(
       (w) => w.slug.toLowerCase() === mapped || w.slug.toLowerCase() === cleanSlug

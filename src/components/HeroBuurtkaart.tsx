@@ -81,7 +81,7 @@ export const HeroBuurtkaart: React.FC<HeroBuurtkaartProps> = ({ onWijkHover }) =
               <title>{`Buurtkaart Gemeente ${municipalityLabel} - ${settings.partyName}`}</title>
               <desc>
                 {isHoogeveen
-                  ? "Interactieve kaart met alle wijken en dorpen van de gemeente Hoogeveen: Centrum, Wolfsbos, Krakeel, Erflanden, Schutlanden, Hollandscheveld, Elim, Nieuwlande, Noordscheschut, Pesse, Stuifzand, Tiendeveen, Nieuweroord, Fluitenberg en Nieuw Moscou."
+                  ? "Interactieve kaart met alle 32 wijken, buurten en dorpen van de gemeente Hoogeveen: Alteveer, Bentinckspark, Centrum, Elim, Erflanden, Fluitenberg, Grittenhof, Hollandscheveld, Industriegebied Buitenvaart, Industriegebied Noord, Industriegebied Toldijk, Kattouw, Kinholt, Krakeel, Nieuweroord, Nieuwlande, Nijstad, Noord, Noordscheschut, Oost, Pesse, Schoonvelde, Schutlanden, Steenbergerweiden, Stuifzand, Tiendeveen, Trasselt, Venesluis, West, Wolfsbos, Zuid en Zuideropgaande Nieuw Moscou."
                   : "Kaart met alle wijken en kernen van Steenwijkerland: Steenwijk, Blokzijl, Giethoorn, Vollenhove, Oldemarkt, Tuk, Willemsoord, Kuinre, Wanneperveen, Sint Jansklooster en omgeving."}
               </desc>
               <g>
@@ -139,6 +139,22 @@ export const HeroBuurtkaart: React.FC<HeroBuurtkaartProps> = ({ onWijkHover }) =
                     </path>
                   );
                 })}
+
+                {hoveredName &&
+                  activePaths
+                    .filter((b) => b.name === hoveredName)
+                    .map((buurt) => (
+                      <path
+                        key={`hover-outline-${buurt.id}`}
+                        d={buurt.d}
+                        stroke={accentStroke}
+                        strokeWidth={3}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        fill="none"
+                        pointerEvents="none"
+                      />
+                    ))}
               </g>
             </svg>
           </div>

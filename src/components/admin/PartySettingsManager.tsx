@@ -1475,7 +1475,7 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                   className="text-xs gap-1.5"
                 >
                   {applyingPreset ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MapPin className="w-3.5 h-3.5" />}
-                  Laad Hoogeveen (24 wijken & dorpen)
+                  Laad Hoogeveen (32 wijken & dorpen)
                 </Button>
                 <Button
                   type="button"

@@ -34,6 +34,7 @@ import {
 import { resetDatabaseToCleanPartyStarter } from "../dbStore.js";
 import { clearAllToezeggingenFromDb } from "../toezeggingenService.js";
 import { BUURTKAART_43_WIJKEN } from "../../data/defaultWijken.js";
+import { HOOGEVEEN_LEGACY_SLUG_MAP } from "../../data/hoogeveenMapData.js";
 
 function escapeHtml(raw: string): string {
   return String(raw || "")
@@ -555,11 +556,36 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
           if (!Array.isArray(cur.keywords) || cur.keywords.length === 0) {
             cur.keywords = rec.keywords;
           }
+          if (rec.svgPath) {
+            cur.svgPath = rec.svgPath;
+          }
         }
       });
       db.wijken = Array.from(bySlug.values());
     } else {
-      db.wijken = presetRecords;
+      // Preserve existing uploaded media/content if upgrading from an earlier preset of the same municipality
+      const existingByCanonicalSlug = new Map<string, any>();
+      existingWijken.forEach((w) => {
+        if (!w?.slug) return;
+        const rawKey = String(w.slug).toLowerCase();
+        existingByCanonicalSlug.set(rawKey, w);
+        const mappedKey = HOOGEVEEN_LEGACY_SLUG_MAP[rawKey];
+        if (mappedKey && !existingByCanonicalSlug.has(mappedKey)) {
+          existingByCanonicalSlug.set(mappedKey, w);
+        }
+      });
+      db.wijken = presetRecords.map((rec) => {
+        const prev = existingByCanonicalSlug.get(rec.slug.toLowerCase());
+        if (!prev) return rec;
+        return {
+          ...rec,
+          ...(prev.bannerUrl ? { bannerUrl: prev.bannerUrl } : {}),
+          ...(prev.heroBannerUrl ? { heroBannerUrl: prev.heroBannerUrl } : {}),
+          ...(prev.vertegenwoordiger ? { vertegenwoordiger: prev.vertegenwoordiger } : {}),
+          ...(Array.isArray(prev.speerpunten) && prev.speerpunten.length > 0 ? { speerpunten: prev.speerpunten } : {}),
+          ...(Array.isArray(prev.videos) && prev.videos.length > 0 ? { videos: prev.videos } : {}),
+        };
+      });
     }
 
     const dist = redistributeCouncilTopicsToWijken(db);

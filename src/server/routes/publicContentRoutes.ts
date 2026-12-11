@@ -17,6 +17,7 @@ import {
 } from "../videoThumbnailService.js";
 import { DEFAULT_FRACTIELEDEN } from "../../data/fractieleden.js";
 import { syncWijkenWithBuurtkaart, LEGACY_SLUG_MAP } from "../../data/defaultWijken.js";
+import { HOOGEVEEN_LEGACY_SLUG_MAP } from "../../data/hoogeveenMapData.js";
 import { DEFAULT_SPEERPUNTEN } from "../../data/defaultSpeerpunten.js";
 import { hoofdstukken } from "../../data/partijprogramma.js";
 import { getPublicSiteSnapshot, invalidatePublicSiteSnapshot } from "../siteSnapshotCache.js";
@@ -1571,8 +1572,12 @@ export function createPublicContentRouter(ctx: ServerRouteContext): express.Rout
   router.get("/api/wijken/:slug", (req, res) => {
     const snap = getPublicSiteSnapshot(getDb);
     const rawSlug = req.params.slug.toLowerCase();
-    const slug = LEGACY_SLUG_MAP[rawSlug] || rawSlug;
-    const wijk = (snap.wijken || []).find((w: any) => w.slug.toLowerCase() === slug || w.slug.toLowerCase() === rawSlug);
+    const slug = LEGACY_SLUG_MAP[rawSlug] || HOOGEVEEN_LEGACY_SLUG_MAP[rawSlug] || rawSlug;
+    const wijk = (snap.wijken || []).find((w: any) => {
+      const wSlug = String(w.slug || "").toLowerCase();
+      const mappedWSlug = HOOGEVEEN_LEGACY_SLUG_MAP[wSlug] || wSlug;
+      return wSlug === slug || wSlug === rawSlug || mappedWSlug === slug;
+    });
     if (!wijk) {
       return res.status(404).json({ error: "Wijk of kern niet gevonden" });
     }
@@ -1612,10 +1617,12 @@ export function createPublicContentRouter(ctx: ServerRouteContext): express.Rout
   router.put("/api/admin/wijken/:slug", requireAuth, requireAdmin, (req: any, res: any) => {
     const db = getDb();
     const rawSlug = req.params.slug.toLowerCase();
-    const slug = LEGACY_SLUG_MAP[rawSlug] || rawSlug;
-    const wijkIndex = (db.wijken || []).findIndex(
-      (w: any) => w.slug.toLowerCase() === slug || w.slug.toLowerCase() === rawSlug
-    );
+    const slug = LEGACY_SLUG_MAP[rawSlug] || HOOGEVEEN_LEGACY_SLUG_MAP[rawSlug] || rawSlug;
+    const wijkIndex = (db.wijken || []).findIndex((w: any) => {
+      const wSlug = String(w.slug || "").toLowerCase();
+      const mappedWSlug = HOOGEVEEN_LEGACY_SLUG_MAP[wSlug] || wSlug;
+      return wSlug === slug || wSlug === rawSlug || mappedWSlug === slug;
+    });
 
     if (wijkIndex === -1) {
       return res.status(404).json({ error: "Wijk of kern niet gevonden" });

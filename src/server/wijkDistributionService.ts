@@ -29,6 +29,8 @@ function matchesKeyword(haystackNormalized: string, keywordRaw: string): boolean
   return regex.test(haystackNormalized);
 }
 
+const AMBIGUOUS_SINGLE_NAMES = new Set(["noord", "oost", "zuid", "west", "centrum"]);
+
 /**
  * Builds the default search keyword list for a wijk/kern record, combining
  * explicit admin-configured keywords with its name and slug parts.
@@ -41,18 +43,36 @@ export function getEffectiveWijkKeywords(wijk: any): string[] {
     if (t.length >= 3) set.add(t);
   };
 
-  addClean(wijk?.naam);
+  const explicitKeywords: string[] = [];
+  if (Array.isArray(wijk?.keywords)) {
+    wijk.keywords.forEach((kw: unknown) => {
+      if (typeof kw === "string" && kw.trim().length >= 3) {
+        explicitKeywords.push(kw.trim());
+      }
+    });
+  } else if (typeof wijk?.keywords === "string") {
+    wijk.keywords.split(/[,;\n]+/).forEach((kw: string) => {
+      if (kw.trim().length >= 3) {
+        explicitKeywords.push(kw.trim());
+      }
+    });
+  }
+
+  const normalizedName = typeof wijk?.naam === "string" ? normalizeSearchText(wijk.naam) : "";
+  if (normalizedName && !(AMBIGUOUS_SINGLE_NAMES.has(normalizedName) && explicitKeywords.length > 0)) {
+    addClean(wijk?.naam);
+  }
   if (typeof wijk?.naam === "string" && wijk.naam.includes("&")) {
-    wijk.naam.split("&").forEach((part: string) => addClean(part));
+    wijk.naam.split("&").forEach((part: string) => {
+      if (!AMBIGUOUS_SINGLE_NAMES.has(normalizeSearchText(part))) addClean(part);
+    });
   }
   if (typeof wijk?.naam === "string" && wijk.naam.includes(",")) {
-    wijk.naam.split(",").forEach((part: string) => addClean(part));
+    wijk.naam.split(",").forEach((part: string) => {
+      if (!AMBIGUOUS_SINGLE_NAMES.has(normalizeSearchText(part))) addClean(part);
+    });
   }
-  if (Array.isArray(wijk?.keywords)) {
-    wijk.keywords.forEach((kw: unknown) => addClean(kw));
-  } else if (typeof wijk?.keywords === "string") {
-    wijk.keywords.split(/[,;\n]+/).forEach((kw: string) => addClean(kw));
-  }
+  explicitKeywords.forEach((kw) => addClean(kw));
   return Array.from(set);
 }
 

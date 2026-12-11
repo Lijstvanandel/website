@@ -258,13 +258,13 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     expect(masked.smtpPassHint).toContain("5566");
   });
 
-  it("loads Hoogeveen preset (24 wijken & dorpen) and auto-distributes NotuBiz council topics accurately", async () => {
+  it("loads Hoogeveen preset (32 wijken & dorpen) and auto-distributes NotuBiz council topics accurately", async () => {
     const presetRes = await requestJson(baseUrl, "POST", "/api/admin/party-settings/apply-map-preset", {
       headers: { Authorization: `Bearer ${adminToken}` },
       body: { preset: "hoogeveen", mode: "replace" },
     });
     expect(presetRes.status).toBe(200);
-    expect(presetRes.json?.wijkenCount).toBe(24);
+    expect(presetRes.json?.wijkenCount).toBe(32);
     expect(getEffectivePartySettings().mapPreset).toBe("hoogeveen");
     expect(getEffectivePartySettings().councilProvider).toBe("notubiz");
 
@@ -302,17 +302,20 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     expect(result.topicsProcessed).toBe(3);
     expect(result.topicsMatched).toBe(3);
 
-    const hoogeveenWest = db.wijken.find((w: any) => w.slug === "hoogeveen-west");
+    const hoogeveenWest = db.wijken.find((w: any) => w.slug === "west");
     const hollandscheveld = db.wijken.find((w: any) => w.slug === "hollandscheveld");
     const pesse = db.wijken.find((w: any) => w.slug === "pesse");
     const stuifzand = db.wijken.find((w: any) => w.slug === "stuifzand");
     const elim = db.wijken.find((w: any) => w.slug === "elim");
+    const centrum = db.wijken.find((w: any) => w.slug === "centrum");
 
     expect(hoogeveenWest?.councilTopicCount).toBe(1);
     expect(hollandscheveld?.councilTopicCount).toBe(1);
     expect(pesse?.councilTopicCount).toBe(1);
     expect(stuifzand?.councilTopicCount).toBe(1);
     expect(elim?.councilTopicCount).toBe(0);
+    // "winkelcentrum De Nije Nering" should not falsely trigger bare "Centrum"
+    expect(centrum?.councilTopicCount).toBe(0);
 
     expect(db.councilAgendaTopics[2].wijkSlugs).toContain("pesse");
     expect(db.councilAgendaTopics[2].wijkSlugs).toContain("stuifzand");

@@ -33,7 +33,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { BUURTKAART_43_WIJKEN, LEGACY_SLUG_MAP } from "@/data/defaultWijken";
-import { HOOGEVEEN_WIJKEN_PRESET } from "@/data/hoogeveenMapData";
+import { HOOGEVEEN_WIJKEN_PRESET, HOOGEVEEN_LEGACY_SLUG_MAP } from "@/data/hoogeveenMapData";
 import { usePartySettings } from "@/context/PartySettingsContext";
 
 const navItems = [
@@ -125,7 +125,7 @@ export const Header = () => {
         return defaultMunicipality;
       }
 
-      const mappedSlug = LEGACY_SLUG_MAP[rawSlug] || rawSlug;
+      const mappedSlug = LEGACY_SLUG_MAP[rawSlug] || HOOGEVEEN_LEGACY_SLUG_MAP[rawSlug] || rawSlug;
 
       // Check API dynamically loaded name first
       if (apiWijkenMap[mappedSlug]) return apiWijkenMap[mappedSlug];
