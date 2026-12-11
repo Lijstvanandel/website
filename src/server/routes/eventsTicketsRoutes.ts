@@ -5,6 +5,7 @@ import crypto from "crypto";
 import rateLimit from "express-rate-limit";
 import { getClientIp, verifyAntiSpamSubmission, isValidEmailStrict } from "../antiSpamService.js";
 import { invalidatePublicSiteSnapshot } from "../siteSnapshotCache.js";
+import { getEffectivePartySettings } from "../partySettingsService.js";
 import {
   getOwnSiteIdentity,
   getConfiguredPartners,
@@ -773,33 +774,38 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
     message: { error: "Te veel adreszoekopdrachten. Probeer het later opnieuw." },
   });
 
-  // Geocoding Proxy Route with Steenwijkerland Context (rate-limited + SSRF-safe)
+  // Geocoding Proxy Route with dynamic Municipality Context (rate-limited + SSRF-safe)
   router.get("/api/geocode", geocodeLimiter, async (req, res) => {
     const query = ((req.query.q as string) || "").trim();
     if (!query || query.length > 200) return res.status(400).json({ error: "Geen geldig adres opgegeven" });
 
+    const party = getEffectivePartySettings();
+    const municipality = party.municipalityName || "Steenwijkerland";
+    const fallbackLat = Number.isFinite(party.mapCenterLat) ? party.mapCenterLat : 52.7885;
+    const fallbackLng = Number.isFinite(party.mapCenterLng) ? party.mapCenterLng : 6.1172;
+
     try {
       let searchQuery = query;
       const lower = searchQuery.toLowerCase();
+      const muniLower = municipality.toLowerCase();
       if (
-        !lower.includes("steenwijk") &&
-        !lower.includes("steenwijkerland") &&
-        !lower.includes("nederland") &&
-        !lower.includes("overijssel")
+        !lower.includes(muniLower) &&
+        !lower.includes("nederland")
       ) {
-        searchQuery += ", Steenwijkerland, Nederland";
+        searchQuery += `, ${municipality}, Nederland`;
       }
 
       const nominatimUrl = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
         searchQuery
       )}&limit=1&addressdetails=1`;
 
+      const safeUaParty = party.partyName.replace(/[^A-Za-z0-9_-]/g, "") || "LokalePartij";
       const geoRes = await safeOutboundFetch(nominatimUrl, {
         allowedHosts: ["nominatim.openstreetmap.org"],
         timeoutMs: 5000,
         maxRedirects: 0,
         headers: {
-          "User-Agent": "OnafhankelijkSteenwijkerland-Portal/1.0 (info@onafhankelijksteenwijkerland.nl)",
+          "User-Agent": `${safeUaParty}-Portal/1.0 (${party.contactEmail})`,
           "Accept-Language": "nl",
         },
       });
@@ -815,8 +821,31 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
         }
       }
 
-      // Fallback: Steenwijkerland Kernen / Belangrijke locaties
+      // Fallback: Known locations for both Steenwijkerland and Hoogeveen
       const knownLocations: Record<string, [number, number]> = {
+        // Gemeente Hoogeveen
+        hoogeveen: [52.725, 6.476],
+        "de tamboer": [52.7239, 6.4776],
+        raadhuisplein: [52.7248, 6.4771],
+        hollandscheveld: [52.7072, 6.5335],
+        elim: [52.6819, 6.5789],
+        noordscheschut: [52.7219, 6.5297],
+        nieuwlande: [52.7003, 6.6094],
+        nieuweroord: [52.7425, 6.5664],
+        tiendeveen: [52.7689, 6.5442],
+        stuifzand: [52.7656, 6.4778],
+        pesse: [52.7731, 6.4533],
+        fluitenberg: [52.7436, 6.4369],
+        "nieuw moscou": [52.6719, 6.5469],
+        krakeel: [52.7347, 6.4947],
+        wolfsbos: [52.7169, 6.4867],
+        "de weide": [52.7117, 6.4714],
+        erflanden: [52.7128, 6.4539],
+        schoonvelde: [52.7131, 6.4792],
+        schutlanden: [52.7153, 6.4936],
+        venesluis: [52.7206, 6.4722],
+        bentinckspark: [52.7364, 6.4744],
+        // Gemeente Steenwijkerland
         steenwijk: [52.7885, 6.1172],
         markt: [52.7901, 6.1186],
         "de meenthe": [52.7887, 6.113],
@@ -846,22 +875,22 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
           return res.json({
             lat: coords[0],
             lng: coords[1],
-            displayName: `${query} (in de buurt van ${key}, Steenwijkerland)`,
+            displayName: `${query} (in de buurt van ${key}, ${municipality})`,
           });
         }
       }
 
-      // Default to Steenwijk center
+      // Default to configured municipality center
       return res.json({
-        lat: 52.7885,
-        lng: 6.1172,
+        lat: fallbackLat,
+        lng: fallbackLng,
         displayName: query,
         fallback: true,
       });
     } catch (err) {
       return res.json({
-        lat: 52.7885,
-        lng: 6.1172,
+        lat: fallbackLat,
+        lng: fallbackLng,
         displayName: query,
         fallback: true,
       });
@@ -2187,7 +2216,7 @@ export function createEventsTicketsRouter(ctx: ServerRouteContext): express.Rout
           ${ticket.price > 0 ? `<p style="color: #64748b; font-size: 12px; margin-top: 10px;"><em>Let op: conform de reserveringsvoorwaarden voor niet-leden geldt er geen cashback of restitutie.</em></p>` : ""}
           <p style="margin-top: 20px;">Dank voor het tijdig doorgeven. Wij hopen u bij een volgende bijeenkomst te mogen ontmoeten!</p>
           <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
-          <p style="font-size: 11px; color: #94a3b8;">Onafhankelijk Steenwijkerland (OSL) &bull; info@onafhankelijksteenwijkerland.nl</p>
+          <p style="font-size: 11px; color: #94a3b8;">${escEmailHtml(getEffectivePartySettings().partyName)} &bull; ${escEmailHtml(getEffectivePartySettings().contactEmail)}</p>
         </div>
       `;
 

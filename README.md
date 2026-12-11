@@ -461,19 +461,14 @@ Draai **elke politieke partij als een volledig geïsoleerde instantie** op dezel
 
 ### Stap-voor-stap: Partij 2 toevoegen op dezelfde VPS
 
-#### Stap 1: Eigen Git-fork aanmaken voor Partij 2 (voor huisstijl & gemeente)
+#### Stap 1: Zelfde gedeelde repository gebruiken (geen aparte fork nodig)
 
-1. Maak op GitHub een **fork** (of nieuwe private repository) aan vanaf de basisrepository, bijv. `partij-b-website`.
-2. Pas in die repository de partij-specifieke frontend-elementen aan:
-   * **Logo's & PWA-iconen:** `public/assets/`, `index.html` (`<title>`, meta-omschrijving, OpenGraph-tags), `metadata.json`.
-   * **Huisstijlkleuren:** CSS-variabelen in `src/index.css` en `tailwind.config.ts`.
-   * **Teksten, wijken/kernen & raadsinformatie-koppeling:** gemeente-specifieke pagina's/teksten in `src/pages/` en eventuele NotuBiz/iBabs koppelingen in `src/server/`.
-3. Koppel op de VPS (of lokaal) de oorspronkelijke repo als `upstream` zodat u later met één commando beveiligings- en functie-updates kunt overnemen:
-   ```bash
-   git remote add upstream <URL_VAN_HOOFDREPOSITORY>
-   # Later updates overnemen:
-   git fetch upstream && git merge upstream/main
-   ```
+U hoeft voor een tweede lokale politieke partij (zoals **Echt Hoogeveen**) **geen aparte codebase** te onderhouden. Gebruik direct dezelfde hoofdrepository zodat beveiligings- en functie-updates voor alle partijen synchroon blijven lopen:
+
+* **Huisstijl, logo's, kleuren, hero-teksten & hero-foto:** rechtstreeks instelbaar in **Admin Dashboard &rarr; Partij-instellingen**.
+* **Contactmail, bezoekadres, donatie-IBAN, Stripe & SMTP:** veilig per partij opgeslagen in de eigen versleutelde kluis (met wachtwoord- en 2FA-bevestiging).
+* **Buurtkaart, agendakaart (Leaflet) & raadsinformatiesysteem (iBabs of NotuBiz):** met één klik om te schakelen (inclusief de 24 wijken & dorpen van Gemeente Hoogeveen).
+* **Schone start zonder OSL-inhoud:** zet `PARTY_SEED_MODE=blank` in het `.env`-bestand van de nieuwe partij (of gebruik de knop **"Schone start uitvoeren"** onder *Partij-instellingen*). De website start dan volledig schoon met maximaal 1 neutraal start-raadslid (zonder foto) en 1 welkomstbericht.
 
 #### Stap 2: Gescheiden mappen en opslag aanmaken voor Partij 2
 
@@ -527,14 +522,18 @@ TWO_FACTOR_ENCRYPTION_KEY=NIEUWE_UNIEKE_2FA_HEX_SLEUTEL_VOOR_PARTIJ_B
 PRIMARY_DOMAIN=partijb.nl
 PUBLIC_BASE_URL=https://partijb.nl
 
-# 5. PARTIJ-IDENTITEIT & GOOGLE AUTHENTICATOR (2FA)
-PARTY_NAME=Lokale Partij Voorbeeld
-PARTY_SHORT_NAME=LPV
-PARTY_TAGLINE=Samen sterk voor onze gemeente
-PARTY_PORTAL_SUBTITLE=Ledenportaal Lokale Partij Voorbeeld
-PARTY_CONTACT_EMAIL=info@partijb.nl
-PARTY_ADDRESS=Dorpsstraat 1, 1234 AB Voorbeeldstad
-TWO_FACTOR_ISSUER=Lokale Partij Voorbeeld
+# 5. PARTIJ-IDENTITEIT, SCHONE START & GOOGLE AUTHENTICATOR (2FA)
+PARTY_SEED_MODE=blank
+PARTY_NAME=Echt Hoogeveen
+PARTY_SHORT_NAME=EH
+MUNICIPALITY_NAME=Hoogeveen
+MAP_PRESET=hoogeveen
+COUNCIL_PROVIDER=notubiz
+PARTY_TAGLINE=Samen sterk voor de gemeente Hoogeveen
+PARTY_PORTAL_SUBTITLE=Ledenportaal Echt Hoogeveen
+PARTY_CONTACT_EMAIL=info@echthoogeveen.nl
+PARTY_ADDRESS=Raadhuisplein 1, 7901 BP Hoogeveen
+TWO_FACTOR_ISSUER=Echt Hoogeveen
 
 # 6. EIGEN SMTP-MAILSERVER (voor nieuwsbrieven, wachtwoord vergeten & contactbevestigingen)
 SMTP_HOST=mail.partijb.nl

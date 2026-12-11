@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import { MapPin, Navigation, Calendar, Lock, CheckCircle2 } from "lucide-react";
@@ -7,6 +7,7 @@ import "leaflet/dist/leaflet.css";
 import { Button } from "@/components/ui/button";
 import { extractCity, cn } from "@/lib/utils";
 import { safeJson } from "@/lib/api";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 // Custom Leaflet DivIcon for searched / clicked address
 const searchedAddressIcon = L.divIcon({
@@ -118,8 +119,25 @@ interface AgendaMapProps {
   className?: string;
 }
 
-// Steenwijk centrum defaults
-const STEENWIJK_CENTER: [number, number] = [52.7885, 6.1172];
+function createPartyPinIcon(primaryHex: string, accentHex: string, selected = false): L.DivIcon {
+  const size = selected ? 44 : 36;
+  const safePrimary = /^#[0-9a-fA-F]{6}$/.test(primaryHex) ? primaryHex : "#143627";
+  const safeAccent = /^#[0-9a-fA-F]{6}$/.test(accentHex) ? accentHex : "#EAB308";
+  return L.divIcon({
+    className: "custom-event-marker",
+    html: `
+      <div style="transform: translate(-50%, -100%); display: flex; flex-direction: column; align-items: center;">
+        <div style="background: ${safePrimary}; width: ${size}px; height: ${size}px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); border: 2.5px solid ${safeAccent}; box-shadow: ${selected ? "0 0 10px " + safeAccent + "," : ""} 0 4px 12px rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center;">
+          <div style="transform: rotate(45deg); width: 10px; height: 10px; border-radius: 50%; background: ${safeAccent};"></div>
+        </div>
+        <div style="width: 12px; height: 4px; background: rgba(0,0,0,0.38); border-radius: 50%; margin-top: 3px; filter: blur(1px);"></div>
+      </div>
+    `,
+    iconSize: [size, size + 8],
+    iconAnchor: [0, 0],
+    popupAnchor: [0, -(size + 8)],
+  });
+}
 
 export const AgendaMap: React.FC<AgendaMapProps> = ({
   events = [],
@@ -127,15 +145,39 @@ export const AgendaMap: React.FC<AgendaMapProps> = ({
   onSelectEvent,
   className,
 }) => {
+  const { settings: party, isDefaultOsl } = usePartySettings();
+  const defaultCenter: [number, number] = useMemo(() => {
+    const lat = Number.isFinite(party.mapCenterLat) ? party.mapCenterLat : 52.7885;
+    const lng = Number.isFinite(party.mapCenterLng) ? party.mapCenterLng : 6.1172;
+    return [lat, lng];
+  }, [party.mapCenterLat, party.mapCenterLng]);
+
+  const activeEventMarkerIcon = useMemo(
+    () => (isDefaultOsl ? eventMarkerIcon : createPartyPinIcon(party.primaryColor, party.accentColor, false)),
+    [isDefaultOsl, party.primaryColor, party.accentColor]
+  );
+  const activeSelectedMarkerIcon = useMemo(
+    () => (isDefaultOsl ? selectedEventMarkerIcon : createPartyPinIcon(party.primaryColor, party.accentColor, true)),
+    [isDefaultOsl, party.primaryColor, party.accentColor]
+  );
+
   const [activeMarker, setActiveMarker] = useState<{
     lat: number;
     lng: number;
     label: string;
     isCustomClick?: boolean;
   } | null>(null);
-  const [mapCenter, setMapCenter] = useState<[number, number]>(STEENWIJK_CENTER);
+  const [mapCenter, setMapCenter] = useState<[number, number]>(defaultCenter);
   const [mapZoom, setMapZoom] = useState<number>(12);
   const [resolvedEvents, setResolvedEvents] = useState<AgendaEventLocation[]>([]);
+
+  // Automatically re-center map when party settings / municipality coordinates change
+  useEffect(() => {
+    if (!selectedEventId) {
+      setMapCenter(defaultCenter);
+      setMapZoom(12);
+    }
+  }, [defaultCenter, selectedEventId]);
 
   // Geocode an address string using server endpoint or OSM fallback
   const geocodeAddress = async (query: string): Promise<{ lat: number; lng: number; displayName: string } | null> => {
@@ -159,8 +201,9 @@ export const AgendaMap: React.FC<AgendaMapProps> = ({
     // Direct Nominatim fallback
     try {
       let q = query.trim();
-      if (!q.toLowerCase().includes("steenwijk") && !q.toLowerCase().includes("steenwijkerland")) {
-        q += ", Steenwijkerland";
+      const muni = party.municipalityName || "Steenwijkerland";
+      if (!q.toLowerCase().includes(muni.toLowerCase()) && !q.toLowerCase().includes("nederland")) {
+        q += `, ${muni}, Nederland`;
       }
       const directRes = await fetch(
         `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=1`
@@ -221,7 +264,7 @@ export const AgendaMap: React.FC<AgendaMapProps> = ({
     async function resolveAllEvents() {
       const updated: AgendaEventLocation[] = [];
       for (const ev of events) {
-        const lookupQuery = ev.city || extractCity(ev.address) || "Steenwijk";
+        const lookupQuery = ev.city || extractCity(ev.address) || party.mapCenterName || party.municipalityName;
 
         // If event already has lat/lng, keep it
         if (ev.lat && ev.lng) {
@@ -278,9 +321,9 @@ export const AgendaMap: React.FC<AgendaMapProps> = ({
     }
   }, [selectedEventId, resolvedEvents]);
 
-  // Reset to Steenwijk center
+  // Reset to configured municipality center
   const resetToCenter = () => {
-    setMapCenter(STEENWIJK_CENTER);
+    setMapCenter(defaultCenter);
     setMapZoom(12);
   };
 
@@ -293,7 +336,7 @@ export const AgendaMap: React.FC<AgendaMapProps> = ({
             <div className="text-[10px] uppercase tracking-[0.25em] text-accent font-semibold flex items-center gap-1.5 mb-1">
               <MapPin className="w-3.5 h-3.5" /> Interactieve Kaart
             </div>
-            <h3 className="font-display text-2xl text-foreground">Evenementen in Steenwijkerland</h3>
+            <h3 className="font-display text-2xl text-foreground">Evenementen in {party.municipalityName}</h3>
             <p className="text-xs text-muted-foreground mt-0.5">
               Bekijk de locaties van onze bijeenkomsten en raadsactiviteiten op de kaart.
             </p>
@@ -305,7 +348,7 @@ export const AgendaMap: React.FC<AgendaMapProps> = ({
             onClick={resetToCenter}
             className="text-xs border-accent/40 text-accent hover:bg-accent hover:text-accent-foreground"
           >
-            <Navigation className="w-3.5 h-3.5 mr-1.5" /> Centrum Steenwijk
+            <Navigation className="w-3.5 h-3.5 mr-1.5" /> Centrum {party.mapCenterName || party.municipalityName}
           </Button>
         </div>
 
@@ -320,7 +363,7 @@ export const AgendaMap: React.FC<AgendaMapProps> = ({
       {/* Leaflet Map Canvas */}
       <div className="relative w-full h-[380px] sm:h-[440px] md:h-[500px] flex-1 z-0">
         <MapContainer
-          center={STEENWIJK_CENTER}
+          center={defaultCenter}
           zoom={12}
           scrollWheelZoom={true}
           className="w-full h-full"
@@ -365,7 +408,7 @@ export const AgendaMap: React.FC<AgendaMapProps> = ({
               <Marker
                 key={ev.id}
                 position={[ev.lat, ev.lng]}
-                icon={isSelected ? selectedEventMarkerIcon : eventMarkerIcon}
+                icon={isSelected ? activeSelectedMarkerIcon : activeEventMarkerIcon}
                 zIndexOffset={isSelected ? 500 : 0}
                 eventHandlers={{
                   click: () => {
@@ -415,19 +458,27 @@ export const AgendaMap: React.FC<AgendaMapProps> = ({
       <div className="px-6 py-3 bg-secondary/30 border-t border-border flex flex-wrap items-center justify-between gap-4 text-xs text-muted-foreground">
         <div className="flex items-center gap-4">
           <span className="flex items-center gap-1.5">
-            <img
-              src="/assets/map-marker.webp?v=osl2"
-              alt=""
-              aria-hidden="true"
-              onError={(e) => {
-                (e.currentTarget as HTMLImageElement).src = "/assets/map-marker.png?v=osl2";
-              }}
-              className="w-4 h-5 object-contain shrink-0"
-            />
+            {isDefaultOsl ? (
+              <img
+                src="/assets/map-marker.webp?v=osl2"
+                alt=""
+                aria-hidden="true"
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = "/assets/map-marker.png?v=osl2";
+                }}
+                className="w-4 h-5 object-contain shrink-0"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="w-3 h-3 rounded-full border shrink-0"
+                style={{ backgroundColor: party.primaryColor, borderColor: party.accentColor }}
+              />
+            )}
             Bijeenkomsten & evenementen
           </span>
         </div>
-        <div>Gemeente Steenwijkerland • OpenStreetMap</div>
+        <div>Gemeente {party.municipalityName} • OpenStreetMap</div>
       </div>
     </div>
   );

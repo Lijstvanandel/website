@@ -1,4 +1,5 @@
 import { Mail, Instagram, Facebook, Linkedin } from "lucide-react";
+import { usePartySettings } from "@/context/PartySettingsContext";
 const silhouette = "/assets/silhouette.png";
 
 interface Steunlid {
@@ -11,37 +12,41 @@ interface Steunlid {
   socials: { instagram?: string; facebook?: string; linkedin?: string };
 }
 
-const steunfractie: Steunlid[] = [
-  {
-    id: "nico",
-    naam: "?",
-    voornaam: "?",
-    rol: "Steunfractielid",
-    img: silhouette,
-    bio: "Lid van de steunfractie van Onafhankelijk Steenwijkerland (OSL). Ondersteunt de fractie inhoudelijk en helpt bij onderzoek, dossiers en contact met inwoners.",
-    socials: { instagram: "#", facebook: "#", linkedin: "#" },
-  },
-  {
-    id: "antonius",
-    naam: "?",
-    voornaam: "?",
-    rol: "Steunfractielid",
-    img: silhouette,
-    bio: "Lid van de steunfractie van Onafhankelijk Steenwijkerland (OSL). Ondersteunt de fractie inhoudelijk en helpt bij onderzoek, dossiers en contact met inwoners.",
-    socials: { instagram: "#", facebook: "#", linkedin: "#" },
-  },
-  {
-    id: "volgt-nog",
-    naam: "Volgt nog",
-    voornaam: "info",
-    rol: "Steunfractielid",
-    img: silhouette,
-    bio: "Lid van de steunfractie van Onafhankelijk Steenwijkerland (OSL). Ondersteunt de fractie inhoudelijk en helpt bij onderzoek, dossiers en contact met inwoners.",
-    socials: { instagram: "#", facebook: "#", linkedin: "#" },
-  },
-];
-
 const Steunfractie = () => {
+  const { settings: party } = usePartySettings();
+  const partyLabel = party.partyShortName ? `${party.partyName} (${party.partyShortName})` : party.partyName;
+  const emailDomain = (party.contactEmail.split("@")[1] || "example.nl").trim();
+
+  const steunfractie: Steunlid[] = [
+    {
+      id: "lid-1",
+      naam: "?",
+      voornaam: "info",
+      rol: "Steunfractielid",
+      img: silhouette,
+      bio: `Lid van de steunfractie van ${partyLabel}. Ondersteunt de fractie inhoudelijk en helpt bij onderzoek, dossiers en contact met inwoners.`,
+      socials: {},
+    },
+    {
+      id: "lid-2",
+      naam: "?",
+      voornaam: "info",
+      rol: "Steunfractielid",
+      img: silhouette,
+      bio: `Lid van de steunfractie van ${partyLabel}. Ondersteunt de fractie inhoudelijk en helpt bij onderzoek, dossiers en contact met inwoners.`,
+      socials: {},
+    },
+    {
+      id: "volgt-nog",
+      naam: "Volgt nog",
+      voornaam: "info",
+      rol: "Steunfractielid",
+      img: silhouette,
+      bio: `Lid van de steunfractie van ${partyLabel}. Ondersteunt de fractie inhoudelijk en helpt bij onderzoek, dossiers en contact met inwoners.`,
+      socials: {},
+    },
+  ];
+
   return (
     <div className="container py-16 md:py-24">
       <div className="max-w-3xl mb-16">
@@ -54,7 +59,9 @@ const Steunfractie = () => {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {steunfractie.map((p) => (
+        {steunfractie.map((p) => {
+          const emailAddr = p.voornaam === "info" ? party.contactEmail : `${p.voornaam}@${emailDomain}`;
+          return (
           <article
             key={p.id}
             className="group relative bg-card border border-border overflow-hidden hover-lift flex flex-col"
@@ -76,11 +83,11 @@ const Steunfractie = () => {
               <p className="text-sm text-muted-foreground leading-relaxed mb-4">{p.bio}</p>
 
               <a
-                href={`mailto:${p.voornaam}@onafhankelijksteenwijkerland.nl`}
+                href={`mailto:${emailAddr}`}
                 className="flex items-center gap-2 text-xs text-accent hover:text-accent/80 mb-3 break-all"
               >
                 <Mail className="w-3.5 h-3.5 shrink-0" />
-                {p.voornaam}@onafhankelijksteenwijkerland.nl
+                {emailAddr}
               </a>
 
               <div className="flex items-center gap-2 mt-auto">
@@ -120,7 +127,8 @@ const Steunfractie = () => {
               </div>
             </div>
           </article>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

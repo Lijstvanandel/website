@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import { CheckCircle2, Phone, Clock, Calendar as CalendarIcon, UserCheck, AlertCircle } from "lucide-react";
 import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface BelafspraakDialogProps {
   open: boolean;
@@ -64,7 +65,8 @@ function getUpcomingAvailableDates() {
 }
 
 export const BelafspraakDialog = ({ open, onOpenChange, defaultRaadslid }: BelafspraakDialogProps) => {
-  const [personen, setPersonen] = useState<FractiePersoon[]>(FALLBACK_PERSONEN);
+  const { isDefaultOsl } = usePartySettings();
+  const [personen, setPersonen] = useState<FractiePersoon[]>(isDefaultOsl ? FALLBACK_PERSONEN : []);
   const [loadingPersonen, setLoadingPersonen] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -93,8 +95,8 @@ export const BelafspraakDialog = ({ open, onOpenChange, defaultRaadslid }: Belaf
     fetch("/api/belafspraken/personen")
       .then((res) => (res.ok ? res.json().catch(() => []) : []))
       .then((data: FractiePersoon[]) => {
-        if (isMounted && Array.isArray(data) && data.length > 0) {
-          setPersonen(data);
+        if (isMounted && Array.isArray(data)) {
+          setPersonen(data.length > 0 ? data : isDefaultOsl ? FALLBACK_PERSONEN : []);
         }
       })
       .catch(() => {

@@ -9,6 +9,8 @@ import { BelafspraakDialog } from "@/components/BelafspraakDialog";
 import { HeroBuurtkaart } from "@/components/HeroBuurtkaart";
 import { WijkItem } from "@/types/wijk";
 import { BUURTKAART_WIJKEN, LEGACY_SLUG_MAP } from "@/data/defaultWijken";
+import { HOOGEVEEN_WIJKEN_PRESET } from "@/data/hoogeveenMapData";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { format, parseISO } from "date-fns";
 import { nl } from "date-fns/locale";
 import { FormattedMathText } from "@/utils/mathRenderer";
@@ -43,7 +45,16 @@ const DEFAULT_FRACTIELEDEN = [
   { id: "4", name: "Chris van Andel", role: "Burgerraadslid", type: "Burgerraadslid", imgUrl: "/assets/chris.webp" },
 ];
 
+const getInitials = (name: string) =>
+  String(name || "?")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || "")
+    .join("") || "?";
+
 const Home = () => {
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const initialSnap = getInitialPublicSnapshot();
   const [belOpen, setBelOpen] = useState(false);
   const [homeNews, setHomeNews] = useState<any[]>(
@@ -53,10 +64,18 @@ const Home = () => {
     initialSnap?.wijken?.length ? initialSnap.wijken : []
   );
   const [fractieleden, setFractieleden] = useState<any[]>(
-    initialSnap?.fractieleden?.length ? initialSnap.fractieleden : DEFAULT_FRACTIELEDEN
+    initialSnap?.fractieleden?.length
+      ? initialSnap.fractieleden
+      : isDefaultOsl
+        ? DEFAULT_FRACTIELEDEN
+        : []
   );
   const [speerpunten, setSpeerpunten] = useState<SpeerpuntItem[]>(
-    initialSnap?.speerpunten?.length ? initialSnap.speerpunten : DEFAULT_SPEERPUNTEN
+    initialSnap?.speerpunten?.length
+      ? initialSnap.speerpunten
+      : isDefaultOsl
+        ? DEFAULT_SPEERPUNTEN
+        : []
   );
   const [hoveredWijkSlug, setHoveredWijkSlug] = useState<string | null>(null);
   const [bgLayerA, setBgLayerA] = useState<{ url: string; visible: boolean }>({ url: "", visible: false });
@@ -97,7 +116,7 @@ const Home = () => {
     fetch("/api/fractieleden")
       .then((res) => (res.ok ? res.json().catch(() => []) : []))
       .then((data) => {
-        if (Array.isArray(data) && data.length > 0) {
+        if (Array.isArray(data)) {
           setFractieleden(data);
         }
       })
@@ -106,7 +125,7 @@ const Home = () => {
     fetch("/api/speerpunten")
       .then((res) => (res.ok ? res.json().catch(() => []) : []))
       .then((data) => {
-        if (Array.isArray(data) && data.length > 0) {
+        if (Array.isArray(data)) {
           setSpeerpunten(data);
         }
       })
@@ -157,8 +176,25 @@ const Home = () => {
   // Find hovered wijk strictly when hovering over the interactive map
   const hoveredWijk = hoveredWijkSlug
     ? (wijken.find((w) => normalizeSlug(w.slug) === hoveredWijkSlug) ||
-       BUURTKAART_WIJKEN.find((w) => normalizeSlug(w.slug) === hoveredWijkSlug))
+       (party.mapPreset === "hoogeveen"
+         ? HOOGEVEEN_WIJKEN_PRESET.find((w) => normalizeSlug(w.slug) === hoveredWijkSlug)
+         : BUURTKAART_WIJKEN.find((w) => normalizeSlug(w.slug) === hoveredWijkSlug)))
     : null;
+
+  const activeHeroImage = party.heroBackgroundUrl
+    ? party.heroBackgroundUrl
+    : isDefaultOsl
+      ? heroBanner
+      : "";
+  const heroStatsToShow =
+    Array.isArray(party.heroStats) && party.heroStats.length > 0
+      ? party.heroStats
+      : [
+          { value: String(fractieleden.length || 1), label: "Fractieleden" },
+          { value: String(wijken.length || 0), label: "Wijken & Dorpen" },
+          { value: String(speerpunten.length || 0), label: "Speerpunten" },
+          { value: "∞", label: "Lokale betrokkenheid" },
+        ];
 
   useEffect(() => {
     // If not hovering, return to standard default hero background and clear dynamic layers
@@ -229,29 +265,44 @@ const Home = () => {
         className="sticky top-16 sm:top-[72px] lg:top-20 z-10 overflow-hidden pt-2 sm:pt-4 lg:pt-6 pb-6 sm:pb-8 lg:pb-12 bg-background transition-colors will-change-transform"
         onMouseLeave={() => handleWijkHover(null)}
       >
-        {/* Standaard achtergrondfoto (Steenwijk aerial) */}
-        <picture className="absolute inset-0 w-full h-full pointer-events-none">
-          <source srcSet="/assets/steenwijk-aerial.webp" type="image/webp" />
-          <img
-            src={heroBanner}
-            alt="Luchtfoto van Steenwijk bij zonsondergang"
-            width={1920}
-            height={1080}
-            // @ts-expect-error fetchpriority is standard HTML
-            fetchpriority="high"
-            decoding="async"
-            className="w-full h-full object-cover pointer-events-none transition-transform duration-1000 ease-out"
-            onError={(e) => {
-              (e.target as HTMLImageElement).src = "/assets/steenwijk-aerial.jpg";
-            }}
+        {/* Standaard achtergrondfoto (eigen upload, OSL luchtfoto of neutrale huisstijl-gradient) */}
+        {activeHeroImage ? (
+          <picture className="absolute inset-0 w-full h-full pointer-events-none">
+            {isDefaultOsl && !party.heroBackgroundUrl && (
+              <source srcSet="/assets/steenwijk-aerial.webp" type="image/webp" />
+            )}
+            <img
+              src={activeHeroImage}
+              alt={`Sfeerbeeld ${party.municipalityName}`}
+              width={1920}
+              height={1080}
+              // @ts-expect-error fetchpriority is standard HTML
+              fetchpriority="high"
+              decoding="async"
+              className="w-full h-full object-cover pointer-events-none transition-transform duration-1000 ease-out"
+              onError={(e) => {
+                const img = e.target as HTMLImageElement;
+                if (isDefaultOsl && !party.heroBackgroundUrl && !img.dataset.fb) {
+                  img.dataset.fb = "1";
+                  img.src = "/assets/steenwijk-aerial.jpg";
+                } else {
+                  img.style.display = "none";
+                }
+              }}
+            />
+          </picture>
+        ) : (
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full pointer-events-none bg-gradient-to-br from-primary/40 via-background to-background"
           />
-        </picture>
+        )}
 
         {/* Dynamische hover achtergrondfoto Layer A met ultra-zachte crossfade */}
         {bgLayerA.url && (
           <img
             src={bgLayerA.url}
-            alt="Sfeerbeeld wijk of kern Steenwijkerland"
+            alt={`Sfeerbeeld wijk of kern ${party.municipalityName}`}
             width={1280}
             height={720}
             decoding="async"
@@ -266,7 +317,7 @@ const Home = () => {
         {bgLayerB.url && (
           <img
             src={bgLayerB.url}
-            alt="Sfeerbeeld wijk of kern Steenwijkerland"
+            alt={`Sfeerbeeld wijk of kern ${party.municipalityName}`}
             width={1280}
             height={720}
             decoding="async"
@@ -288,19 +339,20 @@ const Home = () => {
                 <span className="w-2 h-2 rounded-full bg-accent animate-pulse" />
                 <span className="text-xs uppercase tracking-[0.25em] text-accent font-medium transition-opacity duration-300">
                   {hoveredWijk
-                    ? `${hoveredWijk.type === "Kern" ? "Kern" : "Wijk"} in beeld — ${hoveredWijk.naam}`
-                    : "In de Gemeenteraad — Steenwijkerland"}
+                    ? `${String(hoveredWijk.type || "").toLowerCase() === "kern" || String(hoveredWijk.type || "").toLowerCase() === "dorp" ? "Dorp / Kern" : "Wijk"} in beeld — ${hoveredWijk.naam}`
+                    : (party.heroBadgeText || `In de Gemeenteraad — ${party.municipalityName}`)}
                 </span>
               </div>
               <h1 className="font-display text-4xl sm:text-5xl md:text-6xl lg:text-7xl xl:text-8xl leading-[0.93] tracking-tight">
-                <span className="block">Meer inspraak</span>
-                <span className="block text-gradient-gold">Meer vrijheid</span>
-                <span className="block text-primary">Onafhankelijk Steenwijkerland</span>
+                {party.heroHeadlineLine1 && <span className="block">{party.heroHeadlineLine1}</span>}
+                {party.heroHeadlineLine2 && <span className="block text-gradient-gold">{party.heroHeadlineLine2}</span>}
+                <span className="block text-primary">{party.heroHeadlineLine3 || party.partyName}</span>
               </h1>
-              <p className="text-sm sm:text-base md:text-lg text-foreground/85 max-w-xl leading-relaxed">
-                Met twee raadszetels zetten Sammy van Andel en Lisa Mars zich in voor een gemeente waar lokale binding
-                telt, natuur beschermd wordt en bestuur dichtbij staat.
-              </p>
+              {party.heroDescription && (
+                <p className="text-sm sm:text-base md:text-lg text-foreground/85 max-w-xl leading-relaxed">
+                  {party.heroDescription}
+                </p>
+              )}
               <div className="flex flex-wrap gap-2.5 sm:gap-3 pt-1 sm:pt-2">
                 <Button asChild size="default" className="sm:h-11 sm:px-6 bg-primary hover:bg-primary/90 uppercase tracking-wider font-semibold text-xs sm:text-sm">
                   <Link to="/standpunten">
@@ -325,18 +377,13 @@ const Home = () => {
 
       {/* VOORGRONDLAAG: Schuift bij omlaag scrollen over de sticky hero heen */}
       <div className="relative z-20 bg-background stadium-bg dark:shadow-[0_-20px_50px_rgba(0,0,0,0.7)] border-t border-accent/30 transition-colors">
-        {/* Compacte stats bar — '2 raadzetels, 2 burgerraadsleden etc.' als leidende bovenrand waarachter de hero verdwijnt */}
+        {/* Compacte stats bar */}
         <div aria-label="Kerncijfers" className="bg-twente-black/95 backdrop-blur-md border-b border-accent/20">
           <div className="container grid grid-cols-2 md:grid-cols-4 gap-px">
-            {[
-              { v: "2", l: "Raadszetels" },
-              { v: "2", l: "Burgerraadsleden" },
-              { v: "10", l: "Speerpunten" },
-              { v: "∞", l: "Lokale trots" },
-            ].map((s) => (
-              <div key={s.l} className="px-3 py-2.5 sm:py-3.5 text-center bg-twente-black/50">
-                <div className="font-display text-2xl sm:text-3xl text-gradient-gold">{s.v}</div>
-                <div className="text-[9px] sm:text-[10px] uppercase tracking-[0.22em] text-muted-foreground mt-0.5">{s.l}</div>
+            {heroStatsToShow.map((s, idx) => (
+              <div key={`${s.label}-${idx}`} className="px-3 py-2.5 sm:py-3.5 text-center bg-twente-black/50">
+                <div className="font-display text-2xl sm:text-3xl text-gradient-gold">{s.value}</div>
+                <div className="text-[9px] sm:text-[10px] uppercase tracking-[0.22em] text-muted-foreground mt-0.5">{s.label}</div>
               </div>
             ))}
           </div>
@@ -385,8 +432,10 @@ const Home = () => {
                         className="w-full h-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center text-xs text-muted-foreground">
-                        Geen foto
+                      <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-primary/25 via-muted to-background">
+                        <div className="w-20 h-20 rounded-full bg-primary/20 border border-accent/40 flex items-center justify-center font-display text-2xl font-bold text-accent">
+                          {getInitials(lid.name)}
+                        </div>
                       </div>
                     )}
                     <div className="absolute top-2.5 left-2.5 px-2.5 py-0.5 bg-black/80 backdrop-blur border border-accent/50 text-[10px] uppercase tracking-widest text-accent font-semibold rounded-xs">
@@ -433,6 +482,7 @@ const Home = () => {
         </section>
 
       {/* FEATURE GRID / SPEERPUNTEN */}
+      {speerpunten.length > 0 && (
       <section className="container pt-2 sm:pt-4 pb-6 sm:pb-8">
         <div className="text-xs uppercase tracking-[0.3em] text-accent mb-2.5">Waar wij voor staan</div>
         <h2 className="font-display text-4xl sm:text-5xl md:text-6xl mb-6 sm:mb-8 border-gold-line pb-4">Speerpunten</h2>
@@ -510,6 +560,7 @@ const Home = () => {
           })}
         </div>
       </section>
+      )}
 
       {/* NIEUWS */}
       <section className="container pt-2 sm:pt-4 pb-10 sm:pb-12">
@@ -532,13 +583,15 @@ const Home = () => {
         ) : (
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
             {homeNews.slice(0, 4).map((n) => {
-              const rawNewsImg = n.image || n.thumbnailUrl || n.headerUrl || heroBanner;
-              const newsAttrs = getResponsiveImageAttrs(rawNewsImg, {
-                sizes: "(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 320px",
-                widths: [400, 640],
-                defaultWidth: 640,
-                fallback: heroBanner,
-              });
+              const rawNewsImg = n.image || n.thumbnailUrl || n.headerUrl || (isDefaultOsl ? heroBanner : "");
+              const newsAttrs = rawNewsImg
+                ? getResponsiveImageAttrs(rawNewsImg, {
+                    sizes: "(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 320px",
+                    widths: [400, 640],
+                    defaultWidth: 640,
+                    fallback: isDefaultOsl ? heroBanner : rawNewsImg,
+                  })
+                : null;
               return (
               <Link
                 key={n.id}
@@ -546,27 +599,37 @@ const Home = () => {
                 className="group bg-card border border-border hover-lift overflow-hidden flex flex-col"
               >
                 <div className="aspect-[16/9] overflow-hidden bg-muted">
-                  <img
-                    src={newsAttrs.src}
-                    srcSet={newsAttrs.srcSet}
-                    sizes={newsAttrs.sizes}
-                    alt={n.title || "Nieuwsbericht"}
-                    width={640}
-                    height={360}
-                    className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-                    loading="lazy"
-                    decoding="async"
-                    onError={(e) => {
-                      const imgEl = e.target as HTMLImageElement;
-                      imgEl.srcset = "";
-                      if (!imgEl.dataset.fallback && newsAttrs.fallbackSrc && imgEl.src !== newsAttrs.fallbackSrc) {
-                        imgEl.dataset.fallback = "1";
-                        imgEl.src = newsAttrs.fallbackSrc;
-                      } else {
-                        imgEl.src = heroBanner;
-                      }
-                    }}
-                  />
+                  {newsAttrs ? (
+                    <img
+                      src={newsAttrs.src}
+                      srcSet={newsAttrs.srcSet}
+                      sizes={newsAttrs.sizes}
+                      alt={n.title || "Nieuwsbericht"}
+                      width={640}
+                      height={360}
+                      className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
+                      loading="lazy"
+                      decoding="async"
+                      onError={(e) => {
+                        const imgEl = e.target as HTMLImageElement;
+                        imgEl.srcset = "";
+                        if (!imgEl.dataset.fallback && newsAttrs.fallbackSrc && imgEl.src !== newsAttrs.fallbackSrc) {
+                          imgEl.dataset.fallback = "1";
+                          imgEl.src = newsAttrs.fallbackSrc;
+                        } else if (isDefaultOsl) {
+                          imgEl.src = heroBanner;
+                        } else {
+                          imgEl.style.display = "none";
+                        }
+                      }}
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-primary/25 via-secondary/40 to-background">
+                      <span className="font-display text-lg uppercase tracking-widest text-accent/70">
+                        {party.partyShortName || party.partyName}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <div className="p-5 flex flex-col flex-1">
                   <div className="flex items-center gap-2 text-[10px] uppercase tracking-widest text-accent mb-2">

@@ -1,6 +1,7 @@
 import initSqlJs from "sql.js";
 import fs from "fs";
 import path from "path";
+import { isBlankPartySeedMode, getEffectivePartySettings } from "./partySettingsService.js";
 import crypto from "crypto";
 import { persistSqlite, schedulePersist, getRawSqliteDb } from "./sqliteDatabase.js";
 import { GoogleGenAI } from "@google/genai";
@@ -133,19 +134,26 @@ export function getAllToezeggingenFromDb(municipality?: string): ToezeggingItem[
             }
           }).filter(Boolean);
         } else {
-          // Database is brand new/empty -> Seed from pre-baked seed file for instant VPS & deployment availability
-          try {
-            const seedFilePath = path.join(process.cwd(), "src", "server", "seedToezeggingen.json");
-            if (fs.existsSync(seedFilePath)) {
-              const seedDataRaw = fs.readFileSync(seedFilePath, "utf8");
-              const seedItems: ToezeggingItem[] = JSON.parse(seedDataRaw);
-              if (Array.isArray(seedItems) && seedItems.length > 0) {
-                console.log(`[LTA SEED] Eerste start: Laden van ${seedItems.length} gebundelde toezeggingen naar database...`);
-                saveToezeggingenToDb(seedItems);
+          // Database is brand new/empty -> Seed Steenwijkerland LTA items ONLY on default OSL/iBabs instance
+          const party = getEffectivePartySettings();
+          const shouldSeedOslToezeggingen =
+            !isBlankPartySeedMode() &&
+            party.councilProvider === "ibabs" &&
+            party.mapPreset === "steenwijkerland";
+          if (shouldSeedOslToezeggingen) {
+            try {
+              const seedFilePath = path.join(process.cwd(), "src", "server", "seedToezeggingen.json");
+              if (fs.existsSync(seedFilePath)) {
+                const seedDataRaw = fs.readFileSync(seedFilePath, "utf8");
+                const seedItems: ToezeggingItem[] = JSON.parse(seedDataRaw);
+                if (Array.isArray(seedItems) && seedItems.length > 0) {
+                  console.log(`[LTA SEED] Eerste start: Laden van ${seedItems.length} gebundelde toezeggingen naar database...`);
+                  saveToezeggingenToDb(seedItems);
+                }
               }
+            } catch (seedErr) {
+              console.warn("[LTA SEED ERROR]:", seedErr);
             }
-          } catch (seedErr) {
-            console.warn("[LTA SEED ERROR]:", seedErr);
           }
         }
       }
@@ -160,6 +168,19 @@ export function getAllToezeggingenFromDb(municipality?: string): ToezeggingItem[
     console.warn("[TOEZEGGINGEN DB READ ERROR]:", err);
   }
   return memoryToezeggingenCache.filter((item) => !municipality || municipality === "all" || item.municipality === municipality);
+}
+
+export function clearAllToezeggingenFromDb(): void {
+  memoryToezeggingenCache = [];
+  try {
+    const db = getRawSqliteDb();
+    if (db) {
+      db.run("CREATE TABLE IF NOT EXISTS councilToezeggingen (id TEXT PRIMARY KEY, data TEXT)");
+      db.run("DELETE FROM councilToezeggingen");
+    }
+  } catch (err) {
+    console.warn("[TOEZEGGINGEN CLEAR ERROR]:", err);
+  }
 }
 
 /**

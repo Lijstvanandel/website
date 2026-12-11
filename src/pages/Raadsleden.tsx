@@ -6,6 +6,7 @@ import { FractielidWidget, FractielidItem } from "@/components/FractielidWidget"
 import { StemgedragSection } from "@/components/StemgedragSection";
 import { DEFAULT_FRACTIELEDEN } from "@/data/fractieleden";
 import { getInitialPublicSnapshot } from "@/lib/publicSnapshotClient";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface VideoItem {
   id: string;
@@ -13,11 +14,16 @@ interface VideoItem {
 }
 
 const Raadsleden = () => {
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const initialSnap = getInitialPublicSnapshot();
   const [belOpen, setBelOpen] = useState(false);
   const [voorgeselecteerd, setVoorgeselecteerd] = useState<string | undefined>(undefined);
   const [leden, setLeden] = useState<FractielidItem[]>(
-    initialSnap?.fractieleden?.length ? initialSnap.fractieleden : DEFAULT_FRACTIELEDEN
+    initialSnap?.fractieleden?.length
+      ? initialSnap.fractieleden
+      : isDefaultOsl
+        ? DEFAULT_FRACTIELEDEN
+        : []
   );
   const [videos, setVideos] = useState<VideoItem[]>(
     initialSnap?.videos?.length ? initialSnap.videos : []
@@ -30,7 +36,7 @@ const Raadsleden = () => {
       fetch("/api/videos").then((res) => (res.ok ? res.json().catch(() => []) : [])),
     ])
       .then(([ledenData, videosData]) => {
-        if (Array.isArray(ledenData) && ledenData.length > 0) setLeden(ledenData);
+        if (Array.isArray(ledenData)) setLeden(ledenData);
         if (Array.isArray(videosData)) setVideos(videosData);
       })
       .catch(() => {});
@@ -47,7 +53,7 @@ const Raadsleden = () => {
         <div className="text-xs uppercase tracking-[0.3em] text-accent mb-3">Onze fractie</div>
         <h1 className="font-display text-6xl md:text-7xl mb-6 border-gold-line pb-5">Fractie</h1>
         <p className="text-lg text-muted-foreground">
-          Mensen die week in, week uit knokken voor een beter Steenwijkerland — en die u rechtstreeks kunt spreken.
+          Mensen die week in, week uit knokken voor een beter {party.municipalityName} — en die u rechtstreeks kunt spreken.
         </p>
       </div>
 

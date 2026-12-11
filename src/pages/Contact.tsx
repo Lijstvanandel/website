@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { toast } from "sonner";
 import { BelafspraakDialog } from "@/components/BelafspraakDialog";
 import { ContactFaqSection } from "@/components/ContactFaqSection";
@@ -13,6 +14,7 @@ import { safeJson } from "@/lib/api";
 
 const Contact = () => {
   const { user } = useAuth();
+  const { settings: party } = usePartySettings();
   const formRef = useRef<HTMLDivElement>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -313,7 +315,10 @@ const Contact = () => {
                   <div className="text-xs uppercase tracking-widest text-accent mb-1 font-semibold">
                     Gemeente
                   </div>
-                  <p className="text-sm text-foreground/85 font-medium">Steenwijkerland</p>
+                  <p className="text-sm text-foreground/85 font-medium">{party.municipalityName}</p>
+                  {party.postalAddress && (
+                    <p className="text-xs text-muted-foreground mt-0.5">{party.postalAddress}</p>
+                  )}
                   <p className="text-xs text-muted-foreground mt-0.5">
                     Actief in alle wijken en kernen van onze gemeente
                   </p>
@@ -327,10 +332,10 @@ const Contact = () => {
                     E-mailadres
                   </div>
                   <a
-                    href="mailto:info@onafhankelijksteenwijkerland.nl"
-                    className="text-sm text-foreground/85 font-medium hover:text-accent transition-colors"
+                    href={`mailto:${party.contactEmail}`}
+                    className="text-sm text-foreground/85 font-medium hover:text-accent transition-colors break-all"
                   >
-                    info@onafhankelijksteenwijkerland.nl
+                    {party.contactEmail}
                   </a>
                   <p className="text-xs text-muted-foreground mt-0.5">
                     Reactie doorgaans binnen 1 tot 2 werkdagen

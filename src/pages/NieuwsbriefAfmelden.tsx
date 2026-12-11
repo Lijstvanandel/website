@@ -7,11 +7,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { toast } from "sonner";
 import { safeJson } from "@/lib/api";
 import { useFeatureFlags } from "@/lib/featureFlags";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha";
 
 export default function NieuwsbriefAfmelden() {
   const [searchParams] = useSearchParams();
   const features = useFeatureFlags();
+  const { settings: party } = usePartySettings();
   const emailParam = searchParams.get("email") || "";
   const tokenParam = searchParams.get("token") || "";
 
@@ -154,7 +156,7 @@ export default function NieuwsbriefAfmelden() {
           </CardTitle>
           <CardDescription className="text-sm">
             {isUnsubscribed
-              ? "U ontvangt voortaan geen algemene nieuwsbrieven meer van Onafhankelijk Steenwijkerland (OSL)."
+              ? `U ontvangt voortaan geen algemene nieuwsbrieven meer van ${party.partyName}${party.partyShortName ? ` (${party.partyShortName})` : ""}.`
               : confirmationSent
               ? "Als dit e-mailadres is ingeschreven, hebben wij een veilige bevestigingslink gestuurd om uw afmelding af te ronden."
               : resubscribed

@@ -24,6 +24,7 @@ import {
 import { hoofdstukken, type Standpunt } from "@/data/partijprogramma";
 import { VideoPlayer } from "@/components/VideoPlayer";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { Button } from "@/components/ui/button";
 import { DEFAULT_FRACTIELEDEN } from "@/data/fractieleden";
 import { getVideoThumbnail } from "@/lib/videoUtils";
@@ -85,6 +86,7 @@ interface StandpuntCardProps {
 }
 
 const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelected }: StandpuntCardProps) => {
+  const { settings: party } = usePartySettings();
   const [tab, setTab] = useState<TabKey>("standpunt");
 
   useEffect(() => {
@@ -238,7 +240,7 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
                           const fl = v.fractieledenIds && v.fractieledenIds.length > 0
                             ? fractieleden.find((f) => String(f.id) === String(v.fractieledenIds[0]))
                             : null;
-                          const speakerName = fl?.name || "Onafhankelijk Steenwijkerland";
+                          const speakerName = fl?.name || party.partyName;
                           let cleanT = (v.title || "").trim();
                           const nameOverRegex = new RegExp(`^${speakerName}\\s+over\\s+`, "i");
                           cleanT = cleanT.replace(nameOverRegex, "");
@@ -396,6 +398,7 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
 
 const Standpunten = () => {
   const { user } = useAuth();
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const [searchParams, setSearchParams] = useSearchParams();
   const paramHoofdstuk = searchParams.get("hoofdstuk");
   const paramStandpunt = searchParams.get("standpunt");
@@ -425,7 +428,9 @@ const Standpunten = () => {
   });
   const initialSnapshot = getInitialPublicSnapshot();
   const [videos, setVideos] = useState<VideoItem[]>([]);
-  const [fractieleden, setFractieleden] = useState<FractielidItem[]>(DEFAULT_FRACTIELEDEN);
+  const [fractieleden, setFractieleden] = useState<FractielidItem[]>(() =>
+    isDefaultOsl ? DEFAULT_FRACTIELEDEN : []
+  );
   const [newsItems, setNewsItems] = useState<NewsItem[]>(() => {
     return (initialSnapshot?.newsSummaries as NewsItem[]) || [];
   });
@@ -489,7 +494,7 @@ const Standpunten = () => {
           <div className="text-xs uppercase tracking-[0.3em] text-accent mb-3">Partijprogramma</div>
           <h1 className="font-display text-6xl md:text-7xl mb-6 border-gold-line pb-5">Onze Standpunten</h1>
           <p className="text-lg text-muted-foreground">
-            Tien hoofdstukken die samen onze visie vormen voor Steenwijkerland.
+            Tien hoofdstukken die samen onze visie vormen voor {party.municipalityName}.
             Per standpunt vindt u het standpunt zelf, video-bijdragen en gekoppelde bijlagen.
           </p>
         </div>

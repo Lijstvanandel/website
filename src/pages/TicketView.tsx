@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { safeJson } from "@/lib/api";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface TicketData {
   ticketCode: string;
@@ -92,6 +93,7 @@ function getStoredAuthHeaders(): Record<string, string> {
 }
 
 export default function TicketView() {
+  const { settings: party } = usePartySettings();
   const { code } = useParams<{ code: string }>();
   const [searchParams] = useSearchParams();
   const accessToken = searchParams.get("token") || "";
@@ -223,7 +225,7 @@ export default function TicketView() {
 
     const eventAddress = locationStatus.isReleased
       ? (event.fullAddress || event.address || "Adres beschikbaar")
-      : `Plaats: ${event.city || "Steenwijkerland"} (Exact adres wordt uiterlijk 12u voor aanvang vrijgegeven)`;
+      : `Plaats: ${event.city || party.municipalityName} (Exact adres wordt uiterlijk 12u voor aanvang vrijgegeven)`;
 
     const printDocHtml = `<!DOCTYPE html>
 <html lang="nl">
@@ -436,7 +438,7 @@ export default function TicketView() {
         </div>
       </div>
       <div class="footer">
-        Politieke Vereniging Onafhankelijk Steenwijkerland (OSL) &bull; Steenwijkerland
+        ${escapeHtml(party.partyName)}${party.partyShortName ? ` (${escapeHtml(party.partyShortName)})` : ""} &bull; ${escapeHtml(party.municipalityName)}
       </div>
     </div>
   </div>
@@ -567,7 +569,7 @@ export default function TicketView() {
         {/* Main Ticket Card */}
         <div className="ticket-card-print printable-ticket-card bg-card rounded-2xl border border-border shadow-md overflow-hidden">
           {/* Header Banner */}
-          <div className="bg-[#143627] text-white p-6 sm:p-8 relative overflow-hidden border-b-4 border-[#EAB308]">
+          <div className="bg-primary text-primary-foreground p-6 sm:p-8 relative overflow-hidden border-b-4 border-accent">
             <div className="relative z-10">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-accent/30 text-accent border border-accent/40">
@@ -653,7 +655,7 @@ export default function TicketView() {
                       {(event.fullAddress || event.address) && (
                         <a
                           href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                            `${event.fullAddress || event.address}, Steenwijkerland`
+                            `${event.fullAddress || event.address}, ${party.municipalityName}`
                           )}`}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -666,7 +668,7 @@ export default function TicketView() {
                   ) : (
                     <div>
                       <div className="font-semibold text-base text-foreground">
-                        Plaats: {event.city || "Steenwijkerland"}
+                        Plaats: {event.city || party.municipalityName}
                       </div>
                       <p className="text-xs text-amber-800 dark:text-amber-300 mt-1 leading-relaxed">
                         🔒 <strong>Locatiebeveiliging:</strong> Het exacte adres wordt binnen 12 uur na uw aanmelding

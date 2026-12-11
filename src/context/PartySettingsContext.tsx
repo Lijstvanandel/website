@@ -3,6 +3,11 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 export type MapPresetId = "steenwijkerland" | "hoogeveen" | "custom";
 export type CouncilProviderId = "ibabs" | "notubiz";
 
+export interface HeroStatItem {
+  value: string;
+  label: string;
+}
+
 export interface PublicPartySettings {
   partyName: string;
   partyShortName: string;
@@ -13,6 +18,13 @@ export interface PublicPartySettings {
   logoUrl: string;
   logoDarkUrl: string;
   faviconUrl: string;
+  heroBackgroundUrl: string;
+  heroBadgeText: string;
+  heroHeadlineLine1: string;
+  heroHeadlineLine2: string;
+  heroHeadlineLine3: string;
+  heroDescription: string;
+  heroStats: HeroStatItem[];
   contactEmail: string;
   postalAddress: string;
   facebookUrl: string;
@@ -25,11 +37,15 @@ export interface PublicPartySettings {
   donationDescription: string;
   stripePublishableKey: string;
   mapPreset: MapPresetId;
+  mapCenterLat: number;
+  mapCenterLng: number;
+  mapCenterName: string;
   councilProvider: CouncilProviderId;
   notubizMunicipalityName: string;
   notubizOrganisationId: string;
   notubizPortalUrl: string;
   autoSyncEnabled: boolean;
+  isBlankStarter?: boolean;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -47,6 +63,19 @@ export const DEFAULT_PARTY_SETTINGS: PublicPartySettings = {
   logoUrl: "",
   logoDarkUrl: "",
   faviconUrl: "",
+  heroBackgroundUrl: "",
+  heroBadgeText: "In de Gemeenteraad — Steenwijkerland",
+  heroHeadlineLine1: "Meer inspraak",
+  heroHeadlineLine2: "Meer vrijheid",
+  heroHeadlineLine3: "Onafhankelijk Steenwijkerland",
+  heroDescription:
+    "Met twee raadszetels zetten Sammy van Andel en Lisa Mars zich in voor een gemeente waar lokale binding telt, natuur beschermd wordt en bestuur dichtbij staat.",
+  heroStats: [
+    { value: "2", label: "Raadszetels" },
+    { value: "2", label: "Burgerraadsleden" },
+    { value: "10", label: "Speerpunten" },
+    { value: "∞", label: "Lokale trots" },
+  ],
   contactEmail: "info@onafhankelijksteenwijkerland.nl",
   postalAddress: "Vendelweg 1, 8331 XE Steenwijk",
   facebookUrl: "https://www.facebook.com/onafhankelijksteenwijkerland",
@@ -59,12 +88,27 @@ export const DEFAULT_PARTY_SETTINGS: PublicPartySettings = {
   donationDescription: "Vrijwillige donatie Onafhankelijk Steenwijkerland",
   stripePublishableKey: "",
   mapPreset: "steenwijkerland",
+  mapCenterLat: 52.7885,
+  mapCenterLng: 6.1172,
+  mapCenterName: "Steenwijk",
   councilProvider: "ibabs",
   notubizMunicipalityName: "",
   notubizOrganisationId: "",
   notubizPortalUrl: "",
   autoSyncEnabled: true,
+  isBlankStarter: false,
 };
+
+export function isDefaultOslParty(settings?: Partial<PublicPartySettings> | null): boolean {
+  if (!settings) return true;
+  if (settings.isBlankStarter) return false;
+  const pName = String(settings.partyName || "").trim().toLowerCase();
+  const muni = String(settings.municipalityName || "").trim().toLowerCase();
+  if (settings.mapPreset && settings.mapPreset !== "steenwijkerland") return false;
+  if (pName && pName !== "onafhankelijk steenwijkerland") return false;
+  if (muni && muni !== "steenwijkerland") return false;
+  return true;
+}
 
 const CACHE_KEY = "party_settings_public_cache_v1";
 
@@ -221,6 +265,7 @@ interface PartySettingsContextValue {
   loading: boolean;
   refreshPartySettings: () => Promise<PublicPartySettings>;
   isCustomBranding: boolean;
+  isDefaultOsl: boolean;
 }
 
 const PartySettingsContext = createContext<PartySettingsContextValue>({
@@ -228,6 +273,7 @@ const PartySettingsContext = createContext<PartySettingsContextValue>({
   loading: false,
   refreshPartySettings: async () => DEFAULT_PARTY_SETTINGS,
   isCustomBranding: false,
+  isDefaultOsl: true,
 });
 
 export const PartySettingsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -265,15 +311,17 @@ export const PartySettingsProvider: React.FC<{ children: React.ReactNode }> = ({
     void refreshPartySettings();
   }, [refreshPartySettings]);
 
+  const isDefaultOsl = useMemo(() => isDefaultOslParty(settings), [settings]);
+
   const isCustomBranding = useMemo(() => {
     return (
-      settings.partyName !== DEFAULT_PARTY_SETTINGS.partyName ||
+      !isDefaultOsl ||
       Boolean(settings.logoUrl) ||
       Boolean(settings.logoDarkUrl) ||
       settings.primaryColor.toUpperCase() !== DEFAULT_HEX_PRIMARY ||
       settings.accentColor.toUpperCase() !== DEFAULT_HEX_ACCENT
     );
-  }, [settings]);
+  }, [settings, isDefaultOsl]);
 
   const value = useMemo(
     () => ({
@@ -281,8 +329,9 @@ export const PartySettingsProvider: React.FC<{ children: React.ReactNode }> = ({
       loading,
       refreshPartySettings,
       isCustomBranding,
+      isDefaultOsl,
     }),
-    [settings, loading, refreshPartySettings, isCustomBranding]
+    [settings, loading, refreshPartySettings, isCustomBranding, isDefaultOsl]
   );
 
   return <PartySettingsContext.Provider value={value}>{children}</PartySettingsContext.Provider>;

@@ -19,6 +19,7 @@ import {
   isValidEmailBasic,
   normalizeAndValidateIban,
   sanitizeSafeUrl,
+  resolvePresetMapCenter,
   type PublicPartySettings,
 } from "../partySettingsService.js";
 import {
@@ -30,6 +31,8 @@ import {
   testNotubizConnection,
   scrapeNotubizCouncilAgendas,
 } from "../notubizCouncilAdapter.js";
+import { resetDatabaseToCleanPartyStarter } from "../dbStore.js";
+import { clearAllToezeggingenFromDb } from "../toezeggingenService.js";
 import { BUURTKAART_43_WIJKEN } from "../../data/defaultWijken.js";
 
 function escapeHtml(raw: string): string {
@@ -128,6 +131,43 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     setStr("postalAddress", 200);
     setStr("notubizMunicipalityName", 120);
     setStr("notubizOrganisationId", 40);
+    setStr("heroBadgeText", 120);
+    setStr("heroHeadlineLine1", 80);
+    setStr("heroHeadlineLine2", 80);
+    setStr("heroHeadlineLine3", 120);
+    setStr("heroDescription", 500);
+    setStr("mapCenterName", 80);
+
+    if (Array.isArray(body.heroStats)) {
+      const cleanedStats = body.heroStats
+        .slice(0, 4)
+        .map((item: any) => ({
+          value: String(item?.value ?? "").trim().slice(0, 16),
+          label: String(item?.label ?? "").trim().slice(0, 40),
+        }))
+        .filter((item: any) => item.value || item.label);
+      if (cleanedStats.length > 0) {
+        patch.heroStats = cleanedStats;
+        changedFields.push("heroStats");
+      }
+    }
+
+    if (body.mapCenterLat !== undefined && body.mapCenterLat !== "") {
+      const lat = Number(body.mapCenterLat);
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+        return res.status(400).json({ error: "Ongeldige breedtegraad (latitude) voor kaartmiddelpunt." });
+      }
+      patch.mapCenterLat = Math.round(lat * 100000) / 100000;
+      changedFields.push("mapCenterLat");
+    }
+    if (body.mapCenterLng !== undefined && body.mapCenterLng !== "") {
+      const lng = Number(body.mapCenterLng);
+      if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+        return res.status(400).json({ error: "Ongeldige lengtegraad (longitude) voor kaartmiddelpunt." });
+      }
+      patch.mapCenterLng = Math.round(lng * 100000) / 100000;
+      changedFields.push("mapCenterLng");
+    }
 
     if (typeof body.contactEmail === "string" && body.contactEmail.trim()) {
       if (!isValidEmailBasic(body.contactEmail)) {
@@ -171,6 +211,23 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     if (body.mapPreset === "steenwijkerland" || body.mapPreset === "hoogeveen" || body.mapPreset === "custom") {
       patch.mapPreset = body.mapPreset;
       changedFields.push("mapPreset");
+      if (patch.mapCenterLat === undefined && patch.mapCenterLng === undefined && body.mapPreset !== "custom") {
+        const autoCenter = resolvePresetMapCenter(body.mapPreset, patch.municipalityName);
+        patch.mapCenterLat = autoCenter.lat;
+        patch.mapCenterLng = autoCenter.lng;
+        if (!patch.mapCenterName) patch.mapCenterName = autoCenter.name;
+      }
+    } else if (patch.municipalityName && patch.mapCenterLat === undefined && patch.mapCenterLng === undefined) {
+      const muniLower = patch.municipalityName.toLowerCase();
+      if (muniLower.includes("hoogeveen")) {
+        patch.mapCenterLat = 52.725;
+        patch.mapCenterLng = 6.476;
+        if (!patch.mapCenterName) patch.mapCenterName = "Hoogeveen";
+      } else if (muniLower.includes("steenwijk")) {
+        patch.mapCenterLat = 52.7885;
+        patch.mapCenterLng = 6.1172;
+        if (!patch.mapCenterName) patch.mapCenterName = "Steenwijk";
+      }
     }
     if (body.councilProvider === "ibabs" || body.councilProvider === "notubiz") {
       patch.councilProvider = body.councilProvider;
@@ -187,6 +244,10 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     if (body.clearLogoDark === true) {
       patch.logoDarkUrl = "";
       changedFields.push("logoDarkUrl");
+    }
+    if (body.clearHeroBackground === true) {
+      patch.heroBackgroundUrl = "";
+      changedFields.push("heroBackgroundUrl");
     }
 
     const updated = savePublicPartySettings(patch, req.user?.username || "admin");
@@ -233,7 +294,9 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
           ? { logoDarkUrl: relUrl }
           : variant === "favicon"
             ? { faviconUrl: relUrl }
-            : { logoUrl: relUrl };
+            : variant === "hero"
+              ? { heroBackgroundUrl: relUrl }
+              : { logoUrl: relUrl };
 
       const updated = savePublicPartySettings(patch, req.user?.username || "admin");
       recordPartySettingsAudit({
@@ -501,10 +564,14 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     const dist = redistributeCouncilTopicsToWijken(db);
     saveDb(db);
 
+    const presetCenter = resolvePresetMapCenter(preset, preset === "hoogeveen" ? "Hoogeveen" : "Steenwijkerland");
     const updatedSettings = savePublicPartySettings(
       {
         mapPreset: preset,
         municipalityName: preset === "hoogeveen" ? "Hoogeveen" : "Steenwijkerland",
+        mapCenterLat: presetCenter.lat,
+        mapCenterLng: presetCenter.lng,
+        mapCenterName: presetCenter.name,
         ...(preset === "hoogeveen"
           ? {
               councilProvider: "notubiz",
@@ -576,6 +643,56 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
       distribution: dist,
     });
   });
+
+  // 12. Admin: Clean starter reset for a new partner party (step-up password + 2FA required)
+  // Wipes OSL/Steenwijkerland demo data (photos, names, articles, events, toezeggingen) while keeping
+  // admin accounts, party settings, Vault secrets, and current wijken intact.
+  router.post(
+    "/api/admin/party-settings/reset-starter-content",
+    loginLimiter,
+    requireAuth,
+    requireAdmin,
+    async (req: any, res: any) => {
+      const body = req.body || {};
+      const stepUp = await verifyAdminStepUpAuth(req.user, body.currentPassword, body.totpCode);
+      if (!stepUp.ok) {
+        return res.status(stepUp.status || 403).json({
+          error: stepUp.error,
+          requiresTwoFactor: stepUp.requiresTwoFactor || false,
+        });
+      }
+
+      const currentSettings = getEffectivePartySettings();
+      const updatedSettings = savePublicPartySettings(
+        {
+          isBlankStarter: true,
+          heroBackgroundUrl: currentSettings.heroBackgroundUrl || "",
+        },
+        req.user?.username || "admin"
+      );
+
+      const db = getDb();
+      resetDatabaseToCleanPartyStarter(db, updatedSettings, {
+        keepExistingWijken: body.keepExistingWijken !== false,
+      });
+      clearAllToezeggingenFromDb();
+
+      recordPartySettingsAudit({
+        actorUsername: req.user?.username || "admin",
+        actorId: req.user?.id,
+        action: "reset_starter_content",
+        changedFields: ["starterReset", "fractieleden", "news", "speerpunten", "events"],
+        ip: getClientIp(req),
+      });
+
+      return res.json({
+        success: true,
+        message:
+          "Website succesvol opgeschoond voor een nieuwe partij: alle voorbeelddata en afbeeldingen van Steenwijkerland zijn verwijderd. Er staan nu 1 start-raadslid en 1 welkomstbericht klaar.",
+        settings: updatedSettings,
+      });
+    }
+  );
 
   return router;
 }

@@ -207,9 +207,9 @@ const WijkDetail = () => {
       setLoading(false);
       const initDesc =
         stripHtmlForMeta(initialWijk.beschrijving || "", 160) ||
-        `Informatie, speerpunten en nieuws voor ${initialWijk.naam} in de gemeente Steenwijkerland.`;
+        `Informatie, speerpunten en nieuws voor ${initialWijk.naam} in de gemeente ${party.municipalityName}.`;
       updateClientSeoHead({
-        title: `${initialWijk.naam} (${initialWijk.type || "Wijk/Kern"}) | Onafhankelijk Steenwijkerland`,
+        title: `${initialWijk.naam} (${initialWijk.type || "Wijk/Kern"}) | ${party.partyName}`,
         description: initDesc,
         ogTitle: `${initialWijk.naam} - Lokale plannen & speerpunten`,
         ogDescription: initDesc,
@@ -237,9 +237,9 @@ const WijkDetail = () => {
         setWijk(data);
         const wijkDesc =
           stripHtmlForMeta(data.beschrijving || "", 160) ||
-          `Informatie, speerpunten en nieuws voor ${data.naam} in de gemeente Steenwijkerland.`;
+          `Informatie, speerpunten en nieuws voor ${data.naam} in de gemeente ${party.municipalityName}.`;
         updateClientSeoHead({
-          title: `${data.naam} (${data.type || "Wijk/Kern"}) | Onafhankelijk Steenwijkerland`,
+          title: `${data.naam} (${data.type || "Wijk/Kern"}) | ${party.partyName}`,
           description: wijkDesc,
           ogTitle: `${data.naam} - Lokale plannen & speerpunten`,
           ogDescription: wijkDesc,
@@ -454,7 +454,7 @@ const WijkDetail = () => {
               </div>
               <p className="text-sm md:text-base text-white/90 leading-relaxed">
                 {wijk.beschrijving ||
-                  `${wijk.naam} is een belangrijk onderdeel van Steenwijkerland. Onafhankelijk Steenwijkerland zet zich actief in voor de leefbaarheid, veiligheid en het behoud van voorzieningen.`}
+                  `${wijk.naam} is een belangrijk onderdeel van ${party.municipalityName}. ${party.partyName} zet zich actief in voor de leefbaarheid, veiligheid en het behoud van voorzieningen.`}
               </p>
             </div>
           </div>
@@ -626,7 +626,7 @@ const WijkDetail = () => {
                 <h2 className="font-display text-3xl mb-3">Aanspreekpunt gezocht</h2>
                 <p className="text-sm text-muted-foreground leading-relaxed mb-6">
                   Voor {wijk.naam} is er momenteel nog geen vaste vertegenwoordiger geregistreerd.
-                  Woont u hier en wilt u meedenken met Onafhankelijk Steenwijkerland, of heeft u een actuele
+                  Woont u hier en wilt u meedenken met {party.partyName}, of heeft u een actuele
                   kwestie die u wilt aankaarten?
                 </p>
               </div>

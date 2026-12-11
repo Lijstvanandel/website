@@ -20,6 +20,7 @@ const placeholder = "/assets/silhouette.webp";
 const sammyImg = "/assets/sammy.webp";
 const stefImg = "/assets/stef-mars.webp";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { safeJson } from "@/lib/api";
 import { BestuurDocumentViewer, BestuurDocViewerItem } from "@/components/BestuurDocumentViewer";
 import { getSafeDocumentUrl } from "@/lib/documentUrl";
@@ -152,6 +153,7 @@ const defaultDocs: OrganisatieDoc[] = [
 
 const Bestuur = () => {
   const { user } = useAuth();
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const [searchParams] = useSearchParams();
   const [boardData, setBoardData] = useState<BestuurData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -222,23 +224,25 @@ const Bestuur = () => {
     fetchBoardData();
   }, [searchParams]);
 
-  // Build members list dynamically
+  // Build members list dynamically (never fall back to OSL people/photos on partner instances)
   const members: BestuurslidItem[] = [];
+  const partyLabel = party.partyShortName ? `${party.partyName} (${party.partyShortName})` : party.partyName;
+  const fallbackEmail = party.contactEmail;
 
   // Chairman
   if (boardData?.chairman) {
     const c = boardData.chairman;
     members.push({
       id: "voorzitter",
-      naam: c.name || "Sammy van Andel",
-      voornaam: c.name?.split(" ")[0] || "Sammy",
+      naam: c.name || (isDefaultOsl ? "Sammy van Andel" : "Voorzitter"),
+      voornaam: c.name?.split(" ")[0] || (isDefaultOsl ? "Sammy" : ""),
       rol: c.roleTitle || "Partijvoorzitter",
-      img: c.img || sammyImg,
-      bio: c.bio || c.description || "Voorzitter van het bestuur van Onafhankelijk Steenwijkerland (OSL). Bewaakt koers, samenhang en verbinding tussen bestuur en fractie.",
-      email: c.email || "voorzitter@onafhankelijksteenwijkerland.nl",
+      img: c.img || (isDefaultOsl ? sammyImg : placeholder),
+      bio: c.bio || c.description || `Voorzitter van het bestuur van ${partyLabel}. Bewaakt koers, samenhang en verbinding tussen bestuur en fractie.`,
+      email: c.email || (isDefaultOsl ? "voorzitter@onafhankelijksteenwijkerland.nl" : fallbackEmail),
       socials: c.socials || { instagram: "", facebook: "", linkedin: "" }
     });
-  } else {
+  } else if (isDefaultOsl) {
     members.push({
       id: "voorzitter",
       naam: "Sammy van Andel",
@@ -256,15 +260,15 @@ const Bestuur = () => {
     const s = boardData.secretary;
     members.push({
       id: "secretaris",
-      naam: s.name || "Anja ter Horst",
-      voornaam: s.name?.split(" ")[0] || "Anja",
+      naam: s.name || (isDefaultOsl ? "Anja ter Horst" : "Secretaris"),
+      voornaam: s.name?.split(" ")[0] || (isDefaultOsl ? "Anja" : ""),
       rol: s.roleTitle || "Secretaris",
       img: s.img || placeholder,
-      bio: s.bio || s.description || "Bestuurslid van Onafhankelijk Steenwijkerland (OSL). Betrokken bij organisatie, leden en lokale verankering van de partij.",
-      email: s.email || "secretariaat@onafhankelijksteenwijkerland.nl",
+      bio: s.bio || s.description || `Bestuurslid van ${partyLabel}. Betrokken bij organisatie, leden en lokale verankering van de partij.`,
+      email: s.email || (isDefaultOsl ? "secretariaat@onafhankelijksteenwijkerland.nl" : fallbackEmail),
       socials: s.socials || { instagram: "", facebook: "", linkedin: "" }
     });
-  } else {
+  } else if (isDefaultOsl) {
     members.push({
       id: "secretaris",
       naam: "Anja ter Horst",
@@ -282,15 +286,15 @@ const Bestuur = () => {
     const t = boardData.treasurer;
     members.push({
       id: "penningmeester",
-      naam: t.name || "Stef Mars",
-      voornaam: t.name?.split(" ")[0] || "Stef",
+      naam: t.name || (isDefaultOsl ? "Stef Mars" : "Penningmeester"),
+      voornaam: t.name?.split(" ")[0] || (isDefaultOsl ? "Stef" : ""),
       rol: t.roleTitle || "Penningmeester",
-      img: t.img || stefImg,
-      bio: t.bio || t.description || "Bestuurslid van Onafhankelijk Steenwijkerland (OSL). Met een nuchtere blik en oog voor detail draagt hij bij aan een gezonde partijorganisatie.",
-      email: t.email || "penningmeester@onafhankelijksteenwijkerland.nl",
+      img: t.img || (isDefaultOsl ? stefImg : placeholder),
+      bio: t.bio || t.description || `Bestuurslid van ${partyLabel}. Draagt bij aan een gezonde en transparante partijorganisatie.`,
+      email: t.email || (isDefaultOsl ? "penningmeester@onafhankelijksteenwijkerland.nl" : fallbackEmail),
       socials: t.socials || { instagram: "", facebook: "", linkedin: "" }
     });
-  } else {
+  } else if (isDefaultOsl) {
     members.push({
       id: "penningmeester",
       naam: "Stef Mars",
@@ -312,8 +316,8 @@ const Bestuur = () => {
         voornaam: m.name?.split(" ")[0] || "",
         rol: m.roleTitle || "Algemeen bestuurslid",
         img: m.img || placeholder,
-        bio: m.bio || m.description || "Betrokken bij verenigingszaken, communicatie en het contact met inwoners in Steenwijkerland.",
-        email: m.email || "bestuur@onafhankelijksteenwijkerland.nl",
+        bio: m.bio || m.description || `Betrokken bij verenigingszaken, communicatie en het contact met inwoners in ${party.municipalityName}.`,
+        email: m.email || fallbackEmail,
         socials: m.socials || { instagram: "", facebook: "", linkedin: "" }
       });
     });
@@ -321,10 +325,10 @@ const Bestuur = () => {
 
   const docs = (boardData?.organisatieDocs && boardData.organisatieDocs.length > 0)
     ? boardData.organisatieDocs
-    : defaultDocs;
+    : (isDefaultOsl ? defaultDocs : []);
 
   const pageTitle = boardData?.boardTitle || "Bestuur";
-  const pageIntro = boardData?.pageIntro || boardData?.boardSubtitle || "Het bestuur bewaakt de koers van Onafhankelijk Steenwijkerland (OSL), zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.";
+  const pageIntro = boardData?.pageIntro || boardData?.boardSubtitle || `Het bestuur bewaakt de koers van ${partyLabel}, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.`;
 
   return (
     <div className="container py-16 md:py-24">
@@ -400,21 +404,13 @@ const Bestuur = () => {
                     <Mail className="w-3.5 h-3.5 shrink-0" />
                     {p.email}
                   </a>
-                ) : p.voornaam && p.voornaam !== "?" ? (
-                  <a
-                    href={`mailto:${p.voornaam.toLowerCase()}@onafhankelijksteenwijkerland.nl`}
-                    className="flex items-center gap-2 text-xs text-accent hover:text-accent/80 mb-4 break-all font-medium transition-colors"
-                  >
-                    <Mail className="w-3.5 h-3.5 shrink-0" />
-                    {p.voornaam.toLowerCase()}@onafhankelijksteenwijkerland.nl
-                  </a>
                 ) : (
                   <a
-                    href="mailto:bestuur@onafhankelijksteenwijkerland.nl"
+                    href={`mailto:${fallbackEmail}`}
                     className="flex items-center gap-2 text-xs text-accent hover:text-accent/80 mb-4 break-all font-medium transition-colors"
                   >
                     <Mail className="w-3.5 h-3.5 shrink-0" />
-                    bestuur@onafhankelijksteenwijkerland.nl
+                    {fallbackEmail}
                   </a>
                 )}
 

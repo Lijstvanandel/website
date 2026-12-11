@@ -4,8 +4,10 @@ import { ArrowRight, MapPin, Search, User, RefreshCw, FolderTree, FileText } fro
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { WijkItem } from "@/types/wijk";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 const WijkenEnKernen = () => {
+  const { settings: party } = usePartySettings();
   const [wijken, setWijken] = useState<WijkItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -15,7 +17,11 @@ const WijkenEnKernen = () => {
     fetch("/api/wijken")
       .then((res) => (res.ok ? res.json().catch(() => []) : []))
       .then((data: WijkItem[]) => {
-        setWijken(Array.isArray(data) ? data : []);
+        const list = Array.isArray(data) ? data : [];
+        setWijken(list);
+        if (list.length > 0 && !list.some((w) => !!w.vertegenwoordiger)) {
+          setTab("all");
+        }
         setLoading(false);
       })
       .catch(() => setLoading(false));
@@ -45,13 +51,17 @@ const WijkenEnKernen = () => {
       {/* Header */}
       <div className="max-w-3xl mb-12">
         <div className="text-xs uppercase tracking-[0.3em] text-accent mb-3 font-semibold">
-          Verken Steenwijkerland
+          Verken {party.municipalityName}
         </div>
         <h1 className="font-display text-5xl md:text-6xl mb-6 border-gold-line pb-4">
           Wijken en kernen
         </h1>
         <p className="text-base md:text-lg text-muted-foreground leading-relaxed">
-          Steenwijkerland bestaat uit de historische stad Steenwijk met daaromheen tientallen karakteristieke kernen, dorpen en buurtschappen. Ontdek hieronder de actuele status, vertegenwoordigers en dossiers van uw eigen woonomgeving.
+          {party.mapPreset === "hoogeveen"
+            ? "Gemeente Hoogeveen bestaat uit levendige stadswijken en tien karakteristieke dorpen. Ontdek hieronder de actuele status, vertegenwoordigers en raadsdossiers van uw eigen wijk of dorp."
+            : party.municipalityName.toLowerCase() === "steenwijkerland"
+              ? "Steenwijkerland bestaat uit de historische stad Steenwijk met daaromheen tientallen karakteristieke kernen, dorpen en buurtschappen. Ontdek hieronder de actuele status, vertegenwoordigers en dossiers van uw eigen woonomgeving."
+              : `Ontdek hieronder alle wijken, dorpen en kernen in de gemeente ${party.municipalityName} met hun actuele dossiers, aanspreekpunten en standpunten.`}
         </p>
       </div>
 
@@ -62,19 +72,29 @@ const WijkenEnKernen = () => {
           Geografische dossierverdeling per wijk of kern
         </h2>
         <p className="text-sm text-muted-foreground leading-relaxed mb-5">
-          Elke wijk en kern heeft een eigen profielpagina met een achtergrondfoto, wijkbeschrijving, aanspreekpunt, video's en dossiers. Zo weet u precies wat er speelt en wie u kunt benaderen.
+          Elke wijk en kern heeft een eigen profielpagina met een achtergrondfoto, wijkbeschrijving, aanspreekpunt, video&apos;s en dossiers. Zo weet u precies wat er speelt en wie u kunt benaderen.
         </p>
         <ul className="grid sm:grid-cols-3 gap-4 text-sm">
           <li className="flex items-start gap-3 bg-muted/30 p-3.5 rounded-lg border border-border/40">
             <span className="text-accent font-display text-xl leading-none mt-0.5">01</span>
             <span>
-              <span className="text-foreground font-medium">Stadswijken</span> liggen binnen de kern Steenwijkerland (bijv. Oostermeenthe, Centrum, De Gagels).
+              <span className="text-foreground font-medium">Stadswijken</span> binnen {party.municipalityName}{" "}
+              {party.mapPreset === "hoogeveen"
+                ? "(bijv. Centrum, Wolfsbos, Krakeel, De Weide)."
+                : party.municipalityName.toLowerCase() === "steenwijkerland"
+                  ? "(bijv. Oostermeenthe, Centrum, De Gagels)."
+                  : "met actuele dossiers en wijkpunten."}
             </span>
           </li>
           <li className="flex items-start gap-3 bg-muted/30 p-3.5 rounded-lg border border-border/40">
             <span className="text-accent font-display text-xl leading-none mt-0.5">02</span>
             <span>
-              <span className="text-foreground font-medium">Kernen & Dorpen</span> omvatten alle omliggende dorpen (bijv. Giethoorn, Vollenhove, Oldemarkt).
+              <span className="text-foreground font-medium">Kernen &amp; Dorpen</span> in de gemeente{" "}
+              {party.mapPreset === "hoogeveen"
+                ? "(bijv. Hollandscheveld, Elim, Pesse, Noordscheschut)."
+                : party.municipalityName.toLowerCase() === "steenwijkerland"
+                  ? "(bijv. Giethoorn, Vollenhove, Oldemarkt)."
+                  : `${party.municipalityName}.`}
             </span>
           </li>
           <li className="flex items-start gap-3 bg-muted/30 p-3.5 rounded-lg border border-border/40">

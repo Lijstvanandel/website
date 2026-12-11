@@ -19,10 +19,14 @@ import {
   Loader2,
   Trash2,
   Building2,
+  Image as ImageIcon,
+  Sparkles,
+  AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
@@ -135,10 +139,14 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
     eventCount?: number;
   } | null>(null);
 
-  // Step-up auth modal for sensitive updates
+  // Step-up auth modal for sensitive updates & clean starter reset
   const [stepUpOpen, setStepUpOpen] = useState(false);
+  const [stepUpMode, setStepUpMode] = useState<"sensitive" | "reset-starter">("sensitive");
   const [stepUpPayload, setStepUpPayload] = useState<Record<string, unknown> | null>(null);
   const [stepUpTitle, setStepUpTitle] = useState("Bevestig wijziging");
+  const [stepUpDescription, setStepUpDescription] = useState(
+    "Voor wijzigingen aan IBAN, Stripe-sleutels of SMTP-gegevens is een extra beveiligingsbevestiging vereist."
+  );
   const [currentPassword, setCurrentPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
   const [stepUpNeedsTotp, setStepUpNeedsTotp] = useState(Boolean(user?.twoFactorEnabled));
@@ -249,7 +257,7 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
     }
   };
 
-  const handleLogoUpload = async (variant: "primary" | "dark" | "favicon", file: File | null) => {
+  const handleLogoUpload = async (variant: "primary" | "dark" | "favicon" | "hero", file: File | null) => {
     if (!file) return;
     setUploadingLogo(variant);
     try {
@@ -267,16 +275,30 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       }
       setForm(data.settings);
       await refreshPartySettings();
-      toast.success("Logo succesvol geüpload en geactiveerd.");
+      toast.success(
+        variant === "hero"
+          ? "Hero-achtergrondfoto succesvol geüpload."
+          : "Logo succesvol geüpload en geactiveerd."
+      );
     } catch (err: any) {
-      toast.error(err?.message || "Fout bij uploaden van logo.");
+      toast.error(err?.message || "Fout bij uploaden van afbeelding.");
     } finally {
       setUploadingLogo(null);
     }
   };
 
-  const openStepUpConfirmation = (title: string, payload: Record<string, unknown>) => {
+  const openStepUpConfirmation = (
+    title: string,
+    payload: Record<string, unknown>,
+    mode: "sensitive" | "reset-starter" = "sensitive",
+    description?: string
+  ) => {
+    setStepUpMode(mode);
     setStepUpTitle(title);
+    setStepUpDescription(
+      description ||
+        "Voor wijzigingen aan IBAN, Stripe-sleutels of SMTP-gegevens is een extra beveiligingsbevestiging vereist."
+    );
     setStepUpPayload(payload);
     setCurrentPassword("");
     setTotpCode("");
@@ -291,8 +313,14 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
     }
     setSavingSensitive(true);
     try {
-      const res = await fetch("/api/admin/party-settings/sensitive", {
-        method: "PUT",
+      const endpoint =
+        stepUpMode === "reset-starter"
+          ? "/api/admin/party-settings/reset-starter-content"
+          : "/api/admin/party-settings/sensitive";
+      const method = stepUpMode === "reset-starter" ? "POST" : "PUT";
+
+      const res = await fetch(endpoint, {
+        method,
         headers: authHeaders,
         body: JSON.stringify({
           ...stepUpPayload,
@@ -310,16 +338,24 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       setStepUpOpen(false);
       setCurrentPassword("");
       setTotpCode("");
-      setStripeSecretKey("");
-      setStripeWebhookSecret("");
-      setSmtpPass("");
+      if (stepUpMode === "sensitive") {
+        setStripeSecretKey("");
+        setStripeWebhookSecret("");
+        setSmtpPass("");
+      }
       if (data.settings) setForm(data.settings);
       if (data.secrets) setSecrets(data.secrets);
       await refreshPartySettings();
-      toast.success(data.message || "Gevoelige instellingen veilig opgeslagen in de kluis.");
+      await fetchWijkenList();
+      toast.success(
+        data.message ||
+          (stepUpMode === "reset-starter"
+            ? "Website teruggezet naar schone start voor een nieuwe partij."
+            : "Gevoelige instellingen veilig opgeslagen in de kluis.")
+      );
       void loadSettings();
     } catch (err: any) {
-      toast.error(err?.message || "Opslaan mislukt.");
+      toast.error(err?.message || "Actie mislukt.");
     } finally {
       setSavingSensitive(false);
     }
@@ -852,6 +888,162 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
               </div>
             </div>
 
+            {/* Hero-sectie op startpagina */}
+            <div className="pt-6 border-t border-border space-y-5">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-accent" />
+                  Hero-sectie op de startpagina
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Pas alle teksten, kerncijfers en achtergrondfoto van het grote openingsblok op de homepagina aan.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-1.5 md:col-span-2">
+                  <label className="text-xs font-semibold text-foreground">Bovenregel (badge)</label>
+                  <Input
+                    value={form.heroBadgeText || ""}
+                    onChange={(e) => setForm({ ...form, heroBadgeText: e.target.value })}
+                    placeholder={`In de Gemeenteraad — ${form.municipalityName || "Hoogeveen"}`}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground">Hoofdkop regel 1</label>
+                  <Input
+                    value={form.heroHeadlineLine1 || ""}
+                    onChange={(e) => setForm({ ...form, heroHeadlineLine1: e.target.value })}
+                    placeholder="Meer inspraak"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground">Hoofdkop regel 2</label>
+                  <Input
+                    value={form.heroHeadlineLine2 || ""}
+                    onChange={(e) => setForm({ ...form, heroHeadlineLine2: e.target.value })}
+                    placeholder="Meer vrijheid"
+                  />
+                </div>
+                <div className="space-y-1.5 md:col-span-2">
+                  <label className="text-xs font-semibold text-foreground">Hoofdkop regel 3 (accentkleur)</label>
+                  <Input
+                    value={form.heroHeadlineLine3 || ""}
+                    onChange={(e) => setForm({ ...form, heroHeadlineLine3: e.target.value })}
+                    placeholder={form.partyName || "Echt Hoogeveen"}
+                  />
+                </div>
+                <div className="space-y-1.5 md:col-span-2">
+                  <label className="text-xs font-semibold text-foreground">Introductietekst in de hero</label>
+                  <Textarea
+                    rows={3}
+                    value={form.heroDescription || ""}
+                    onChange={(e) => setForm({ ...form, heroDescription: e.target.value })}
+                    placeholder={`Samen bouwen wij aan een sterke, betrokken en eerlijke gemeente ${form.municipalityName || "Hoogeveen"}.`}
+                  />
+                </div>
+              </div>
+
+              {/* Hero stats */}
+              <div className="space-y-2.5">
+                <label className="text-xs font-semibold text-foreground block">
+                  Kerncijfers onder de hero-knoppen (4 tegels)
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {(form.heroStats && form.heroStats.length > 0
+                    ? form.heroStats
+                    : [
+                        { value: "1", label: "Fractie" },
+                        { value: "100%", label: "Lokaal" },
+                        { value: String(wijkenCount || 24), label: "Wijken & Dorpen" },
+                        { value: "Direct", label: "Contact" },
+                      ]
+                  ).map((stat, idx) => (
+                    <div key={idx} className="border border-border rounded-lg p-3 space-y-2 bg-muted/15">
+                      <Input
+                        value={stat.value}
+                        onChange={(e) => {
+                          const next = [...(form.heroStats || [])];
+                          while (next.length <= idx) next.push({ value: "", label: "" });
+                          next[idx] = { ...next[idx], value: e.target.value };
+                          setForm({ ...form, heroStats: next });
+                        }}
+                        placeholder="Waarde (bijv. 2)"
+                        className="h-8 text-xs font-semibold"
+                      />
+                      <Input
+                        value={stat.label}
+                        onChange={(e) => {
+                          const next = [...(form.heroStats || [])];
+                          while (next.length <= idx) next.push({ value: "", label: "" });
+                          next[idx] = { ...next[idx], label: e.target.value };
+                          setForm({ ...form, heroStats: next });
+                        }}
+                        placeholder="Label (bijv. Raadszetels)"
+                        className="h-8 text-xs"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Hero background image upload */}
+              <div className="border border-border rounded-lg p-4 bg-muted/15 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-4 min-w-0">
+                  <div className="w-28 h-16 rounded border border-dashed border-border bg-background/60 flex items-center justify-center overflow-hidden shrink-0">
+                    {form.heroBackgroundUrl ? (
+                      <img
+                        src={form.heroBackgroundUrl}
+                        alt="Hero achtergrond"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <ImageIcon className="w-5 h-5 text-muted-foreground" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-foreground">Hero-achtergrondfoto (optioneel)</div>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      Upload een eigen luchtfoto of sfeerbeeld van {form.municipalityName || "uw gemeente"} (PNG/JPG/WebP, max. 5 MB). Zonder eigen foto wordt een strakke achtergrond in uw primaire partijkleur getoond.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <label className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-md border border-border bg-background hover:bg-muted text-xs font-medium cursor-pointer transition-colors">
+                    {uploadingLogo === "hero" ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>Upload foto</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      disabled={uploadingLogo !== null}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0] || null;
+                        void handleLogoUpload("hero", f);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                  {form.heroBackgroundUrl && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 px-2 text-destructive hover:text-destructive"
+                      onClick={() => void handleSaveBranding({ clearHeroBackground: true } as any)}
+                      title="Hero-achtergrondfoto verwijderen"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+
             <div className="flex justify-end pt-2">
               <Button
                 type="button"
@@ -860,8 +1052,39 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                 className="gap-2"
               >
                 {savingBranding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                Huisstijl & gegevens opslaan
+                Huisstijl, hero & gegevens opslaan
               </Button>
+            </div>
+
+            {/* Clean starter reset for new partner party */}
+            <div className="pt-6 border-t border-border">
+              <div className="rounded-lg border border-amber-500/35 bg-amber-500/5 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    Schone start voor een nieuwe partij
+                  </h3>
+                  <p className="text-xs text-muted-foreground leading-relaxed max-w-2xl">
+                    Richt u deze website in voor een andere partij dan Onafhankelijk Steenwijkerland? Met één klik verwijdert u alle voorbeeld-inhoud (nieuws, raadsleden, video&apos;s, agenda-items en foto&apos;s van Steenwijkerland) en start u schoon met 1 neutraal start-raadslid en 1 welkomstbericht. Uw beheerdersaccounts, partij-instellingen, SMTP/Stripe-kluis en huidige wijken blijven veilig bewaard.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="shrink-0 border-amber-500/50 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 text-xs gap-2"
+                  onClick={() =>
+                    openStepUpConfirmation(
+                      "Schone start uitvoeren",
+                      { keepExistingWijken: true },
+                      "reset-starter",
+                      "Let op: alle bestaande demo-nieuwsberichten, raadsleden, agenda-evenementen, video's, podcasts en voorbeelddocumenten worden vervangen door 1 leeg start-raadslid en 1 welkomstbericht. Uw beheerdersaccounts, partij-instellingen, SMTP/Stripe-kluis en ingestelde wijken blijven behouden."
+                    )
+                  }
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Schone start uitvoeren
+                </Button>
+              </div>
             </div>
           </div>
         )}
@@ -1257,6 +1480,62 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
               </div>
             </div>
 
+            {/* Leaflet agenda map center */}
+            <div className="p-4 rounded-lg border border-border bg-muted/15 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-semibold text-foreground">
+                    Middelpunt van de agendakaart (Leaflet)
+                  </h4>
+                  <p className="text-[11px] text-muted-foreground">
+                    Bepaalt waarop de kaart op <code>/agenda</code> standaard inzoomt. Wordt automatisch bijgewerkt wanneer u hierboven een gemeentekaart-preset kiest.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={savingBranding}
+                  onClick={() => void handleSaveBranding()}
+                  className="text-xs gap-1.5 shrink-0"
+                >
+                  {savingBranding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  Kaartpositie opslaan
+                </Button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-muted-foreground">Hoofdplaats op kaart</label>
+                  <Input
+                    value={form.mapCenterName || ""}
+                    onChange={(e) => setForm({ ...form, mapCenterName: e.target.value })}
+                    placeholder="Bijv. Hoogeveen"
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-muted-foreground">Breedtegraad (Lat)</label>
+                  <Input
+                    type="number"
+                    step="0.0001"
+                    value={form.mapCenterLat ?? 52.7885}
+                    onChange={(e) => setForm({ ...form, mapCenterLat: Number(e.target.value) })}
+                    className="h-8 text-xs font-mono tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-muted-foreground">Lengtegraad (Lng)</label>
+                  <Input
+                    type="number"
+                    step="0.0001"
+                    value={form.mapCenterLng ?? 6.1172}
+                    onChange={(e) => setForm({ ...form, mapCenterLng: Number(e.target.value) })}
+                    className="h-8 text-xs font-mono tabular-nums"
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Search bar */}
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
               <div className="relative w-full sm:max-w-sm">
@@ -1582,7 +1861,7 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
               <span>{stepUpTitle}</span>
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Voor wijzigingen aan IBAN, Stripe-sleutels of SMTP-gegevens is een extra beveiligingsbevestiging vereist.
+              {stepUpDescription}
             </DialogDescription>
           </DialogHeader>
 
@@ -1624,9 +1903,16 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
               >
                 Annuleren
               </Button>
-              <Button type="submit" disabled={savingSensitive} className="gap-2">
+              <Button
+                type="submit"
+                disabled={savingSensitive}
+                variant={stepUpMode === "reset-starter" ? "destructive" : "default"}
+                className="gap-2"
+              >
                 {savingSensitive ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
-                Bevestigen & versleuteld opslaan
+                {stepUpMode === "reset-starter"
+                  ? "Bevestigen & schone start uitvoeren"
+                  : "Bevestigen & versleuteld opslaan"}
               </Button>
             </DialogFooter>
           </form>

@@ -314,4 +314,97 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     expect(db.councilAgendaTopics[2].wijkSlugs).toContain("pesse");
     expect(db.councilAgendaTopics[2].wijkSlugs).toContain("stuifzand");
   });
+
+  it("persists custom hero texts, stats, contact email, and Hoogeveen map center coordinates", async () => {
+    const saveRes = await requestJson(baseUrl, "PUT", "/api/admin/party-settings/branding", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: {
+        partyName: "Echt Hoogeveen",
+        partyShortName: "EH",
+        municipalityName: "Hoogeveen",
+        contactEmail: "info@echthoogeveen.nl",
+        heroBadgeText: "In de Gemeenteraad — Hoogeveen",
+        heroHeadlineLine1: "Dichtbij de inwoner",
+        heroHeadlineLine2: "Voor elk dorp",
+        heroHeadlineLine3: "Echt Hoogeveen",
+        heroDescription: "Samen bouwen aan een sterk, betrokken en leefbaar Hoogeveen.",
+        heroStats: [
+          { value: "4", label: "Raadszetels" },
+          { value: "100%", label: "Lokaal" },
+          { value: "24", label: "Wijken & Dorpen" },
+          { value: "Direct", label: "Aanspreekbaar" },
+        ],
+        mapCenterLat: 52.725,
+        mapCenterLng: 6.476,
+        mapCenterName: "Hoogeveen",
+      },
+    });
+    expect(saveRes.status).toBe(200);
+    expect(saveRes.json?.success).toBe(true);
+
+    const pubRes = await requestJson(baseUrl, "GET", "/api/party-settings/public");
+    expect(pubRes.status).toBe(200);
+    expect(pubRes.json?.contactEmail).toBe("info@echthoogeveen.nl");
+    expect(pubRes.json?.municipalityName).toBe("Hoogeveen");
+    expect(pubRes.json?.heroBadgeText).toBe("In de Gemeenteraad — Hoogeveen");
+    expect(pubRes.json?.heroHeadlineLine3).toBe("Echt Hoogeveen");
+    expect(pubRes.json?.heroDescription).toContain("Hoogeveen");
+    expect(pubRes.json?.heroStats?.[0]).toEqual({ value: "4", label: "Raadszetels" });
+    expect(pubRes.json?.mapCenterLat).toBeCloseTo(52.725, 3);
+    expect(pubRes.json?.mapCenterLng).toBeCloseTo(6.476, 3);
+    expect(pubRes.json?.mapCenterName).toBe("Hoogeveen");
+  });
+
+  it("resets existing OSL demo content to a clean starter state via step-up-protected endpoint", async () => {
+    // Seed mockDb with OSL demo artifacts first
+    mockDb.fractieleden = [
+      { id: "sammy", name: "Sammy van Andel", imgUrl: "/uploads/sammy.jpg", role: "Fractievoorzitter" },
+      { id: "lisa", name: "Lisa Mars", imgUrl: "/uploads/lisa.jpg", role: "Raadslid" },
+    ];
+    mockDb.news = [
+      { id: "osl-1", title: "Onafhankelijk Steenwijkerland nieuws", imageUrl: "/assets/steenwijk.jpg" },
+    ];
+    mockDb.events = [{ id: "ev-1", title: "Bijeenkomst Steenwijk" }];
+    mockDb.speerpunten = [{ id: "sp-1", title: "Steenwijkerland speerpunt" }];
+
+    // 1. Missing step-up credentials must be rejected
+    const unauthorizedRes = await requestJson(baseUrl, "POST", "/api/admin/party-settings/reset-starter-content", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { keepExistingWijken: true },
+    });
+    expect(unauthorizedRes.status).toBe(400);
+
+    // 2. Valid step-up password + fresh TOTP succeeds (use next step to avoid replay conflict with earlier test)
+    const freshTotp = generateTotpCodeForCounter(totpSecret, getCurrentTotpStep() + 1);
+    const resetRes = await requestJson(baseUrl, "POST", "/api/admin/party-settings/reset-starter-content", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: {
+        currentPassword: adminPassword,
+        totpCode: freshTotp,
+        keepExistingWijken: true,
+      },
+    });
+    expect(resetRes.status).toBe(200);
+    expect(resetRes.json?.success).toBe(true);
+    expect(mockDb.partySeededClean).toBe(true);
+
+    // At most 1 neutral starter raadslid with no OSL photo or name
+    expect(mockDb.fractieleden).toHaveLength(1);
+    expect(mockDb.fractieleden[0].imgUrl).toBe("");
+    expect(JSON.stringify(mockDb.fractieleden)).not.toContain("Sammy");
+    expect(JSON.stringify(mockDb.fractieleden)).not.toContain("Lisa");
+    expect(JSON.stringify(mockDb.fractieleden)).not.toContain("Steenwijkerland");
+
+    // 1 welcome news article branded for Echt Hoogeveen, no OSL photo or text
+    expect(mockDb.news).toHaveLength(1);
+    expect(mockDb.news[0].thumbnailUrl).toBe("");
+    expect(mockDb.news[0].headerUrl).toBe("");
+    expect(mockDb.news[0].title).toContain("Echt Hoogeveen");
+    expect(JSON.stringify(mockDb.news)).not.toContain("Steenwijkerland");
+
+    // Demo events and speerpunten are cleared, while admin users remain intact
+    expect(mockDb.events).toHaveLength(0);
+    expect(mockDb.speerpunten).toHaveLength(0);
+    expect(mockDb.users.length).toBe(2);
+  });
 });

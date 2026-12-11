@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Calendar, MapPin, Clock, ArrowRight, BookOpen, Share2, Lock, CheckCircle2, History } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { toast } from "sonner";
 import { AgendaMap, AgendaEventLocation } from "@/components/AgendaMap";
 import { AgendaCalendar } from "@/components/AgendaCalendar";
@@ -11,6 +12,7 @@ import { ShareDialog } from "@/components/ShareDialog";
 import { GuestEventRegistrationModal } from "@/components/GuestEventRegistrationModal";
 
 export default function Agenda() {
+  const { settings: party } = usePartySettings();
   const [events, setEvents] = useState<EventItem[]>([]);
   const [showExpired, setShowExpired] = useState<boolean>(false);
   const [selectedEventId, setSelectedEventId] = useState<string | undefined>(undefined);
@@ -127,7 +129,7 @@ export default function Agenda() {
     const url = `${window.location.origin}/agenda/${event.id}`;
     const cleanDesc = event.shortDescription || (event.description ? event.description.replace(/<[^>]*>/g, '').slice(0, 160) : "");
     setShareData({
-      title: `${event.title} | Agenda Onafhankelijk Steenwijkerland`,
+      title: `${event.title} | Agenda ${party.partyName}`,
       description: cleanDesc,
       url,
       imageUrl: event.thumbnailUrl || event.backgroundUrl || event.headerUrl || event.image,
@@ -172,7 +174,7 @@ export default function Agenda() {
           <div className="text-xs uppercase tracking-[0.3em] text-accent mb-3">Activiteiten & Bijeenkomsten</div>
           <h1 className="text-5xl md:text-6xl font-display text-zinc-950 dark:text-white mb-6">Onze Agenda</h1>
           <p className="text-lg md:text-xl text-muted-foreground max-w-2xl mx-auto">
-            Blijf op de hoogte van onze activiteiten, raadsvergaderingen en bijeenkomsten in Steenwijkerland.
+            Blijf op de hoogte van onze activiteiten, raadsvergaderingen en bijeenkomsten in {party.municipalityName}.
           </p>
         </div>
 

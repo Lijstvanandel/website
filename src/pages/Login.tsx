@@ -37,6 +37,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import {
   LoginBenefitItem,
   LoginPageSettings,
@@ -58,6 +59,7 @@ export default function Login() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { login, isAuthenticated, loading } = useAuth();
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const [isLoading, setIsLoading] = useState(false);
   const [pendingApprovalNotice, setPendingApprovalNotice] = useState<string | null>(null);
   const [twoFactorChallenge, setTwoFactorChallenge] = useState<{
@@ -72,8 +74,17 @@ export default function Login() {
   const redirectUrl = searchParams.get("redirect");
 
   // Dynamic benefits carousel state
-  const [benefits, setBenefits] = useState<LoginBenefitItem[]>(DEFAULT_LOGIN_BENEFITS);
-  const [loginSettings, setLoginSettings] = useState<LoginPageSettings>(DEFAULT_LOGIN_SETTINGS);
+  const [benefits, setBenefits] = useState<LoginBenefitItem[]>(() =>
+    isDefaultOsl ? DEFAULT_LOGIN_BENEFITS : []
+  );
+  const [loginSettings, setLoginSettings] = useState<LoginPageSettings>(() =>
+    isDefaultOsl
+      ? DEFAULT_LOGIN_SETTINGS
+      : {
+          ...DEFAULT_LOGIN_SETTINGS,
+          sectionSubtitle: `Als lid van ${party.partyName} staat u dicht bij de lokale politiek van ${party.municipalityName} en bouwt u actief mee aan een betrokken en sterke gemeenschap.`,
+        }
+  );
   const [activeSlide, setActiveSlide] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
 
@@ -340,7 +351,7 @@ export default function Login() {
           Inloggen Ledenportaal
         </h1>
         <p className="text-foreground/80 max-w-lg mx-auto text-base">
-          Welkom terug bij Onafhankelijk Steenwijkerland. Log in met uw account om toegang te krijgen tot uw persoonlijke omgeving.
+          Welkom terug bij {party.partyName}. Log in met uw account om toegang te krijgen tot uw persoonlijke omgeving.
         </p>
       </div>
 
@@ -598,7 +609,7 @@ export default function Login() {
 
             <p className="text-sm text-foreground/80 mb-5 leading-relaxed">
               {loginSettings.sectionSubtitle ||
-                "Als lid van Onafhankelijk Steenwijkerland staat u dicht bij de lokale politiek van Steenwijkerland en bouwt u actief mee aan een betrokken en sterke gemeenschap."}
+                `Als lid van ${party.partyName} staat u dicht bij de lokale politiek van ${party.municipalityName} en bouwt u actief mee aan een betrokken en sterke gemeenschap.`}
             </p>
 
             {/* Automatisch scrollend carrousel van voordelen */}
@@ -612,21 +623,26 @@ export default function Login() {
                     {benefits.map((benefit, index) => (
                       <div key={benefit.id || index} className="w-full shrink-0 space-y-3">
                         {/* Gekoppelde afbeelding BOVEN het balkje */}
-                        <div className="relative aspect-16/10 w-full rounded-xl overflow-hidden border border-accent/25 bg-muted shadow-sm">
-                          <img
-                            src={benefit.imageUrl || "/assets/markt-steenwijk.jpg"}
-                            alt={benefit.imageAlt || benefit.text}
-                            className="w-full h-full object-cover"
-                            onError={(e) => {
-                              (e.currentTarget as HTMLImageElement).src =
-                                "/assets/markt-steenwijk.jpg";
-                            }}
-                          />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent pointer-events-none" />
-                          <span className="absolute top-3 right-3 px-2.5 py-0.5 rounded-full bg-black/60 backdrop-blur-xs text-white text-[11px] font-semibold">
-                            {index + 1} / {benefits.length}
-                          </span>
-                        </div>
+                        {(benefit.imageUrl || isDefaultOsl) && (
+                          <div className="relative aspect-16/10 w-full rounded-xl overflow-hidden border border-accent/25 bg-muted shadow-sm">
+                            <img
+                              src={benefit.imageUrl || "/assets/markt-steenwijk.jpg"}
+                              alt={benefit.imageAlt || benefit.text}
+                              className="w-full h-full object-cover"
+                              onError={(e) => {
+                                if (isDefaultOsl) {
+                                  (e.currentTarget as HTMLImageElement).src = "/assets/markt-steenwijk.jpg";
+                                } else {
+                                  (e.currentTarget as HTMLImageElement).style.display = "none";
+                                }
+                              }}
+                            />
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent pointer-events-none" />
+                            <span className="absolute top-3 right-3 px-2.5 py-0.5 rounded-full bg-black/60 backdrop-blur-xs text-white text-[11px] font-semibold">
+                              {index + 1} / {benefits.length}
+                            </span>
+                          </div>
+                        )}
 
                         {/* Het balkje met geselecteerd icoon en aanpasbare tekst onder de afbeelding */}
                         <div className="flex items-start gap-3.5 p-3.5 rounded-xl bg-background/80 border border-accent/25 backdrop-blur-sm shadow-xs transition-colors">

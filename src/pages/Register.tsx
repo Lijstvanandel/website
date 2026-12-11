@@ -21,6 +21,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { safeJson } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { MembershipHelpModal } from "@/components/MembershipHelpModal";
@@ -164,6 +165,7 @@ export default function Register() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { login } = useAuth();
+  const { settings: party } = usePartySettings();
 
   const [isLoading, setIsLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -202,12 +204,12 @@ export default function Register() {
           amount: 12.0,
           currency: "eur",
           interval: "year",
-          productName: "Lidmaatschap Onafhankelijk Steenwijkerland (1 jaar)",
+          productName: `Lidmaatschap ${party.partyName} (1 jaar)`,
           description: "Jaarlijkse contributie voor partijleden",
           requirePaymentAtRegistration: true,
           isStripeConfigured: false,
-          bankIban: "NL91 RBRB 0823 4192 11",
-          bankAccountName: "Onafhankelijk Steenwijkerland",
+          bankIban: party.donationIban || "",
+          bankAccountName: party.donationAccountHolder || party.partyName,
           manualPaymentAmount: 25.0,
           popupEnabled: true,
           popupDelaySeconds: 90,
@@ -375,7 +377,7 @@ export default function Register() {
               De beheerder is op de hoogte.
             </p>
             <p className="text-muted-foreground text-sm mt-3 max-w-md mx-auto leading-relaxed">
-              Uw aanmelding voor het fractieportaal (Steenwijkerland) is succesvol ingediend. Omdat dit portaal exclusief voor fracties is, dient een beheerder uw account eerst te accepteren. Zodra dit is gebeurd, kunt u direct inloggen.
+              Uw aanmelding voor het fractieportaal ({party.municipalityName}) is succesvol ingediend. Omdat dit portaal exclusief voor fracties is, dient een beheerder uw account eerst te accepteren. Zodra dit is gebeurd, kunt u direct inloggen.
             </p>
           </div>
 
@@ -476,7 +478,7 @@ export default function Register() {
                 <h2 className="text-3xl font-display font-bold text-foreground">Hartelijk welkom als lid!</h2>
                 <p className="text-muted-foreground mt-2 max-w-md mx-auto">
                   Uw lidmaatschapscontributie van €
-                  {membershipConfig ? membershipConfig.amount.toFixed(2) : "12.00"} voor Onafhankelijk Steenwijkerland is succesvol voldaan.
+                  {membershipConfig ? membershipConfig.amount.toFixed(2) : "12.00"} voor {party.partyName} is succesvol voldaan.
                 </p>
               </div>
 
@@ -543,7 +545,7 @@ export default function Register() {
           Word lid
         </h1>
         <p className="text-foreground/80">
-          Registreer u bij Onafhankelijk Steenwijkerland en steun onze lokale beweging
+          Registreer u bij {party.partyName} en steun onze lokale beweging
         </p>
       </div>
 
@@ -897,10 +899,10 @@ export default function Register() {
                   </FormControl>
                   <div className="space-y-1 leading-none">
                     <FormLabel className="cursor-pointer font-medium text-foreground">
-                      Ontvang de periodieke Onafhankelijk Steenwijkerland (OSL) Nieuwsbrief
+                      Ontvang de periodieke {party.partyName}{party.partyShortName ? ` (${party.partyShortName})` : ""} Nieuwsbrief
                     </FormLabel>
                     <FormDescription>
-                      Blijf op de hoogte van actuele standpunten, fractieverslagen en bijeenkomsten in Steenwijkerland.
+                      Blijf op de hoogte van actuele standpunten, fractieverslagen en bijeenkomsten in {party.municipalityName}.
                     </FormDescription>
                   </div>
                 </FormItem>
@@ -977,7 +979,7 @@ export default function Register() {
             </div>
 
             <div className="mt-4 text-center text-xs text-muted-foreground">
-              Al lid van Onafhankelijk Steenwijkerland?{" "}
+              Al lid van {party.partyName}?{" "}
               <Link
                 to={redirectUrl ? `/login?redirect=${encodeURIComponent(redirectUrl)}` : "/login"}
                 className="text-primary hover:underline font-semibold"

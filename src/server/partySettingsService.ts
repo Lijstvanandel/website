@@ -7,6 +7,11 @@ import { isTwoFactorActiveForUser, decryptTotpSecret, verifyTotpCode } from "./t
 export type MapPresetId = "steenwijkerland" | "hoogeveen" | "custom";
 export type CouncilProviderId = "ibabs" | "notubiz";
 
+export interface HeroStatItem {
+  value: string;
+  label: string;
+}
+
 export interface PublicPartySettings {
   partyName: string;
   partyShortName: string;
@@ -17,6 +22,13 @@ export interface PublicPartySettings {
   logoUrl: string;
   logoDarkUrl: string;
   faviconUrl: string;
+  heroBackgroundUrl: string;
+  heroBadgeText: string;
+  heroHeadlineLine1: string;
+  heroHeadlineLine2: string;
+  heroHeadlineLine3: string;
+  heroDescription: string;
+  heroStats: HeroStatItem[];
   contactEmail: string;
   postalAddress: string;
   facebookUrl: string;
@@ -29,11 +41,15 @@ export interface PublicPartySettings {
   donationDescription: string;
   stripePublishableKey: string;
   mapPreset: MapPresetId;
+  mapCenterLat: number;
+  mapCenterLng: number;
+  mapCenterName: string;
   councilProvider: CouncilProviderId;
   notubizMunicipalityName: string;
   notubizOrganisationId: string;
   notubizPortalUrl: string;
   autoSyncEnabled: boolean;
+  isBlankStarter?: boolean;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -144,13 +160,104 @@ export function maskSecretHint(secret: string | undefined | null, prefixLen = 0)
   return `••••••••${tail}`;
 }
 
+export const OSL_DEFAULT_HERO_STATS: HeroStatItem[] = [
+  { value: "2", label: "Raadszetels" },
+  { value: "2", label: "Burgerraadsleden" },
+  { value: "10", label: "Speerpunten" },
+  { value: "∞", label: "Lokale trots" },
+];
+
+export const PARTNER_DEFAULT_HERO_STATS: HeroStatItem[] = [
+  { value: "100%", label: "Lokaal" },
+  { value: "100%", label: "Onafhankelijk" },
+  { value: "24/7", label: "Aanspreekbaar" },
+  { value: "∞", label: "Betrokken" },
+];
+
+export function resolvePresetMapCenter(
+  mapPreset: MapPresetId,
+  municipalityName?: string
+): { lat: number; lng: number; name: string } {
+  const muniLower = String(municipalityName || "").toLowerCase();
+  if (mapPreset === "hoogeveen" || muniLower.includes("hoogeveen")) {
+    return { lat: 52.725, lng: 6.476, name: "Hoogeveen" };
+  }
+  return { lat: 52.7885, lng: 6.1172, name: municipalityName && !muniLower.includes("steenwijk") ? municipalityName : "Steenwijk" };
+}
+
+export function isDefaultOslParty(settings?: Partial<PublicPartySettings> | null): boolean {
+  if (!settings) return true;
+  if (settings.isBlankStarter) return false;
+  const pName = String(settings.partyName || "").trim().toLowerCase();
+  const muni = String(settings.municipalityName || "").trim().toLowerCase();
+  if (settings.mapPreset && settings.mapPreset !== "steenwijkerland") return false;
+  if (pName && pName !== "onafhankelijk steenwijkerland") return false;
+  if (muni && muni !== "steenwijkerland") return false;
+  return true;
+}
+
+/**
+ * Returns true when this instance is configured as a fresh partner/new-party deployment
+ * (e.g. PARTY_SEED_MODE=blank, custom PARTY_NAME, MAP_PRESET=hoogeveen, or COUNCIL_PROVIDER=notubiz)
+ * so we NEVER seed OSL photos, Sammy/Lisa profiles, or Steenwijkerland demo content.
+ */
+export function isBlankPartySeedMode(): boolean {
+  const seedEnv = String(process.env.PARTY_SEED_MODE || process.env.INITIAL_SEED_MODE || "")
+    .trim()
+    .toLowerCase();
+  if (seedEnv === "blank" || seedEnv === "clean" || seedEnv === "partner" || seedEnv === "empty") {
+    return true;
+  }
+  if (seedEnv === "osl") {
+    return false;
+  }
+  const envPartyName = String(process.env.PARTY_NAME || "").trim().toLowerCase();
+  if (envPartyName && envPartyName !== "onafhankelijk steenwijkerland") {
+    return true;
+  }
+  const envMap = String(process.env.MAP_PRESET || "").trim().toLowerCase();
+  if (envMap && envMap !== "steenwijkerland") {
+    return true;
+  }
+  const envProvider = String(process.env.COUNCIL_PROVIDER || "").trim().toLowerCase();
+  if (envProvider === "notubiz") {
+    return true;
+  }
+  try {
+    const stored = getKvValue<Partial<PublicPartySettings>>(PARTY_SETTINGS_KV_KEY);
+    if (stored && !isDefaultOslParty(stored)) {
+      return true;
+    }
+  } catch {
+    // ignore before sqlite init
+  }
+  return false;
+}
+
 export function getDefaultPartySettings(): PublicPartySettings {
   const envDomain = (process.env.PRIMARY_DOMAIN || "onafhankelijksteenwijkerland.nl")
     .trim()
     .replace(/^https?:\/\//i, "")
     .replace(/\/+$/, "");
   const partyName = (process.env.PARTY_NAME || "Onafhankelijk Steenwijkerland").trim();
-  const partyShortName = (process.env.PARTY_SHORT_NAME || "OSL").trim();
+  const isOslEnv =
+    partyName.toLowerCase() === "onafhankelijk steenwijkerland" &&
+    String(process.env.MAP_PRESET || "steenwijkerland").trim().toLowerCase() === "steenwijkerland" &&
+    String(process.env.COUNCIL_PROVIDER || "ibabs").trim().toLowerCase() !== "notubiz" &&
+    String(process.env.PARTY_SEED_MODE || process.env.INITIAL_SEED_MODE || "").trim().toLowerCase() !== "blank";
+
+  const partyShortName = (
+    process.env.PARTY_SHORT_NAME ||
+    (isOslEnv
+      ? "OSL"
+      : partyName
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((w) => w[0])
+          .join("")
+          .toUpperCase()
+          .slice(0, 6) || "PARTIJ")
+  ).trim();
   const contactEmail = (
     process.env.PARTY_CONTACT_EMAIL ||
     process.env.SMTP_USER ||
@@ -163,39 +270,64 @@ export function getDefaultPartySettings(): PublicPartySettings {
     .toLowerCase();
   const mapPreset: MapPresetId =
     mapRaw === "hoogeveen" ? "hoogeveen" : mapRaw === "custom" ? "custom" : "steenwijkerland";
+  const municipalityName = (
+    process.env.MUNICIPALITY_NAME || (mapPreset === "hoogeveen" ? "Hoogeveen" : "Steenwijkerland")
+  ).trim();
+  const mapCenter = resolvePresetMapCenter(mapPreset, municipalityName);
 
   return {
     partyName,
     partyShortName,
     slogan: (
       process.env.PARTY_TAGLINE ||
-      "Een lokale stem voor Steenwijkerland. Voor lokale binding, behoud van natuur en bestuur dichtbij de inwoner."
+      (isOslEnv
+        ? "Een lokale stem voor Steenwijkerland. Voor lokale binding, behoud van natuur en bestuur dichtbij de inwoner."
+        : `Een sterke, onafhankelijke lokale stem voor alle inwoners van ${municipalityName}.`)
     ).trim(),
-    portalSubtitle: (process.env.PARTY_PORTAL_SUBTITLE || "Ledenportaal Steenwijkerland").trim(),
+    portalSubtitle: (process.env.PARTY_PORTAL_SUBTITLE || `Ledenportaal ${municipalityName}`).trim(),
     twoFactorIssuer: (process.env.TWO_FACTOR_ISSUER || partyName).trim(),
-    municipalityName: (
-      process.env.MUNICIPALITY_NAME || (mapPreset === "hoogeveen" ? "Hoogeveen" : "Steenwijkerland")
-    ).trim(),
+    municipalityName,
     logoUrl: "",
     logoDarkUrl: "",
     faviconUrl: "",
+    heroBackgroundUrl: "",
+    heroBadgeText: (
+      process.env.HERO_BADGE_TEXT || `In de Gemeenteraad — ${municipalityName}`
+    ).trim(),
+    heroHeadlineLine1: (process.env.HERO_HEADLINE_1 || (isOslEnv ? "Meer inspraak" : "Dichtbij de inwoner")).trim(),
+    heroHeadlineLine2: (process.env.HERO_HEADLINE_2 || (isOslEnv ? "Meer vrijheid" : `Voor ${municipalityName}`)).trim(),
+    heroHeadlineLine3: (process.env.HERO_HEADLINE_3 || partyName).trim(),
+    heroDescription: (
+      process.env.HERO_DESCRIPTION ||
+      (isOslEnv
+        ? "Met twee raadszetels zetten Sammy van Andel en Lisa Mars zich in voor een gemeente waar lokale binding telt, natuur beschermd wordt en bestuur dichtbij staat."
+        : `${partyName} zet zich in voor een leefbare, sterke gemeente ${municipalityName} waar lokale betrokkenheid telt en het bestuur dichtbij inwoners staat.`)
+    ).trim(),
+    heroStats: isOslEnv ? [...OSL_DEFAULT_HERO_STATS] : [...PARTNER_DEFAULT_HERO_STATS],
     contactEmail,
-    postalAddress: (process.env.PARTY_ADDRESS || "Vendelweg 1, 8331 XE Steenwijk").trim(),
-    facebookUrl: "https://www.facebook.com/onafhankelijksteenwijkerland",
-    instagramUrl: "https://www.instagram.com/onafhankelijksteenwijkerland",
+    postalAddress: (process.env.PARTY_ADDRESS || (isOslEnv ? "Vendelweg 1, 8331 XE Steenwijk" : "")).trim(),
+    facebookUrl: isOslEnv ? "https://www.facebook.com/onafhankelijksteenwijkerland" : "",
+    instagramUrl: isOslEnv ? "https://www.instagram.com/onafhankelijksteenwijkerland" : "",
     primaryColor: DEFAULT_HEX_PRIMARY,
     accentColor: DEFAULT_HEX_ACCENT,
     surfaceTone: "dark",
-    donationIban: "NL91 RBRB 0823 4192 11",
+    donationIban: isOslEnv ? "NL91 RBRB 0823 4192 11" : "",
     donationAccountHolder: partyName,
     donationDescription: `Donatie ${partyName}`,
     stripePublishableKey: (process.env.STRIPE_PUBLISHABLE_KEY || "").trim(),
     mapPreset,
+    mapCenterLat: Number(process.env.MAP_CENTER_LAT) || mapCenter.lat,
+    mapCenterLng: Number(process.env.MAP_CENTER_LNG) || mapCenter.lng,
+    mapCenterName: (process.env.MAP_CENTER_NAME || mapCenter.name).trim(),
     councilProvider,
-    notubizMunicipalityName: (process.env.NOTUBIZ_MUNICIPALITY_NAME || "Gemeente Hoogeveen").trim(),
+    notubizMunicipalityName: (process.env.NOTUBIZ_MUNICIPALITY_NAME || `Gemeente ${municipalityName}`).trim(),
     notubizOrganisationId: (process.env.COUNCIL_ORG_ID || process.env.NOTUBIZ_ORG_ID || "").trim(),
-    notubizPortalUrl: (process.env.NOTUBIZ_PORTAL_URL || "https://hoogeveen.notubiz.nl").trim(),
+    notubizPortalUrl: (
+      process.env.NOTUBIZ_PORTAL_URL ||
+      (mapPreset === "hoogeveen" ? "https://hoogeveen.notubiz.nl" : "")
+    ).trim(),
     autoSyncEnabled: true,
+    isBlankStarter: !isOslEnv,
   };
 }
 
@@ -211,24 +343,130 @@ export function getEffectivePartySettings(): PublicPartySettings {
     return defaults;
   }
 
+  const partyName = (stored.partyName || defaults.partyName).trim();
+  const mapPreset: MapPresetId =
+    stored.mapPreset === "hoogeveen" || stored.mapPreset === "custom" || stored.mapPreset === "steenwijkerland"
+      ? stored.mapPreset
+      : defaults.mapPreset;
+  const municipalityName = (stored.municipalityName || defaults.municipalityName).trim();
+  const isOsl = isDefaultOslParty({ ...defaults, ...stored, partyName, municipalityName, mapPreset });
+  const presetCenter = resolvePresetMapCenter(mapPreset, municipalityName);
+
+  const hasCustomLat = typeof stored.mapCenterLat === "number" && Number.isFinite(stored.mapCenterLat);
+  const hasCustomLng = typeof stored.mapCenterLng === "number" && Number.isFinite(stored.mapCenterLng);
+
+  const rawHeroStats = Array.isArray(stored.heroStats) && stored.heroStats.length > 0
+    ? stored.heroStats
+        .slice(0, 4)
+        .map((s) => ({
+          value: String(s?.value ?? "").trim().slice(0, 16),
+          label: String(s?.label ?? "").trim().slice(0, 40),
+        }))
+        .filter((s) => s.value || s.label)
+    : null;
+
+  const fallbackBadge = `In de Gemeenteraad — ${municipalityName}`;
+  const fallbackDesc = isOsl
+    ? defaults.heroDescription
+    : `${partyName} zet zich in voor een leefbare, sterke gemeente ${municipalityName} waar lokale betrokkenheid telt en het bestuur dichtbij inwoners staat.`;
+
   return {
     ...defaults,
     ...stored,
-    partyName: (stored.partyName || defaults.partyName).trim(),
+    partyName,
     partyShortName: (stored.partyShortName ?? defaults.partyShortName).trim(),
-    slogan: (stored.slogan ?? defaults.slogan).trim(),
-    portalSubtitle: (stored.portalSubtitle || defaults.portalSubtitle).trim(),
-    twoFactorIssuer: (stored.twoFactorIssuer || stored.partyName || defaults.twoFactorIssuer).trim(),
-    municipalityName: (stored.municipalityName || defaults.municipalityName).trim(),
+    slogan: (
+      stored.slogan !== undefined
+        ? stored.slogan
+        : isOsl
+          ? defaults.slogan
+          : `Een lokale stem voor ${municipalityName}.`
+    ).trim(),
+    portalSubtitle: (
+      stored.portalSubtitle !== undefined
+        ? stored.portalSubtitle
+        : `Ledenportaal ${municipalityName}`
+    ).trim(),
+    twoFactorIssuer: (stored.twoFactorIssuer || partyName || defaults.twoFactorIssuer).trim(),
+    municipalityName,
+    heroBackgroundUrl: (stored.heroBackgroundUrl ?? defaults.heroBackgroundUrl ?? "").trim(),
+    heroBadgeText: (
+      stored.heroBadgeText !== undefined
+        ? stored.heroBadgeText
+        : fallbackBadge
+    ).trim(),
+    heroHeadlineLine1: (
+      stored.heroHeadlineLine1 !== undefined
+        ? stored.heroHeadlineLine1
+        : isOsl
+          ? defaults.heroHeadlineLine1
+          : "Dichtbij de inwoner"
+    ).trim(),
+    heroHeadlineLine2: (
+      stored.heroHeadlineLine2 !== undefined
+        ? stored.heroHeadlineLine2
+        : isOsl
+          ? defaults.heroHeadlineLine2
+          : `Voor ${municipalityName}`
+    ).trim(),
+    heroHeadlineLine3: (
+      stored.heroHeadlineLine3 !== undefined
+        ? stored.heroHeadlineLine3
+        : partyName
+    ).trim(),
+    heroDescription: (
+      stored.heroDescription !== undefined
+        ? stored.heroDescription
+        : fallbackDesc
+    ).trim(),
+    heroStats: rawHeroStats && rawHeroStats.length > 0
+      ? rawHeroStats
+      : isOsl
+        ? defaults.heroStats
+        : [...PARTNER_DEFAULT_HERO_STATS],
+    postalAddress: (
+      stored.postalAddress !== undefined
+        ? stored.postalAddress
+        : isOsl
+          ? defaults.postalAddress
+          : ""
+    ).trim(),
+    facebookUrl: (
+      stored.facebookUrl !== undefined
+        ? stored.facebookUrl
+        : isOsl
+          ? defaults.facebookUrl
+          : ""
+    ).trim(),
+    instagramUrl: (
+      stored.instagramUrl !== undefined
+        ? stored.instagramUrl
+        : isOsl
+          ? defaults.instagramUrl
+          : ""
+    ).trim(),
+    donationIban: (
+      stored.donationIban !== undefined
+        ? stored.donationIban
+        : isOsl
+          ? defaults.donationIban
+          : ""
+    ).trim(),
+    donationAccountHolder: (
+      stored.donationAccountHolder !== undefined
+        ? stored.donationAccountHolder
+        : partyName
+    ).trim(),
     primaryColor: isValidHexColor(stored.primaryColor) ? stored.primaryColor.trim() : defaults.primaryColor,
     accentColor: isValidHexColor(stored.accentColor) ? stored.accentColor.trim() : defaults.accentColor,
     surfaceTone: stored.surfaceTone === "light" ? "light" : "dark",
-    mapPreset:
-      stored.mapPreset === "hoogeveen" || stored.mapPreset === "custom" || stored.mapPreset === "steenwijkerland"
-        ? stored.mapPreset
-        : defaults.mapPreset,
+    mapPreset,
+    mapCenterLat: hasCustomLat ? stored.mapCenterLat! : presetCenter.lat,
+    mapCenterLng: hasCustomLng ? stored.mapCenterLng! : presetCenter.lng,
+    mapCenterName: (stored.mapCenterName || presetCenter.name).trim(),
     councilProvider: stored.councilProvider === "notubiz" ? "notubiz" : "ibabs",
     stripePublishableKey: (stored.stripePublishableKey || defaults.stripePublishableKey).trim(),
+    isBlankStarter: stored.isBlankStarter ?? !isOsl,
   };
 }
 

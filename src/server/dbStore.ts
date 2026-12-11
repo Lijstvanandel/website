@@ -12,12 +12,286 @@ import { LEGAL_DOCUMENTS } from "../data/legalDocuments.js";
 import { invalidatePublicSiteSnapshot } from "./siteSnapshotCache.js";
 import { getDbFromSqlite, saveDbToSqlite } from "./sqliteDatabase.js";
 import { ensureBestuurDocumentPdf } from "./organizationDocService.js";
+import {
+  getEffectivePartySettings,
+  isBlankPartySeedMode,
+  type PublicPartySettings,
+} from "./partySettingsService.js";
+import { buildHoogeveenWijkenRecords } from "./wijkDistributionService.js";
 
 let isInitialDbSeeded = false;
 
+export function buildCleanPartyStarterData(settings: PublicPartySettings) {
+  const partyName = settings.partyName || "Lokale Partij";
+  const municipalityName = settings.municipalityName || "Uw Gemeente";
+  const contactEmail = settings.contactEmail || "info@example.nl";
+  const todayIso = new Date().toISOString();
+  const todayDate = todayIso.slice(0, 10);
+
+  return {
+    fractieleden: [
+      {
+        id: "starter-raadslid-1",
+        name: "Voorbeeld Raadslid",
+        role: "Fractievoorzitter",
+        type: "Raadslid",
+        imgUrl: "",
+        bio: `Dit is een startprofiel voor de fractie van ${partyName} in ${municipalityName}. Bewerk of vervang dit profiel in het Beheerdersdashboard en voeg uw eigen fractieleden en foto's toe.`,
+        email: contactEmail,
+        order: 1,
+      },
+    ],
+    news: [
+      {
+        id: "welkom-startbericht",
+        title: `Welkom op de website van ${partyName}`,
+        excerpt: `Volg hier het laatste nieuws, standpunten en ontwikkelingen van ${partyName} voor alle inwoners van ${municipalityName}.`,
+        description: `Volg hier het laatste nieuws, standpunten en ontwikkelingen van ${partyName} voor alle inwoners van ${municipalityName}.`,
+        content: `<p>Welkom op de officiële website van <strong>${partyName}</strong> in de gemeente <strong>${municipalityName}</strong>.</p><p>Via het Beheerdersdashboard kunt u dit startbericht aanpassen of verwijderen en direct uw eigen nieuwsberichten, foto's, standpunten en agenda-activiteiten publiceren.</p>`,
+        date: todayDate,
+        createdAt: todayIso,
+        author: partyName,
+        thumbnailUrl: "",
+        headerUrl: "",
+        category: "Algemeen",
+      },
+    ],
+    categories: [
+      { id: "cat-algemeen", name: "Algemeen", slug: "algemeen" },
+      { id: "cat-gemeenteraad", name: "Gemeenteraad", slug: "gemeenteraad" },
+      { id: "cat-wijken", name: "Wijken & Dorpen", slug: "wijken-en-dorpen" },
+      { id: "cat-persbericht", name: "Persbericht", slug: "persbericht" },
+    ],
+    membershipSettings: {
+      yearlyFee: 25,
+      productName: `Lidmaatschap ${partyName} (1 jaar)`,
+      bankIban: settings.donationIban || "",
+      bankAccountName: settings.donationAccountHolder || partyName,
+      contactEmail,
+      paymentDescription: `Contributie ${partyName}`,
+    },
+    chairmanDailyBoard: {
+      partyName,
+      boardTitle: `Bestuur ${partyName}`,
+      boardSubtitle: `Verenigingsbestuur van ${partyName}`,
+      pageIntro: `Het bestuur van ${partyName} ondersteunt de vereniging, leden en fractie in de gemeente ${municipalityName}.`,
+      chairman: {
+        roleTitle: "Voorzitter",
+        name: "Nog in te vullen",
+        bio: `Bestuursvoorzitter van ${partyName}. Pas deze gegevens aan via het bestuur- of beheerdersportaal.`,
+        email: contactEmail,
+        img: "",
+        socials: { instagram: "", facebook: "", linkedin: "" },
+      },
+      secretary: {
+        roleTitle: "Secretaris",
+        name: "Nog in te vullen",
+        bio: `Secretaris van ${partyName}.`,
+        email: contactEmail,
+        img: "",
+        socials: { instagram: "", facebook: "", linkedin: "" },
+      },
+      treasurer: {
+        roleTitle: "Penningmeester",
+        name: "Nog in te vullen",
+        bio: `Penningmeester van ${partyName}.`,
+        email: contactEmail,
+        img: "",
+        socials: { instagram: "", facebook: "", linkedin: "" },
+      },
+      additionalMembers: [],
+      organisatieDocs: [],
+    },
+    loginBenefits: [
+      {
+        id: "ben-1",
+        icon: "Users",
+        title: `Bouw mee aan ${municipalityName}`,
+        description: `Praat rechtstreeks mee over lokale keuzes, wijken en dorpen in ${municipalityName}.`,
+      },
+      {
+        id: "ben-2",
+        icon: "FileText",
+        title: "Toegang tot ledenportaal",
+        description: `Bekijk actuele stukken, agenda's en exclusieve updates van ${partyName}.`,
+      },
+      {
+        id: "ben-3",
+        icon: "Calendar",
+        title: "Bijeenkomsten & ALV",
+        description: "Meld u direct aan voor ledenvergaderingen en thema-avonden.",
+      },
+    ],
+    loginSettings: {
+      heading: `Welkom bij ${partyName}`,
+      subheading: `Log in of word lid en bouw samen mee aan een sterk ${municipalityName}.`,
+      showBenefits: true,
+    },
+  };
+}
+
+/**
+ * Wipe OSL/Steenwijkerland demo content and initialize a clean starter state for a new/partner party.
+ * Preserves user accounts, Vault secrets, party settings, and (optionally) current wijken.
+ */
+export function resetDatabaseToCleanPartyStarter(
+  db: any,
+  settings: PublicPartySettings,
+  options?: { keepExistingWijken?: boolean }
+) {
+  const starter = buildCleanPartyStarterData(settings);
+  db.partySeededClean = true;
+  db.councilResearchSeeded = true;
+  db.fractieleden = starter.fractieleden;
+  db.news = starter.news;
+  db.categories = starter.categories;
+  db.videos = [];
+  db.podcasts = [];
+  db.events = [];
+  db.faqs = [];
+  db.speerpunten = [];
+  db.documents = [];
+  db.stemgedrag = [];
+  db.stellingen = [];
+  db.stellingSubmissions = [];
+  db.qrLocations = [];
+  db.councilResearchItems = [];
+  db.councilAgendaTopics = [];
+  db.customDossiers = [];
+  db.belafspraken = [];
+  db.contactMessages = [];
+  db.newsletters = [];
+  db.eventTickets = [];
+  db.eventCancellations = [];
+  db.loginImages = [];
+  db.membershipSettings = starter.membershipSettings;
+  db.chairmanDailyBoard = starter.chairmanDailyBoard;
+  db.loginBenefits = starter.loginBenefits;
+  db.loginSettings = starter.loginSettings;
+  db.treasurerAccounts = [];
+  db.treasurerInvoices = [];
+  db.treasurerAfdrachten = [];
+  db.treasurerBudget = [];
+  db.secretaryMeetings = [];
+  db.secretaryActions = [];
+  db.chairmanFractieInterviews = [];
+  db.chairmanCoffeeChats = [];
+  db.chairmanFractieAttendances = [];
+  db.chairmanCommittees = [];
+  db.chairmanFourYearCycle = [];
+
+  if (!options?.keepExistingWijken) {
+    db.wijken = settings.mapPreset === "hoogeveen" ? buildHoogeveenWijkenRecords() : [];
+  } else if (!Array.isArray(db.wijken)) {
+    db.wijken = settings.mapPreset === "hoogeveen" ? buildHoogeveenWijkenRecords() : [];
+  }
+
+  isInitialDbSeeded = true;
+  saveDb(db);
+  return db;
+}
+
 export function getDb() {
   const db = getDbFromSqlite();
-  if (isInitialDbSeeded && db && Array.isArray(db.fractieleden) && db.fractieleden.length > 0 && Array.isArray(db.wijken) && db.wijken.length > 0) {
+  if (isInitialDbSeeded && db && (db.partySeededClean || (Array.isArray(db.fractieleden) && db.fractieleden.length > 0 && Array.isArray(db.wijken) && db.wijken.length > 0))) {
+    return db;
+  }
+
+  // Clean starter mode for new partner parties (e.g. PARTY_SEED_MODE=blank, Echt Hoogeveen, NotuBiz)
+  if (db.partySeededClean || isBlankPartySeedMode()) {
+    const settings = getEffectivePartySettings();
+    const starter = buildCleanPartyStarterData(settings);
+    let mutated = false;
+
+    const ensureArray = (key: string, defaultArr: any[] = []) => {
+      if (!Array.isArray(db[key])) {
+        db[key] = defaultArr;
+        mutated = true;
+      }
+    };
+
+    ensureArray("users");
+    if (!db.partySeededClean) {
+      db.partySeededClean = true;
+      mutated = true;
+    }
+    if (!Array.isArray(db.fractieleden) || db.fractieleden.length === 0) {
+      db.fractieleden = starter.fractieleden;
+      mutated = true;
+    }
+    if (!Array.isArray(db.news) || db.news.length === 0) {
+      db.news = starter.news;
+      mutated = true;
+    }
+    if (!Array.isArray(db.categories) || db.categories.length === 0) {
+      db.categories = starter.categories;
+      mutated = true;
+    }
+    if (!Array.isArray(db.wijken)) {
+      db.wijken = settings.mapPreset === "hoogeveen" ? buildHoogeveenWijkenRecords() : [];
+      mutated = true;
+    } else if (db.wijken.length === 0 && settings.mapPreset === "hoogeveen") {
+      db.wijken = buildHoogeveenWijkenRecords();
+      mutated = true;
+    }
+
+    ensureArray("videos");
+    ensureArray("podcasts");
+    ensureArray("events");
+    ensureArray("belafspraken");
+    ensureArray("contactMessages");
+    ensureArray("newsletterSubscribers");
+    ensureArray("newsletters");
+    ensureArray("eventTickets");
+    ensureArray("eventCancellations");
+    ensureArray("councilAgendaTopics");
+    ensureArray("customDossiers");
+    ensureArray("councilResearchItems");
+    ensureArray("faqs");
+    ensureArray("documents");
+    ensureArray("stemgedrag");
+    ensureArray("speerpunten");
+    ensureArray("stellingen");
+    ensureArray("stellingSubmissions");
+    ensureArray("qrLocations");
+    ensureArray("loginImages");
+    ensureArray("treasurerAccounts");
+    ensureArray("treasurerInvoices");
+    ensureArray("treasurerAfdrachten");
+    ensureArray("treasurerBudget");
+    ensureArray("secretaryMeetings");
+    ensureArray("secretaryActions");
+    ensureArray("chairmanFractieInterviews");
+    ensureArray("chairmanCoffeeChats");
+    ensureArray("chairmanFractieAttendances");
+    ensureArray("chairmanCommittees");
+    ensureArray("chairmanFourYearCycle");
+
+    if (!db.councilResearchSeeded) {
+      db.councilResearchSeeded = true;
+      mutated = true;
+    }
+    if (!db.membershipSettings) {
+      db.membershipSettings = starter.membershipSettings;
+      mutated = true;
+    }
+    if (!db.chairmanDailyBoard) {
+      db.chairmanDailyBoard = starter.chairmanDailyBoard;
+      mutated = true;
+    }
+    if (!Array.isArray(db.loginBenefits) || db.loginBenefits.length === 0) {
+      db.loginBenefits = starter.loginBenefits;
+      mutated = true;
+    }
+    if (!db.loginSettings || typeof db.loginSettings !== "object") {
+      db.loginSettings = starter.loginSettings;
+      mutated = true;
+    }
+
+    isInitialDbSeeded = true;
+    if (mutated) {
+      saveDb(db);
+    }
     return db;
   }
 
@@ -341,11 +615,15 @@ export function getDb() {
     saveDb(db);
   }
 
-  const DEFAULT_WIJKEN = BUURTKAART_43_WIJKEN;
-
-  // Ensure database is populated and synchronized with the official 42 Buurtkaart units (excluding Groot binnenwater)
-  db.wijken = syncWijkenWithBuurtkaart(db.wijken || []);
-  saveDb(db);
+  const effectiveMapSettings = getEffectivePartySettings();
+  if (effectiveMapSettings.mapPreset === "steenwijkerland") {
+    // Ensure database is populated and synchronized with the official 42 Buurtkaart units (excluding Groot binnenwater)
+    db.wijken = syncWijkenWithBuurtkaart(db.wijken || []);
+    saveDb(db);
+  } else if (!Array.isArray(db.wijken)) {
+    db.wijken = [];
+    saveDb(db);
+  }
 
   if (!db.documents || !Array.isArray(db.documents) || db.documents.length === 0) {
     db.documents = [

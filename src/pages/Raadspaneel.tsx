@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Navigate, Link, useSearchParams, useParams } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { DossierOverview } from "@/components/council/DossierOverview";
 import {
   FileText,
@@ -231,6 +232,8 @@ function isInvalidOrJunkTopic(rawTitle: string): boolean {
 
 export default function Raadspaneel() {
   const { user, token, isAuthenticated } = useAuth();
+  const { settings: party } = usePartySettings();
+  const councilSourceLabel = party.councilProvider === "notubiz" ? "NotuBiz" : "iBabs";
   const { slug } = useParams<{ slug?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -1839,18 +1842,18 @@ export default function Raadspaneel() {
 
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-primary/10 text-primary border border-primary/20 flex items-center gap-1">
                 <Clock className="w-3.5 h-3.5 text-accent" />
-                Gemeenteraad Steenwijkerland
+                Gemeenteraad {party.municipalityName}
               </span>
             </div>
             <h1 className="text-3xl sm:text-4xl font-display text-zinc-950 dark:text-white font-bold">
               {isCouncilOrAdmin
-                ? "Raadspaneel Steenwijkerland"
+                ? `Raadspaneel ${party.municipalityName}`
                 : "Gemeentelijke Dossiers & Raadsstukken"}
             </h1>
             <p className="text-sm text-muted-foreground mt-1 max-w-2xl">
               {isCouncilOrAdmin
-                ? "Vergaderstukken, bespreekstukken en voorbereiding voor de fractie van Onafhankelijk Steenwijkerland (OSL). Verdeel onderwerpen onder fractieleden, markeer gelezen documenten en deel interne notities."
-                : "Openbaar inzicht in alle gemeentelijke beleidsdossiers, raadsstukken en besluitvorming van Steenwijkerland en haar wijken en kernen."}
+                ? `Vergaderstukken, bespreekstukken en voorbereiding voor de fractie van ${party.partyName}${party.partyShortName ? ` (${party.partyShortName})` : ""}. Verdeel onderwerpen onder fractieleden, markeer gelezen documenten en deel interne notities.`
+                : `Openbaar inzicht in alle gemeentelijke beleidsdossiers, raadsstukken en besluitvorming van ${party.municipalityName} en haar wijken en kernen.`}
             </p>
           </div>
 
@@ -1877,10 +1880,10 @@ export default function Raadspaneel() {
                       ? "border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-400 hover:bg-rose-500/20"
                       : "border-sky-500/40 text-sky-600 dark:text-sky-400 hover:bg-sky-500/10"
                   }`}
-                  title="Controleer iBabs direct op nieuwe documenten of 'vrijdagmiddag-dumps'"
+                  title={`Controleer ${councilSourceLabel} direct op nieuwe documenten of 'vrijdagmiddag-dumps'`}
                 >
                   <Search className={`w-3.5 h-3.5 mr-1.5 ${isDiffChecking ? "animate-spin" : ""}`} />
-                  {isDiffChecking ? "Controleren..." : "iBabs Diff-Check"}
+                  {isDiffChecking ? "Controleren..." : `${councilSourceLabel} Diff-Check`}
                   {topicsWithDumps.length > 0 && (
                     <span className="ml-1.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white">
                       {topicsWithDumps.length}
@@ -1892,7 +1895,7 @@ export default function Raadspaneel() {
                   disabled={isScraping || isClearing || isDiffChecking}
                   variant="outline"
                   className="border-accent/40 text-accent hover:bg-accent/15 text-xs font-semibold h-9 rounded-xl shadow-xs cursor-pointer"
-                  title="Ophalen van alle vergaderstukken van Steenwijkerland"
+                  title={`Ophalen van alle vergaderstukken van ${party.municipalityName}`}
                 >
                   <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isScraping ? "animate-spin" : ""}`} />
                   {isScraping ? "Scrapen..." : "Vergaderstukken Nu Ophalen"}
@@ -2156,10 +2159,10 @@ export default function Raadspaneel() {
                             <span className="font-medium text-foreground">E-mail:</span> {pUser.email || "Niet opgegeven"}
                           </div>
                           <div>
-                            <span className="font-medium text-foreground">Woonplaats:</span> {pUser.city || "Steenwijk"}
+                            <span className="font-medium text-foreground">Woonplaats:</span> {pUser.city || party.mapCenterName || party.municipalityName}
                           </div>
                           <div>
-                            <span className="font-medium text-foreground">Gemeente:</span> {pUser.municipality || "Steenwijkerland"}
+                            <span className="font-medium text-foreground">Gemeente:</span> {pUser.municipality || party.municipalityName}
                           </div>
                           {pUser.createdAt && (
                             <div>
@@ -2236,7 +2239,7 @@ export default function Raadspaneel() {
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground mt-0.5 max-w-3xl">
-                      Het college heeft recent een Nota van Inlichtingen, gewijzigd raadsvoorstel of financiële bijlage aan iBabs toegevoegd. Controleer de stukken om te voorkomen dat u in de raadszaal verrast wordt met nieuwere stukken.
+                      Het college heeft recent een Nota van Inlichtingen, gewijzigd raadsvoorstel of financiële bijlage aan {councilSourceLabel} toegevoegd. Controleer de stukken om te voorkomen dat u in de raadszaal verrast wordt met nieuwere stukken.
                     </p>
                   </div>
                 </div>
@@ -2278,7 +2281,7 @@ export default function Raadspaneel() {
                       <div className="flex items-center gap-2">
                         <RefreshCw className="w-4 h-4 text-purple-600 dark:text-purple-400 animate-spin" />
                         <span className="font-bold text-foreground">
-                          🔄 Bezig met iBabs Steenwijkerland Synchronisatie...
+                          🔄 Bezig met {councilSourceLabel} {party.municipalityName} Synchronisatie...
                         </span>
                       </div>
                       <span className="font-bold text-purple-700 dark:text-purple-300">
@@ -2305,7 +2308,7 @@ export default function Raadspaneel() {
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-muted/40 border border-border/80 text-xs">
               <div className="flex items-center gap-2 text-muted-foreground">
                 <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-                <span className="font-semibold text-foreground">iBabs Watchdog Diff-Checker:</span>
+                <span className="font-semibold text-foreground">{councilSourceLabel} Watchdog Diff-Checker:</span>
                 <span>
                   {summary?.activePollingIntervalMinutes
                     ? `Actief (Controleert elke ${summary.activePollingIntervalMinutes} minuten ivm vergaderritme)`
@@ -2534,7 +2537,7 @@ export default function Raadspaneel() {
                     ? "bg-rose-600 text-white shadow-2xs"
                     : "bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/30 hover:bg-rose-500/20"
                 }`}
-                title="Toon onderwerpen waar Onafhankelijk Steenwijkerland kritisch of negatief tegenover staat"
+                title={`Toon onderwerpen waar ${party.partyName} kritisch of negatief tegenover staat`}
               >
                 <ThumbsDown className="w-3 h-3" />
                 <span>Kritisch / Negatief ({standpuntStats.negatief})</span>
@@ -2548,7 +2551,7 @@ export default function Raadspaneel() {
                     ? "bg-emerald-600 text-white shadow-2xs"
                     : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/20"
                 }`}
-                title="Toon onderwerpen waar Onafhankelijk Steenwijkerland positief of ondersteunend tegenover staat"
+                title={`Toon onderwerpen waar ${party.partyName} positief of ondersteunend tegenover staat`}
               >
                 <ThumbsUp className="w-3 h-3" />
                 <span>Positief / Voor ({standpuntStats.positief})</span>
