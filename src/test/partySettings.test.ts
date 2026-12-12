@@ -957,4 +957,53 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     expect(oslManifestos.some((m) => m.partyId === "BGL")).toBe(true);
     expect(oslManifestos.some((m) => m.partyId === "PRO")).toBe(true);
   });
+
+  it("generates dynamic party-branded PWA manifest, compliant PNG icons, and HTML head tags with zero OSL leaks", async () => {
+    const {
+      buildDynamicPwaManifest,
+      renderDynamicPwaIconPng,
+      getPwaBrandSignature,
+    } = await import("../server/pwaManifestService.js");
+    const { getDefaultPartySettings } = await import("../server/partySettingsService.js");
+
+    const oslDefaults = getDefaultPartySettings();
+    const hoogeveenSettings = {
+      ...oslDefaults,
+      partyName: "Echt Hoogeveen",
+      partyShortName: "EH",
+      municipalityName: "Hoogeveen",
+      primaryColor: "#1B3B6F",
+      accentColor: "#F59E0B",
+      mapPreset: "hoogeveen" as const,
+      isBlankStarter: true,
+    };
+
+    const hoogeveenManifest = buildDynamicPwaManifest(hoogeveenSettings);
+    const sig = getPwaBrandSignature(hoogeveenSettings);
+
+    expect(hoogeveenManifest.id).toBe("/");
+    expect(hoogeveenManifest.name).toBe("Echt Hoogeveen");
+    expect(hoogeveenManifest.short_name).toBe("EH");
+    expect(hoogeveenManifest.short_name.length).toBeLessThanOrEqual(12);
+    expect(hoogeveenManifest.theme_color).toBe("#1B3B6F");
+    expect(hoogeveenManifest.description).toContain("Echt Hoogeveen");
+    expect(hoogeveenManifest.description).toContain("Hoogeveen");
+    expect(JSON.stringify(hoogeveenManifest)).not.toContain("Onafhankelijk Steenwijkerland");
+    expect(JSON.stringify(hoogeveenManifest)).not.toContain("osl2");
+    expect(hoogeveenManifest.icons.some((i) => i.sizes === "192x192" && i.src.includes(sig))).toBe(true);
+    expect(hoogeveenManifest.icons.some((i) => i.sizes === "512x512" && i.purpose === "maskable")).toBe(true);
+
+    // Verify dynamic PNG icon rendering produces real PNGs distinct from static OSL icon
+    const hoogeveen192 = await renderDynamicPwaIconPng("192", hoogeveenSettings);
+    const hoogeveenMaskable = await renderDynamicPwaIconPng("maskable-512", hoogeveenSettings);
+    const osl192 = await renderDynamicPwaIconPng("192", oslDefaults);
+
+    expect(hoogeveen192).not.toBeNull();
+    expect(hoogeveenMaskable).not.toBeNull();
+    expect(osl192).not.toBeNull();
+    // PNG magic bytes: 89 50 4E 47
+    expect(hoogeveen192!.buffer.subarray(0, 4).toString("hex")).toBe("89504e47");
+    expect(hoogeveenMaskable!.buffer.subarray(0, 4).toString("hex")).toBe("89504e47");
+    expect(Buffer.compare(hoogeveen192!.buffer, osl192!.buffer)).not.toBe(0);
+  });
 });

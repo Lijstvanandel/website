@@ -244,14 +244,14 @@ const STOPWORDS = new Set([
   "concept", "definitief", "definitieve", "bijgewerkt", "geanonimiseerd", "geheim", "openbaar",
   "gemeente", "gemeentelijk", "gemeentelijke", "gemeenteraad", "raad", "college",
   "burgemeester", "wethouder", "portefeuillehouder", "fractie", "fracties", "voorzitter",
-  "griffier", "griffie", "steenwijkerland", "gemeentebreed", "overijssel", "nederland",
+  "griffier", "griffie", "steenwijkerland", "hoogeveen", "gemeentebreed", "overijssel", "drenthe", "drents", "parlement", "provincie", "provinciale", "staten", "statenstuk", "nederland",
   "jaar", "jaren", "maand", "maanden", "periode", "zaaknummer", "document", "bestand",
   "leges", "algemeen", "algemene", "overige", "divers", "diverse", "uitvoering", "beheer",
   "ingeschatte", "spreektijd", "minuten", "minuut", "aangemelde", "dhr", "mevr", "mw",
   "stichting", "vereniging", "project", "regeling", "kader", "kaders", "beleid",
   // Party names & abbreviations (so one VVD/BGL/CU motion never pulls unrelated motions by same party)
   "bgl", "cda", "vvd", "cu", "christenunie", "d66", "cpb", "osl", "pro", "stem",
-  "pvda", "gl", "groenlinks", "sp", "pvv", "fvd", "lijst", "andel", "onafhankelijk",
+  "pvda", "gl", "groenlinks", "sp", "pvv", "fvd", "bbb", "lijst", "andel", "onafhankelijk",
 ]);
 
 const COMPOUND_SUFFIXES = [
@@ -290,12 +290,37 @@ function extractDistinctiveProfile(topic: CouncilAgendaTopic): {
     .join(" ")
     .toLowerCase();
 
-  const KERNEN = [
+  const DEFAULT_STEENWIJK_KERNEN = [
     "steenwijk", "blokzijl", "giethoorn", "vollenhove", "kuinre", "oldemarkt",
     "willemsoord", "tuk", "ossenzijl", "sint jansklooster", "witte paarden",
     "steenwijkerwold", "scheerwolde", "belt-schutsloot", "onna", "kalenberg",
     "dwarsgracht", "muggenbeet", "baarlo", "blijdenstein", "ijsselham", "pasman",
   ];
+
+  // Dynamically load active municipality's wijken & kernen from SQLite (works for Hoogeveen, Drenthe, Steenwijkerland, or any party!)
+  const dynamicKernenSet = new Set<string>();
+  try {
+    const db = getDbFromSqlite();
+    if (Array.isArray(db?.wijken) && db.wijken.length > 0) {
+      for (const w of db.wijken) {
+        const naam = String(w?.naam || "").trim().toLowerCase();
+        if (naam.length >= 3 && !["noord", "oost", "zuid", "west", "centrum"].includes(naam)) {
+          dynamicKernenSet.add(naam);
+        }
+        if (Array.isArray(w?.keywords)) {
+          for (const kw of w.keywords) {
+            const cleanKw = String(kw || "").trim().toLowerCase();
+            if (cleanKw.length >= 4 && !["noord", "oost", "zuid", "west", "centrum"].includes(cleanKw)) {
+              dynamicKernenSet.add(cleanKw);
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // fallback below
+  }
+  const KERNEN = dynamicKernenSet.size > 0 ? Array.from(dynamicKernenSet) : DEFAULT_STEENWIJK_KERNEN;
 
   const DOMAIN_TERMS: Record<string, string[]> = {
     economie_en_bedrijven: [
@@ -488,9 +513,61 @@ export function filterCandidateDocuments(topic: CouncilAgendaTopic): {
     // ignore
   }
 
-  // Normalize URLs & deduplicate (prefer entries that have a real resolved URL)
+  // 3b. Incorporate active province's saved provincial documents directly (Drenthe or Overijssel)
+  const activeParty = getEffectivePartySettings();
+  const activeProvSlug = activeParty.provinceProvider === "drenthe_go" ? "drenthe" : "overijssel";
+  const inactiveProvSlug = activeProvSlug === "drenthe" ? "overijssel" : "drenthe";
+  const activeProvLabel = activeParty.provinceName || (activeProvSlug === "drenthe" ? "Drenthe" : "Overijssel");
+
+  if (activeParty.provinceProvider !== "disabled") {
+    try {
+      const provMetaPath = path.join(UPLOADS_DOCS_DIR, `raadsstukken_metadata_${activeProvSlug}.json`);
+      if (fs.existsSync(provMetaPath)) {
+        const parsed = JSON.parse(fs.readFileSync(provMetaPath, "utf-8"));
+        if (Array.isArray(parsed)) {
+          for (const pv of parsed) {
+            if (!pv || pv.opslaan === false) continue;
+            const fn = pv.bestandsnaam || (pv.document_id ? `${activeProvSlug}_${pv.document_id}.pdf` : "");
+            const relFn = fn ? (fn.includes("/") ? fn : `${activeProvSlug}/${fn}`) : "";
+            const titel = pv.titel || cleanDocumentTitle(fn || "Provinciaal stuk");
+            const rawUrl = pv.lokaal_pad || pv.bron_url || pv.notubiz_url || "";
+            const resolvedUrl = buildRealDocumentUrl(rawUrl, titel, relFn);
+            if (!resolvedUrl) continue;
+            allCandidateDocs.push({
+              bestandsnaam: relFn || `${slugify(titel)}.pdf`,
+              titel,
+              dossier: pv.dossier || `Provincie ${activeProvLabel}`,
+              subdossier: pv.agenda_punt || pv.subdossier || pv.meeting_titel || "",
+              datum: pv.datum || "",
+              wijk_of_kern: pv.wijk_of_kern || (Array.isArray(pv.wijkNames) ? pv.wijkNames.join(", ") : ""),
+              entiteiten: `Provincie ${activeProvLabel}, ${pv.gremium_naam || "Provinciale Staten"}`,
+              relaties: pv.meeting_titel ? `Provincie ${activeProvLabel}: ${pv.meeting_titel}` : "",
+              bestand_url: pv.bron_url || pv.notubiz_url || "",
+              fileUrl: resolvedUrl,
+              fileExists: true,
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore provincial metadata load error
+    }
+  }
+
+  // Normalize URLs & deduplicate (prefer entries that have a real resolved URL; exclude inactive province docs!)
   const dedupMap = new Map<string, any>();
   for (const doc of allCandidateDocs) {
+    const fnLower = String(doc.bestandsnaam || "").toLowerCase();
+    const urlLower = String(doc.fileUrl || doc.bestand_url || "").toLowerCase();
+    const entLower = String(doc.entiteiten || "").toLowerCase();
+    if (
+      fnLower.startsWith(`${inactiveProvSlug}/`) ||
+      urlLower.includes(`/uploads/documents/${inactiveProvSlug}/`) ||
+      entLower.includes(`provincie ${inactiveProvSlug}`)
+    ) {
+      continue;
+    }
+
     const resolvedUrl = buildRealDocumentUrl(doc.bestand_url || doc.fileUrl, doc.titel, doc.bestandsnaam);
     if (!resolvedUrl) continue; // Only keep documents that actually exist or have a real source URL!
 

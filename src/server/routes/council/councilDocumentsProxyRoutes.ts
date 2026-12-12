@@ -195,9 +195,12 @@ export function createCouncilDocumentsProxyRouter(ctx: ServerRouteContext): expr
         const ALLOWED_COUNCIL_DOMAINS = [
           "bestuurlijkeinformatie.nl",
           "raadsinformatie.nl",
+          "openraadsinformatie.nl",
           "notubiz.nl",
           "ibabs.eu",
           "overijssel.nl",
+          "drentsparlement.nl",
+          "drenthe.nl",
           "overijsselsevechten.nl",
           "drents-overijsselse-delta.nl",
           "wdodelta.nl",

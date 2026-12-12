@@ -36,6 +36,11 @@ import {
   scrapeNotubizCouncilAgendas,
 } from "../notubizCouncilAdapter.js";
 import { syncNotubizAgendaToDossiers } from "../agendaDossierSyncService.js";
+import {
+  testProvincialConnection,
+  redistributeActiveProvincialDocumentsToWijken,
+} from "../provincialScraperService.js";
+import { isAllowedOfficialUrl } from "../safeOutboundFetch.js";
 import { resetDatabaseToCleanPartyStarter } from "../dbStore.js";
 import { clearAllToezeggingenFromDb } from "../toezeggingenService.js";
 import { invalidateVideoThumbnailCache } from "../videoThumbnailService.js";
@@ -299,6 +304,59 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     if (body.councilProvider === "ibabs" || body.councilProvider === "notubiz") {
       patch.councilProvider = body.councilProvider;
       changedFields.push("councilProvider");
+    }
+    if (
+      body.provinceProvider === "overijssel_notubiz" ||
+      body.provinceProvider === "drenthe_go" ||
+      body.provinceProvider === "disabled"
+    ) {
+      patch.provinceProvider = body.provinceProvider;
+      changedFields.push("provinceProvider");
+    }
+    if (typeof body.provinceName === "string") {
+      patch.provinceName = body.provinceName.trim().slice(0, 80);
+      changedFields.push("provinceName");
+    }
+    if (typeof body.provincePortalUrl === "string") {
+      const cleanProvUrl = sanitizeSafeUrl(body.provincePortalUrl, false);
+      if (cleanProvUrl && !isAllowedOfficialUrl(cleanProvUrl)) {
+        return res.status(400).json({
+          error:
+            "Provinciale portaal-URL moet een officieel overheidsdomein zijn (zoals https://www.drentsparlement.nl of https://overijssel.notubiz.nl).",
+        });
+      }
+      patch.provincePortalUrl = cleanProvUrl;
+      changedFields.push("provincePortalUrl");
+    }
+    const parseStringArray = (val: unknown, maxItems = 80, maxLen = 80): string[] => {
+      const rawList = Array.isArray(val)
+        ? val.map((x) => String(x || "").trim())
+        : typeof val === "string"
+          ? val.split(/[,;\n]+/).map((x) => x.trim())
+          : [];
+      return Array.from(
+        new Set(rawList.map((s) => s.slice(0, maxLen)).filter((s) => s.length >= 2))
+      ).slice(0, maxItems);
+    };
+    if (body.provinceOrgans !== undefined) {
+      patch.provinceOrgans = parseStringArray(body.provinceOrgans, 12, 80);
+      changedFields.push("provinceOrgans");
+    }
+    if (body.provinceIncludeKeywords !== undefined) {
+      patch.provinceIncludeKeywords = parseStringArray(body.provinceIncludeKeywords, 80, 80);
+      changedFields.push("provinceIncludeKeywords");
+    }
+    if (body.provinceExcludeKeywords !== undefined) {
+      patch.provinceExcludeKeywords = parseStringArray(body.provinceExcludeKeywords, 80, 80);
+      changedFields.push("provinceExcludeKeywords");
+    }
+    if (typeof body.provinceIncludeGeneric === "boolean") {
+      patch.provinceIncludeGeneric = body.provinceIncludeGeneric;
+      changedFields.push("provinceIncludeGeneric");
+    }
+    if (typeof body.provinceAutoDistributeWijken === "boolean") {
+      patch.provinceAutoDistributeWijken = body.provinceAutoDistributeWijken;
+      changedFields.push("provinceAutoDistributeWijken");
     }
     if (typeof body.autoSyncEnabled === "boolean") {
       patch.autoSyncEnabled = body.autoSyncEnabled;
@@ -618,6 +676,37 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     }
   });
 
+  // 8b. Admin: Test provincial scraper connection (Drents Parlement GO. vergaderen or Overijssel OpenRaadsinformatie)
+  router.post("/api/admin/party-settings/test-province", requireAuth, requireAdmin, async (req: any, res: any) => {
+    try {
+      const provinceProvider =
+        req.body?.provinceProvider === "drenthe_go" ||
+        req.body?.provinceProvider === "overijssel_notubiz" ||
+        req.body?.provinceProvider === "disabled"
+          ? req.body.provinceProvider
+          : undefined;
+      const provincePortalUrl = typeof req.body?.provincePortalUrl === "string" ? req.body.provincePortalUrl.trim() : undefined;
+      const provinceOrgans = Array.isArray(req.body?.provinceOrgans)
+        ? req.body.provinceOrgans.map((o: any) => String(o || "").trim()).filter(Boolean)
+        : typeof req.body?.provinceOrgans === "string"
+          ? req.body.provinceOrgans.split(/[,;\n]+/).map((s: string) => s.trim()).filter(Boolean)
+          : undefined;
+
+      const testRes = await testProvincialConnection({
+        provinceProvider,
+        provincePortalUrl,
+        provinceOrgans,
+      });
+      return res.status(testRes.ok ? 200 : 400).json(testRes);
+    } catch (err: any) {
+      return res.status(502).json({
+        ok: false,
+        message: `Kon geen verbinding maken met provinciaal portaal: ${err?.message || "onbekende fout"}`,
+        sampleMeetings: [],
+      });
+    }
+  });
+
   // 9. Admin: Apply neighborhood map preset (Hoogeveen or Steenwijkerland) into db.wijken
   router.post("/api/admin/party-settings/apply-map-preset", requireAuth, requireAdmin, (req: any, res: any) => {
     const preset = String(req.body?.preset || "").trim().toLowerCase();
@@ -702,12 +791,24 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
         mapCenterName: presetCenter.name,
         ...(preset === "hoogeveen"
           ? {
-              councilProvider: "notubiz",
+              councilProvider: "notubiz" as const,
               notubizMunicipalityName: "Gemeente Hoogeveen",
               notubizOrganisationId: "572",
               notubizPortalUrl: "https://hoogeveen.raadsinformatie.nl",
+              provinceProvider: "drenthe_go" as const,
+              provinceName: "Drenthe",
+              provincePortalUrl: "https://www.drentsparlement.nl",
+              provinceOrgans: ["Provinciale-Staten-PS", "Statencommissie"],
+              provinceIncludeGeneric: true,
+              provinceAutoDistributeWijken: true,
             }
-          : { councilProvider: "ibabs" }),
+          : {
+              councilProvider: "ibabs" as const,
+              provinceProvider: "overijssel_notubiz" as const,
+              provinceName: "Overijssel",
+              provincePortalUrl: "https://overijssel.notubiz.nl",
+              provinceOrgans: [],
+            }),
       },
       req.user?.username || "admin"
     );
@@ -738,10 +839,14 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     saveDb(db);
 
     let dossierSync = null;
+    let provinceDist = null;
     try {
       const party = getEffectivePartySettings();
       if (party.councilProvider === "notubiz") {
         dossierSync = await syncNotubizAgendaToDossiers({ pdfExtractBudget: 6 });
+      }
+      if (party.provinceProvider !== "disabled" && party.provinceAutoDistributeWijken !== false) {
+        provinceDist = await redistributeActiveProvincialDocumentsToWijken();
       }
     } catch {
       // non-fatal
@@ -749,8 +854,9 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
 
     return res.json({
       success: true,
-      message: `${dist.topicsMatched} van ${dist.topicsProcessed} raadsonderwerpen automatisch gekoppeld aan wijken en dorpen (${dist.totalLinksCreated} wijkkoppelingen${dossierSync && (dossierSync.newDocsAdded > 0 || dossierSync.upgradedWijkenCount > 0) ? `, +${dossierSync.newDocsAdded} dossierstukken, ${dossierSync.upgradedWijkenCount} bijgewerkt` : ""}).`,
+      message: `${dist.topicsMatched} van ${dist.topicsProcessed} raadsonderwerpen automatisch gekoppeld aan wijken en dorpen (${dist.totalLinksCreated} wijkkoppelingen${provinceDist && provinceDist.totalLinksCreated > 0 ? `, +${provinceDist.totalLinksCreated} provinciale wijkkoppelingen (${provinceDist.provinceName})` : ""}${dossierSync && (dossierSync.newDocsAdded > 0 || dossierSync.upgradedWijkenCount > 0) ? `, +${dossierSync.newDocsAdded} dossierstukken, ${dossierSync.upgradedWijkenCount} bijgewerkt` : ""}).`,
       distribution: dist,
+      provinceDistribution: provinceDist,
       dossierSync,
     });
   });

@@ -58,6 +58,12 @@ import {
   getEffectiveSmtpConfig,
   getEffectiveStripeConfig,
 } from "./src/server/partySettingsService.js";
+import {
+  buildDynamicPwaManifest,
+  renderDynamicPwaIconPng,
+  renderDynamicPwaIconSvg,
+  type PwaIconVariant,
+} from "./src/server/pwaManifestService.js";
 
 // Safe dynamic sharp helper (avoids crashing server on systems without native libvips)
 let sharpInstance: any = undefined;
@@ -1372,6 +1378,56 @@ async function startServer() {
       return res.status(404).json({ error: "Niet gevonden" });
     }
     return next();
+  });
+
+  // Dynamic white-label PWA Web App Manifest & PNG/SVG icons (active in both dev & production)
+  const serveDynamicManifest = (_req: express.Request, res: express.Response) => {
+    try {
+      const manifest = buildDynamicPwaManifest();
+      res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
+      return res.status(200).send(JSON.stringify(manifest, null, 2));
+    } catch (err) {
+      console.error("[PWA] Fout bij genereren dynamisch manifest:", err);
+      return res.status(500).json({ error: "Kon PWA manifest niet genereren" });
+    }
+  };
+  app.get("/manifest.webmanifest", serveDynamicManifest);
+  app.get("/manifest.json", serveDynamicManifest);
+
+  const registerDynamicPwaIconRoute = (routePath: string, variant: PwaIconVariant) => {
+    app.get(routePath, async (_req, res, next) => {
+      try {
+        const rendered = await renderDynamicPwaIconPng(variant);
+        if (!rendered) return next();
+        res.setHeader("Content-Type", rendered.contentType);
+        res.setHeader("Cache-Control", "public, max-age=300, must-revalidate");
+        return res.status(200).send(rendered.buffer);
+      } catch (err) {
+        console.error(`[PWA] Fout bij genereren icoon (${variant}):`, err);
+        return next();
+      }
+    });
+  };
+
+  registerDynamicPwaIconRoute("/pwa-192x192.png", "192");
+  registerDynamicPwaIconRoute("/pwa-512x512.png", "512");
+  registerDynamicPwaIconRoute("/pwa-maskable-512x512.png", "maskable-512");
+  registerDynamicPwaIconRoute("/apple-touch-icon.png", "apple-180");
+  registerDynamicPwaIconRoute("/favicon-32x32.png", "favicon-32");
+
+  app.get("/icon.svg", async (_req, res, next) => {
+    try {
+      const rendered = await renderDynamicPwaIconSvg();
+      res.setHeader("Content-Type", rendered.contentType);
+      res.setHeader("Cache-Control", "public, max-age=300, must-revalidate");
+      return res.status(200).send(rendered.buffer);
+    } catch (err) {
+      console.error("[PWA] Fout bij genereren SVG icoon:", err);
+      return next();
+    }
   });
 
   // Vite middleware for development vs static production serving with SSR meta tags

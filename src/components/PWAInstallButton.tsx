@@ -9,6 +9,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { usePWAInstall } from "@/hooks/usePWAInstall";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface PWAInstallButtonProps {
   variant?: "header" | "button" | "banner";
@@ -17,6 +18,7 @@ interface PWAInstallButtonProps {
 
 export function PWAInstallButton({ variant = "button", className = "" }: PWAInstallButtonProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { settings: party } = usePartySettings();
   const [showIOSModal, setShowIOSModal] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
 
@@ -24,6 +26,15 @@ export function PWAInstallButton({ variant = "button", className = "" }: PWAInst
   if (isInstalled) {
     return null;
   }
+
+  const partyName = party.partyName || "Onafhankelijk Steenwijkerland";
+  const partyShort = party.partyShortName ? ` (${party.partyShortName})` : "";
+  const fullAppName = `${partyName}${partyShort}`;
+  const iconVersion = encodeURIComponent(
+    `${party.updatedAt || ""}-${party.logoUrl || ""}-${party.primaryColor || ""}`
+  );
+  const dynamicPwaIconSrc = `/pwa-192x192.png?v=${iconVersion}`;
+  const fallbackLogoSrc = party.logoUrl || party.faviconUrl || "/pwa-192x192.png";
 
   const handleAction = async () => {
     if (isInstallable) {
@@ -45,7 +56,7 @@ export function PWAInstallButton({ variant = "button", className = "" }: PWAInst
           size="sm"
           onClick={handleAction}
           className={`h-8 sm:h-9 gap-1.5 px-2.5 xl:px-2.5 2xl:px-3 rounded-full text-xs font-medium border-primary/30 hover:border-primary text-foreground bg-primary/5 hover:bg-primary/10 transition-all ${className}`}
-          title="Installeer Onafhankelijk Steenwijkerland (OSL) als PWA App op uw apparaat"
+          title={`Installeer ${fullAppName} als PWA App op uw apparaat`}
         >
           <Smartphone className="w-3.5 h-3.5 text-primary" />
           <span className="hidden 2xl:inline">App</span>
@@ -56,20 +67,24 @@ export function PWAInstallButton({ variant = "button", className = "" }: PWAInst
           <DialogContent className="max-w-md bg-card border-border">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-3 text-foreground font-display text-lg">
-                <div className="w-10 h-10 rounded-xl bg-white p-1 shadow-sm ring-1 ring-accent/40 shrink-0 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-xl bg-white p-1 shadow-sm ring-1 ring-accent/40 shrink-0 flex items-center justify-center overflow-hidden">
                   <img
-                    src="/pwa-192x192.png?v=osl2"
-                    alt="Onafhankelijk Steenwijkerland (OSL) PWA logo"
+                    src={dynamicPwaIconSrc}
+                    alt={`${fullAppName} PWA logo`}
                     className="w-full h-full object-contain"
                     onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).src = "/assets/osl-logo.webp?v=osl2";
+                      const img = e.currentTarget as HTMLImageElement;
+                      if (!img.dataset.fallbackApplied) {
+                        img.dataset.fallbackApplied = "1";
+                        img.src = fallbackLogoSrc;
+                      }
                     }}
                   />
                 </div>
-                <span>Onafhankelijk Steenwijkerland App Installeren</span>
+                <span>{partyName} App Installeren</span>
               </DialogTitle>
               <DialogDescription className="text-muted-foreground text-sm">
-                Installeer onze PWA direct op het startscherm van uw telefoon of computer voor snellere toegang en notificaties.
+                Installeer de {partyName} app direct op het startscherm van uw telefoon of computer voor snellere toegang en notificaties.
               </DialogDescription>
             </DialogHeader>
 
@@ -125,18 +140,22 @@ export function PWAInstallButton({ variant = "button", className = "" }: PWAInst
       <div className="bg-primary/10 border-b border-primary/20 text-foreground px-4 py-2.5 transition-all">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-3 text-xs sm:text-sm">
           <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-white p-0.5 shadow-xs ring-1 ring-accent/40 shrink-0 flex items-center justify-center">
+            <div className="w-7 h-7 rounded-lg bg-white p-0.5 shadow-xs ring-1 ring-accent/40 shrink-0 flex items-center justify-center overflow-hidden">
               <img
-                src="/pwa-192x192.png?v=osl2"
-                alt="OSL App"
+                src={dynamicPwaIconSrc}
+                alt={`${partyName} App`}
                 className="w-full h-full object-contain"
                 onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).src = "/assets/osl-logo.webp?v=osl2";
+                  const img = e.currentTarget as HTMLImageElement;
+                  if (!img.dataset.fallbackApplied) {
+                    img.dataset.fallbackApplied = "1";
+                    img.src = fallbackLogoSrc;
+                  }
                 }}
               />
             </div>
             <span>
-              <strong>Onafhankelijk Steenwijkerland (OSL) App:</strong> Installeer voor snelle toegang en directe notificaties voor belafspraken.
+              <strong>{fullAppName} App:</strong> Installeer voor snelle toegang en directe notificaties voor belafspraken.
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -169,7 +188,7 @@ export function PWAInstallButton({ variant = "button", className = "" }: PWAInst
       className={`gap-2 ${className}`}
     >
       <Download className="w-4 h-4 text-primary" />
-      <span>Installeer PWA App</span>
+      <span>Installeer {partyName} App</span>
     </Button>
   );
 }

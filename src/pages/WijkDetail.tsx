@@ -36,6 +36,7 @@ import {
   X,
   ExternalLink,
   Landmark,
+  Building2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -1663,6 +1664,94 @@ const WijkDetail = () => {
                   </div>
                 </article>
               ))}
+            </div>
+          </section>
+        )}
+
+        {/* Automatisch gekoppelde provinciale stukken voor deze wijk/kern */}
+        {Array.isArray(wijk.linkedProvincialDocuments) && wijk.linkedProvincialDocuments.length > 0 && (
+          <section className="space-y-5">
+            <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+              <div>
+                <div className="text-[10px] uppercase tracking-[0.3em] text-emerald-600 dark:text-emerald-400 mb-2 flex items-center gap-2">
+                  <Building2 className="w-3.5 h-3.5" /> Automatisch verdeeld uit Provinciale Staten
+                </div>
+                <h2 className="font-display text-3xl md:text-4xl border-gold-line pb-2">
+                  Provinciale stukken voor {wijk.naam}
+                </h2>
+                <p className="text-xs text-muted-foreground mt-1 max-w-2xl">
+                  Relevante statenstukken van Provincie {party.provinceName || "Drenthe"} die automatisch zijn gekoppeld aan {wijk.naam}.
+                </p>
+              </div>
+              <Button
+                asChild
+                variant="outline"
+                className="border-emerald-500/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white uppercase tracking-wider text-xs font-semibold shrink-0"
+              >
+                <Link to="/raadspaneel?tab=overijssel">
+                  Open Provinciaal Archief <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                </Link>
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {wijk.linkedProvincialDocuments.map((doc) => {
+                const href = doc.localUrl || doc.url;
+                return (
+                  <article
+                    key={doc.id}
+                    className="bg-card border border-border rounded-xl p-5 flex flex-col justify-between gap-4 hover:border-emerald-500/50 transition-colors"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                        {doc.datum && (
+                          <span className="inline-flex items-center gap-1 font-medium text-foreground/90 tabular-nums">
+                            <CalIcon className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                            {doc.datum}
+                          </span>
+                        )}
+                        {doc.gremium && <span>· {doc.gremium}</span>}
+                        {doc.provincie && (
+                          <span className="uppercase tracking-wider text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                            · Provincie {doc.provincie}
+                          </span>
+                        )}
+                      </div>
+
+                      <h3 className="font-display text-lg text-foreground leading-snug">
+                        {doc.titel}
+                      </h3>
+
+                      {doc.reden && (
+                        <p className="text-xs text-muted-foreground line-clamp-2">
+                          {doc.reden}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="pt-3 border-t border-border/70 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {href && (
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>{doc.localUrl ? "Open statenstuk (PDF)" : "Bekijk bij Provinciale Staten"}</span>
+                          </a>
+                        )}
+                      </div>
+                      {doc.scope && (
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          {doc.scope}
+                        </span>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           </section>
         )}

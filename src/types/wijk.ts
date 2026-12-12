@@ -34,6 +34,19 @@ export interface LinkedWijkCouncilTopic {
   assignedToName?: string;
 }
 
+export interface LinkedWijkProvincialDocument {
+  id: string;
+  title: string;
+  meetingTitle?: string;
+  date?: string;
+  gremium?: string;
+  documentType?: string;
+  provinceName: string;
+  scope: string;
+  localUrl?: string;
+  url?: string;
+}
+
 export interface WijkItem {
   id?: string;
   slug: string;
@@ -47,6 +60,8 @@ export interface WijkItem {
   keywords?: string[];
   councilTopicCount?: number;
   linkedCouncilTopics?: LinkedWijkCouncilTopic[];
+  provincialDocumentCount?: number;
+  linkedProvincialDocuments?: LinkedWijkProvincialDocument[];
   vertegenwoordiger?: WijkVertegenwoordiger | null;
   updatedAt?: string;
 }

@@ -47,6 +47,7 @@ import {
   type PublicPartySettings,
   type MapPresetId,
   type CouncilProviderId,
+  type ProvinceProviderId,
 } from "@/context/PartySettingsContext";
 import { useAuth } from "@/context/AuthContext";
 import { safeJson } from "@/lib/api";
@@ -160,6 +161,19 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
     syncedAt: string;
   } | null>(null);
 
+  // Provincial scraper test & sync state
+  const [testingProvince, setTestingProvince] = useState(false);
+  const [startingProvinceSync, setStartingProvinceSync] = useState(false);
+  const [redistributingProvince, setRedistributingProvince] = useState(false);
+  const [provinceOrgansText, setProvinceOrgansText] = useState("");
+  const [provinceIncludeText, setProvinceIncludeText] = useState("");
+  const [provinceExcludeText, setProvinceExcludeText] = useState("");
+  const [provinceTestResult, setProvinceTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    sampleMeetings?: Array<{ title: string; date: string; url: string }>;
+  } | null>(null);
+
   // Step-up auth modal for sensitive updates & clean starter reset
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const [stepUpMode, setStepUpMode] = useState<"sensitive" | "reset-starter">("sensitive");
@@ -227,6 +241,9 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       setStripePublishableKey(s.stripePublishableKey || "");
       setStripeSecretKey("");
       setStripeWebhookSecret("");
+      setProvinceOrgansText(Array.isArray(s.provinceOrgans) ? s.provinceOrgans.join(", ") : "");
+      setProvinceIncludeText(Array.isArray(s.provinceIncludeKeywords) ? s.provinceIncludeKeywords.join(", ") : "");
+      setProvinceExcludeText(Array.isArray(s.provinceExcludeKeywords) ? s.provinceExcludeKeywords.join(", ") : "");
 
       if (data.secrets) {
         setSmtpHost(data.secrets.smtpHost || "");
@@ -257,7 +274,20 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
     if (!form) return;
     setSavingBranding(true);
     try {
-      const payload = overridePatch ? { ...form, ...overridePatch } : form;
+      const splitList = (txt: string) =>
+        txt
+          .split(/[,;\n]+/)
+          .map((x) => x.trim())
+          .filter((x) => x.length >= 2);
+      const baseWithProvinceArrays: PublicPartySettings = {
+        ...form,
+        provinceOrgans: splitList(provinceOrgansText),
+        provinceIncludeKeywords: splitList(provinceIncludeText),
+        provinceExcludeKeywords: splitList(provinceExcludeText),
+      };
+      const payload = overridePatch
+        ? { ...baseWithProvinceArrays, ...overridePatch }
+        : baseWithProvinceArrays;
       const res = await fetch("/api/admin/party-settings/branding", {
         method: "PUT",
         headers: authHeaders,
@@ -620,8 +650,15 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       notubizMunicipalityName: "Gemeente Hoogeveen",
       notubizOrganisationId: "572",
       notubizPortalUrl: "https://hoogeveen.raadsinformatie.nl",
+      provinceProvider: "drenthe_go",
+      provinceName: "Drenthe",
+      provincePortalUrl: "https://www.drentsparlement.nl",
+      provinceOrgans: ["Provinciale-Staten-PS", "Statencommissie"],
+      provinceIncludeGeneric: true,
+      provinceAutoDistributeWijken: true,
       autoSyncEnabled: true,
     };
+    setProvinceOrgansText("Provinciale-Staten-PS, Statencommissie");
     setForm({ ...form, ...presetPatch });
     await handleSaveBranding(presetPatch);
     await handleLookupOrTestNotubiz(false, {
@@ -629,6 +666,77 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       organisationId: "572",
       portalUrl: "https://hoogeveen.raadsinformatie.nl",
     });
+  };
+
+  const handleTestProvince = async () => {
+    if (!form) return;
+    setTestingProvince(true);
+    setProvinceTestResult(null);
+    try {
+      const res = await fetch("/api/admin/party-settings/test-province", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          provinceProvider: form.provinceProvider,
+          provincePortalUrl: form.provincePortalUrl,
+          provinceOrgans: provinceOrgansText,
+        }),
+      });
+      const data = await safeJson<any>(res, {});
+      const ok = Boolean(res.ok && data.ok);
+      setProvinceTestResult({
+        ok,
+        message: data.message || data.error || (ok ? "Verbinding geslaagd!" : "Verbinding mislukt."),
+        sampleMeetings: Array.isArray(data.sampleMeetings) ? data.sampleMeetings : [],
+      });
+      if (ok) toast.success(data.message || "Provinciale verbinding geslaagd!");
+      else toast.error(data.message || data.error || "Provinciale verbinding mislukt.");
+    } catch (err: any) {
+      toast.error(err?.message || "Fout bij testen van provinciaal portaal.");
+    } finally {
+      setTestingProvince(false);
+    }
+  };
+
+  const handleStartProvinceSync = async () => {
+    if (!form) return;
+    setStartingProvinceSync(true);
+    try {
+      await handleSaveBranding();
+      const res = await fetch("/api/council/province/start-sync", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          years: [new Date().getFullYear(), new Date().getFullYear() - 1],
+          forceRescan: false,
+        }),
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) throw new Error(data?.error || "Kon provinciale sync niet starten.");
+      toast.success(data.message || `Synchronisatie Provincie ${form.provinceName} gestart!`);
+    } catch (err: any) {
+      toast.error(err?.message || "Fout bij starten provinciale sync.");
+    } finally {
+      setStartingProvinceSync(false);
+    }
+  };
+
+  const handleRedistributeProvinceWijken = async () => {
+    setRedistributingProvince(true);
+    try {
+      const res = await fetch("/api/council/province/redistribute-wijken", {
+        method: "POST",
+        headers: authHeaders,
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) throw new Error(data?.error || "Kon provinciale stukken niet verdelen.");
+      toast.success(data.message || "Provinciale stukken opnieuw verdeeld over wijken & kernen.");
+      await fetchWijkenList();
+    } catch (err: any) {
+      toast.error(err?.message || "Fout bij verdelen over wijken.");
+    } finally {
+      setRedistributingProvince(false);
+    }
   };
 
   const filteredWijken = useMemo(() => {
@@ -2035,6 +2143,279 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
               </div>
             )}
 
+            {/* ================= PROVINCIALE STATEN & PROVINCIE-SCRAPER ================= */}
+            <div className="pt-6 border-t border-border space-y-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h4 className="font-display text-lg text-foreground flex items-center gap-2">
+                    <Landmark className="w-4 h-4 text-accent" />
+                    Provinciale Staten &amp; Provincie-scraper
+                  </h4>
+                  <p className="text-xs text-muted-foreground mt-0.5 max-w-2xl">
+                    Koppel de provinciale Staten-stukken van uw provincie (zoals het{" "}
+                    <strong className="text-foreground">Drents Parlement</strong> of{" "}
+                    <strong className="text-foreground">Provincie Overijssel</strong>). Stukken over andere gemeenten
+                    worden automatisch overgeslagen; relevante lokale en provinciebrede stukken worden verdeeld over uw
+                    wijken- &amp; kernenpagina&apos;s en beschikbaar gemaakt voor steundossiers in het raadspaneel.
+                  </p>
+                </div>
+                <a
+                  href="/raadspaneel?tab=overijssel"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:underline shrink-0"
+                >
+                  <span>Open Provincie-beheer in Raadspaneel</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {(
+                  [
+                    {
+                      id: "drenthe_go" as ProvinceProviderId,
+                      title: "Provincie Drenthe (Drents Parlement)",
+                      subtitle: "www.drentsparlement.nl · GO. vergaderen 9.0",
+                      desc: "Haalt vergaderstukken van Provinciale Staten & Statencommissies op. Filtert automatisch alle 12 Drentse gemeenten op basis van uw eigen gemeente en wijken.",
+                    },
+                    {
+                      id: "overijssel_notubiz" as ProvinceProviderId,
+                      title: "Provincie Overijssel (NotuBiz / ORI)",
+                      subtitle: "overijssel.notubiz.nl · OpenRaadsinformatie",
+                      desc: "Synchroniseert Statenstukken uit Overijssel met automatische filtering op lokale kernen en provinciebreed beleid.",
+                    },
+                    {
+                      id: "disabled" as ProvinceProviderId,
+                      title: "Uitgeschakeld",
+                      subtitle: "Alleen gemeentelijke raadsstukken",
+                      desc: "Geen provinciale scraper actief; alleen de gemeenteraad wordt gesynchroniseerd.",
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const selected = form.provinceProvider === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        if (opt.id === "drenthe_go") {
+                          const defaultOrgans =
+                            form.provinceOrgans && form.provinceOrgans.length > 0 && form.provinceProvider === "drenthe_go"
+                              ? form.provinceOrgans
+                              : ["Provinciale-Staten-PS", "Statencommissie"];
+                          setProvinceOrgansText(defaultOrgans.join(", "));
+                          setForm({
+                            ...form,
+                            provinceProvider: "drenthe_go",
+                            provinceName: "Drenthe",
+                            provincePortalUrl: "https://www.drentsparlement.nl",
+                            provinceOrgans: defaultOrgans,
+                          });
+                        } else if (opt.id === "overijssel_notubiz") {
+                          setProvinceOrgansText("");
+                          setForm({
+                            ...form,
+                            provinceProvider: "overijssel_notubiz",
+                            provinceName: "Overijssel",
+                            provincePortalUrl: "https://overijssel.notubiz.nl",
+                            provinceOrgans: [],
+                          });
+                        } else {
+                          setForm({
+                            ...form,
+                            provinceProvider: "disabled",
+                          });
+                        }
+                      }}
+                      className={`text-left p-4 rounded-xl border transition-all ${
+                        selected
+                          ? "border-accent bg-accent/10 ring-1 ring-accent/40"
+                          : "border-border hover:border-accent/50 bg-background"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm text-foreground">{opt.title}</span>
+                        {selected && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-accent text-accent-foreground shrink-0">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Actief
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] font-mono text-muted-foreground mt-0.5">{opt.subtitle}</div>
+                      <p className="text-xs text-muted-foreground mt-2 leading-relaxed">{opt.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {form.provinceProvider !== "disabled" && (
+                <div className="space-y-4 rounded-xl border border-border bg-muted/15 p-4">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-foreground">Provincienaam</label>
+                      <Input
+                        value={form.provinceName || ""}
+                        onChange={(e) => setForm({ ...form, provinceName: e.target.value })}
+                        placeholder="Drenthe of Overijssel"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-foreground">Provinciaal Portaal-URL</label>
+                      <Input
+                        value={form.provincePortalUrl || ""}
+                        onChange={(e) => setForm({ ...form, provincePortalUrl: e.target.value })}
+                        placeholder="https://www.drentsparlement.nl"
+                      />
+                    </div>
+                    {form.provinceProvider === "drenthe_go" && (
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-semibold text-foreground">
+                          Vergaderorganen (GO. vergaderen paden)
+                        </label>
+                        <Input
+                          value={provinceOrgansText}
+                          onChange={(e) => setProvinceOrgansText(e.target.value)}
+                          placeholder="Provinciale-Staten-PS, Statencommissie"
+                          className="font-mono text-xs"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-foreground">
+                        Extra lokale trefwoorden (optioneel, komma-gescheiden)
+                      </label>
+                      <Input
+                        value={provinceIncludeText}
+                        onChange={(e) => setProvinceIncludeText(e.target.value)}
+                        placeholder={`Wordt automatisch aangevuld met ${form.municipalityName} + alle wijken/kernen`}
+                      />
+                      <p className="text-[11px] text-muted-foreground">
+                        Alle ingestelde wijken &amp; dorpen van <strong>{form.municipalityName}</strong> worden al
+                        automatisch meegenomen. Voeg hier eventueel regionale wegen of projectnamen toe (bijv. A37,
+                        Hoogeveense Vaart).
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-foreground">
+                        Extra uitsluitingen (optioneel, komma-gescheiden)
+                      </label>
+                      <Input
+                        value={provinceExcludeText}
+                        onChange={(e) => setProvinceExcludeText(e.target.value)}
+                        placeholder="Andere gemeenten worden al automatisch uitgesloten"
+                      />
+                      <p className="text-[11px] text-muted-foreground">
+                        Alle overige gemeenten en dorpen in {form.provinceName} worden automatisch genegeerd vóór
+                        download. Voeg hier extra lokale uitzonderingen toe.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-4 pt-1">
+                    <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={form.provinceIncludeGeneric !== false}
+                        onChange={(e) => setForm({ ...form, provinceIncludeGeneric: e.target.checked })}
+                        className="h-4 w-4 rounded border-border"
+                      />
+                      <span>Provinciebrede / generieke stukken ook meenemen (aanbevolen voor steundossiers)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={form.provinceAutoDistributeWijken !== false}
+                        onChange={(e) => setForm({ ...form, provinceAutoDistributeWijken: e.target.checked })}
+                        className="h-4 w-4 rounded border-border"
+                      />
+                      <span>Automatisch verdelen over wijken- &amp; kernenpagina&apos;s</span>
+                    </label>
+                  </div>
+
+                  {provinceTestResult && (
+                    <div
+                      className={`p-3.5 rounded-xl border text-xs space-y-2 ${
+                        provinceTestResult.ok
+                          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-950 dark:text-emerald-100"
+                          : "border-destructive/35 bg-destructive/10 text-destructive"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2">
+                        {provinceTestResult.ok ? (
+                          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        )}
+                        <span className="font-medium">{provinceTestResult.message}</span>
+                      </div>
+                      {provinceTestResult.ok &&
+                        Array.isArray(provinceTestResult.sampleMeetings) &&
+                        provinceTestResult.sampleMeetings.length > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                            {provinceTestResult.sampleMeetings.map((m, idx) => (
+                              <div
+                                key={`${m.url}-${idx}`}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-background/70 border border-border/60 text-foreground"
+                              >
+                                <span className="truncate font-medium flex items-center gap-1.5">
+                                  <Calendar className="w-3 h-3 text-accent shrink-0" />
+                                  {m.title}
+                                </span>
+                                <span className="text-[11px] font-mono text-muted-foreground shrink-0">{m.date}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={testingProvince}
+                      onClick={() => void handleTestProvince()}
+                      className="h-9 text-xs gap-2"
+                    >
+                      {testingProvince ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FileText className="w-3.5 h-3.5" />
+                      )}
+                      Test Provincie-verbinding
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={startingProvinceSync}
+                      onClick={() => void handleStartProvinceSync()}
+                      className="h-9 text-xs gap-2"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${startingProvinceSync ? "animate-spin" : ""}`} />
+                      {startingProvinceSync
+                        ? "Provinciale sync starten..."
+                        : `Haal Provincie ${form.provinceName} stukken op & verdeel`}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={redistributingProvince}
+                      onClick={() => void handleRedistributeProvinceWijken()}
+                      className="h-9 text-xs gap-2"
+                    >
+                      <MapPin className={`w-3.5 h-3.5 ${redistributingProvince ? "animate-spin" : ""}`} />
+                      Herverdeel over wijken
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="flex items-center justify-between pt-4 border-t border-border flex-wrap gap-3">
               <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
                 <input
@@ -2053,7 +2434,7 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                 className="gap-2"
               >
                 {savingBranding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                Raadsinstellingen opslaan
+                Raads- &amp; Provincie-instellingen opslaan
               </Button>
             </div>
           </div>

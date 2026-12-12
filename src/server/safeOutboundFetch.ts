@@ -26,9 +26,12 @@ export const DEFAULT_MAX_REDIRECTS = 3;
 export const ALLOWED_OFFICIAL_DOMAINS = [
   "bestuurlijkeinformatie.nl",
   "raadsinformatie.nl",
+  "openraadsinformatie.nl",
   "notubiz.nl",
   "ibabs.eu",
   "overijssel.nl",
+  "drentsparlement.nl",
+  "drenthe.nl",
   "overijsselsevechten.nl",
   "drents-overijsselse-delta.nl",
   "wdodelta.nl",

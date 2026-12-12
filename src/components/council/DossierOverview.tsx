@@ -45,6 +45,7 @@ import { DossierDocumentViewer } from "./DossierDocumentViewer";
 import type { Dossier, DossierDocument, SearchHit, CouncilSearchResponse, DocumentFavorite } from "@/types/dossier";
 import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { safeLocalStorage, safeSessionStorage } from "@/lib/safeStorage";
 import {
   useCouncilPreferences,
@@ -62,6 +63,7 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
   initialWijkSlug,
 }) => {
   const { user } = useAuth();
+  const { settings: party } = usePartySettings();
   const isAdmin = Boolean(user && user.role === "admin");
   const isCouncilOrAdmin = Boolean(
     user && (user.role === "admin" || user.role === "raadslid" || user.role === "fractielid")
@@ -329,6 +331,7 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
     rootCount: number;
     waterschapCount: number;
     overijsselCount: number;
+    drentheCount: number;
     metadataCount: number;
     needsSync: boolean;
   } | null>(null);
@@ -568,6 +571,7 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
             rootCount: data.diskStats.rootCount,
             waterschapCount: data.diskStats.waterschapCount,
             overijsselCount: data.diskStats.overijsselCount,
+            drentheCount: data.diskStats.drentheCount ?? 0,
             metadataCount: data.metadataCount,
             needsSync: !!data.needsSync,
           });
@@ -871,8 +875,8 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
             </h2>
             <p className="text-xs sm:text-sm text-muted-foreground mt-1 max-w-2xl leading-relaxed">
               {isCouncilOrAdmin
-                ? "Interactief netwerk van gemeentelijke dossiers, besluitvormingslijnen en gekoppelde raadsstukken uit de Steenwijkerlandse raad."
-                : "Bekijk gemeentelijke dossiers, besluitvorming, tijdlijnen en officiële raadsstukken van Steenwijkerland en haar wijken en kernen."}
+                ? `Interactief netwerk van gemeentelijke dossiers, besluitvormingslijnen en gekoppelde raadsstukken uit de gemeenteraad van ${party.municipalityName || "Steenwijkerland"}.`
+                : `Bekijk gemeentelijke dossiers, besluitvorming, tijdlijnen en officiële raadsstukken van ${party.municipalityName || "Steenwijkerland"} en haar wijken en kernen.`}
             </p>
           </div>
 
@@ -1062,7 +1066,7 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
                 Serverbestanden niet volledig gesynchroniseerd ({filesystemScan.totalFiles} bestanden op server vs {filesystemScan.metadataCount} in catalogus)
               </p>
               <p className="text-amber-800 dark:text-amber-300 mt-0.5">
-                Er staan {filesystemScan.totalFiles} documenten op de server (waarvan {filesystemScan.rootCount} algemeen, {filesystemScan.waterschapCount} waterschap, {filesystemScan.overijsselCount} overijssel).
+                Er staan {filesystemScan.totalFiles} documenten op de server (waarvan {filesystemScan.rootCount} algemeen, {filesystemScan.waterschapCount} waterschap, {party.provinceProvider === "drenthe_go" ? filesystemScan.drentheCount : filesystemScan.overijsselCount} provincie {(party.provinceName || "Overijssel").toLowerCase()}).
               </p>
             </div>
           </div>
@@ -1121,7 +1125,7 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
                   {bulkStatus.isPaused
                     ? `Gepauzeerd wegens Gemini API rate limit (${bulkStatus.ratePerMinute || 60} RPM limiet). Het script wacht op quotum-reset en hervat automatisch...`
                     : bulkStatus.isRunning 
-                    ? `Actief bezig met analyseren en classificeren volgens de Steenwijkerlandse datataxonomie (${bulkStatus.modelName || "gemini-2.5-flash"}, max ${bulkStatus.ratePerMinute || 60} RPM)...` 
+                    ? `Actief bezig met analyseren en classificeren volgens de gemeentelijke datataxonomie van ${party.municipalityName || "Steenwijkerland"} (${bulkStatus.modelName || "gemini-2.5-flash"}, max ${bulkStatus.ratePerMinute || 60} RPM)...` 
                     : "Alle bestanden zijn geanalyseerd en ingedeeld volgens de ontologische routeringsregels."}
                 </p>
               </div>
@@ -1542,9 +1546,16 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
         const gemScrapedTopics = sb?.gemeente?.scrapedTopicsCount ?? 0;
         const gemDisk = sb?.gemeente?.filesOnDisk ?? filesystemScan?.rootCount ?? 0;
 
-        const provSaved = sb?.provincie?.savedCount ?? filesystemScan?.overijsselCount ?? 0;
+        const activeProvDiskFallback =
+          party.provinceProvider === "drenthe_go"
+            ? filesystemScan?.drentheCount ?? 0
+            : filesystemScan?.overijsselCount ?? 0;
+        const provSaved = sb?.provincie?.savedCount ?? activeProvDiskFallback;
         const provScanned = sb?.provincie?.scannedCount ?? provSaved;
-        const provDisk = sb?.provincie?.filesOnDisk ?? filesystemScan?.overijsselCount ?? 0;
+        const provDisk = sb?.provincie?.filesOnDisk ?? activeProvDiskFallback;
+        const activeProvName = party.provinceName || (party.provinceProvider === "drenthe_go" ? "Drenthe" : "Overijssel");
+        const activeProvSourceLabel = party.provinceProvider === "drenthe_go" ? "Drents Parlement" : "OpenRaadsinformatie";
+        const activeCouncilSystemLabel = party.councilProvider === "notubiz" ? "NotuBiz-stukken" : "iBabs-stukken";
 
         const wsSaved = sb?.waterschap?.savedCount ?? filesystemScan?.waterschapCount ?? 0;
         const wsScanned = sb?.waterschap?.scannedCount ?? wsSaved;
@@ -1558,11 +1569,11 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
               </h3>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              {/* Gemeente Steenwijkerland */}
+              {/* Gemeente */}
               <div className="p-4 rounded-2xl bg-card border border-border shadow-xs flex flex-col justify-between gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-muted-foreground">
-                    Gemeente Steenwijkerland
+                    Gemeente {party.municipalityName || "Steenwijkerland"}
                   </span>
                   <Landmark className="w-4 h-4 text-accent shrink-0" />
                 </div>
@@ -1576,7 +1587,7 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                   <span>
-                    {gemScrapedDocs.toLocaleString("nl-NL")} iBabs-stukken ({gemScrapedTopics} agendapunten) · {gemDisk.toLocaleString("nl-NL")} PDF's lokaal
+                    {gemScrapedDocs.toLocaleString("nl-NL")} {activeCouncilSystemLabel} ({gemScrapedTopics} agendapunten) · {gemDisk.toLocaleString("nl-NL")} PDF's lokaal
                   </span>
                   {isCouncilOrAdmin && (
                     <button
@@ -1596,11 +1607,11 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
                 </div>
               </div>
 
-              {/* Provincie Overijssel */}
+              {/* Provincie */}
               <div className="p-4 rounded-2xl bg-card border border-border shadow-xs flex flex-col justify-between gap-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-muted-foreground">
-                    Provincie Overijssel
+                    Provincie {activeProvName}
                   </span>
                   <Building2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 </div>
@@ -1614,7 +1625,7 @@ export const DossierOverview: React.FC<DossierOverviewProps> = ({
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                   <span>
-                    {provDisk.toLocaleString("nl-NL")} PDF's lokaal · {provScanned.toLocaleString("nl-NL")} gescand (OpenRaadsinformatie)
+                    {provDisk.toLocaleString("nl-NL")} PDF's lokaal · {provScanned.toLocaleString("nl-NL")} gescand ({activeProvSourceLabel})
                   </span>
                   {isAdmin && (
                     <button

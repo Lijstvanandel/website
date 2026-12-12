@@ -1,14 +1,11 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
-  Download,
   Play,
   Square,
   RefreshCw,
   FileSpreadsheet,
-  FileText,
   Filter,
   CheckCircle2,
-  AlertTriangle,
   Building2,
   Layers,
   Sparkles,
@@ -16,8 +13,7 @@ import {
   Search,
   Eye,
   Terminal,
-  ShieldCheck,
-  Calendar,
+  MapPin,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
@@ -38,10 +34,15 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface SyncStatus {
   isRunning: boolean;
   isPaused: boolean;
+  provider?: string;
+  provinceName?: string;
+  municipalityName?: string;
+  portalUrl?: string;
   currentYear: number | null;
   totalYears: number[];
   totalMeetingsFound: number;
@@ -50,9 +51,11 @@ interface SyncStatus {
   scannedDocuments: number;
   savedDocuments: number;
   excludedDocuments: number;
+  localCount?: number;
   steenwijkerlandCount: number;
   provinciebreedCount: number;
   externCount: number;
+  wijkLinksCreated?: number;
   currentAction: string;
   logs: Array<{ timestamp: string; message: string; level: "info" | "success" | "warn" | "error" }>;
   startedAt: string | null;
@@ -60,7 +63,7 @@ interface SyncStatus {
   error: string | null;
 }
 
-interface OverijsselDoc {
+interface ProvincialDoc {
   id: string;
   document_id: string;
   version: number | string;
@@ -78,8 +81,13 @@ interface OverijsselDoc {
   bestandsnaam: string;
   lokaal_pad: string;
   notubiz_url: string;
+  bron_url?: string;
   grootte_bytes: number;
   gesynchroniseerd_op: string;
+  wijkSlugs?: string[];
+  wijkNames?: string[];
+  wijk_of_kern?: string;
+  agenda_punt?: string;
 }
 
 interface OverijsselNotubizManagerProps {
@@ -89,16 +97,30 @@ interface OverijsselNotubizManagerProps {
 
 export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> = ({
   token,
-  onClose,
 }) => {
+  const { settings } = usePartySettings();
+  const isDrenthe = settings.provinceProvider === "drenthe_go";
+  const provinceName = settings.provinceName || (isDrenthe ? "Drenthe" : "Overijssel");
+  const municipalityName = settings.municipalityName || (isDrenthe ? "Hoogeveen" : "Steenwijkerland");
+  const portalUrl =
+    settings.provincePortalUrl ||
+    (isDrenthe ? "https://www.drentsparlement.nl" : "https://zoek.openraadsinformatie.nl/?organization=overijssel&sort=date_desc");
+  const sourceBadge = isDrenthe ? "Drents Parlement (GO. vergaderen)" : "OpenRaadsinformatie / NotuBiz";
+  const csvFilename = isDrenthe
+    ? "raadsstukken_metadata_drenthe.csv"
+    : "raadsstukken_metadata_overijssel.csv";
+
   const [status, setStatus] = useState<SyncStatus | null>(null);
-  const [documents, setDocuments] = useState<OverijsselDoc[]>([]);
+  const [documents, setDocuments] = useState<ProvincialDoc[]>([]);
   const [totalDocs, setTotalDocs] = useState<number>(0);
   const [isLoadingDocs, setIsLoadingDocs] = useState<boolean>(false);
+  const [isRedistributing, setIsRedistributing] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [scopeFilter, setScopeFilter] = useState<string>("all");
   const [yearFilter, setYearFilter] = useState<string>("all");
-  const [selectedYears, setSelectedYears] = useState<number[]>([2021, 2022, 2023, 2024, 2025, 2026]);
+  const [selectedYears, setSelectedYears] = useState<number[]>(
+    isDrenthe ? [2024, 2025, 2026] : [2021, 2022, 2023, 2024, 2025, 2026]
+  );
   const [showLogs, setShowLogs] = useState<boolean>(true);
   const [previewDocUrl, setPreviewDocUrl] = useState<string | null>(null);
   const [previewDocTitle, setPreviewDocTitle] = useState<string>("");
@@ -113,7 +135,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
 
   const fetchStatus = useCallback(async () => {
     try {
-      const res = await fetch("/api/council/overijssel/sync-status", {
+      const res = await fetch("/api/council/province/sync-status", {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (res.ok) {
@@ -133,7 +155,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
       if (yearFilter !== "all") params.set("year", yearFilter);
       if (searchQuery.trim()) params.set("query", searchQuery.trim());
 
-      const res = await fetch(`/api/council/overijssel/documents?${params.toString()}`, {
+      const res = await fetch(`/api/council/province/documents?${params.toString()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (res.ok) {
@@ -161,7 +183,6 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
     };
   }, [fetchStatus, fetchDocuments]);
 
-  // Refresh docs when sync finishes or progresses
   useEffect(() => {
     if (status?.isRunning) {
       const timer = setTimeout(() => {
@@ -173,7 +194,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
 
   const handleStartSync = async () => {
     try {
-      const res = await fetch("/api/council/overijssel/start-sync", {
+      const res = await fetch("/api/council/province/start-sync", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -186,7 +207,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Synchronisatie kon niet worden gestart");
-      toast.success("Synchronisatie Provincie Overijssel (OpenRaadsinformatie) gestart!");
+      toast.success(`Synchronisatie Provincie ${provinceName} gestart!`);
       fetchStatus();
     } catch (err: any) {
       toast.error(err.message || "Fout bij starten sync");
@@ -195,7 +216,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
 
   const handleCancelSync = async () => {
     try {
-      const res = await fetch("/api/council/overijssel/cancel-sync", {
+      const res = await fetch("/api/council/province/cancel-sync", {
         method: "POST",
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
@@ -206,6 +227,24 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
       }
     } catch (err: any) {
       toast.error(err.message || "Fout bij annuleren");
+    }
+  };
+
+  const handleRedistributeWijken = async () => {
+    setIsRedistributing(true);
+    try {
+      const res = await fetch("/api/council/province/redistribute-wijken", {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Herverdelen mislukt");
+      toast.success(data.message || "Provinciale documenten verdeeld over wijken en kernen.");
+      fetchDocuments();
+    } catch (err: any) {
+      toast.error(err.message || "Fout bij verdelen over wijken");
+    } finally {
+      setIsRedistributing(false);
     }
   };
 
@@ -223,43 +262,70 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
     ? Math.min(100, Math.round((status.processedMeetings / status.totalMeetingsFound) * 100))
     : 0;
 
+  const localDocsCount =
+    status?.localCount ??
+    status?.steenwijkerlandCount ??
+    documents.filter((d) => d.scope.startsWith("Lokaal -") && !d.scope.includes("Externe")).length;
+
   return (
     <div id="overijssel-notubiz-manager" className="space-y-6">
       {/* Header & Badges */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 mb-1">
+            <div className="flex flex-wrap items-center gap-2 mb-1">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
                 <Building2 className="w-3.5 h-3.5" />
-                Provincie Overijssel
+                Provincie {provinceName}
               </span>
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
-                OpenRaadsinformatie Overijssel
+                {sourceBadge}
               </span>
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300">
                 <Sparkles className="w-3 h-3" />
-                3-Tier Filter (Zwart/Wit/AI)
+                Relevantiefilter: {municipalityName} + Provinciebreed
               </span>
             </div>
             <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              OpenRaadsinformatie Scraper & AI-Filter Provincie Overijssel
+              Provinciale Scraper &amp; AI-Filter — Provincie {provinceName}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-3xl">
-              Automatische synchronisatie van provinciale vergaderstukken via <a href="https://zoek.openraadsinformatie.nl/?organization=overijssel&sort=date_desc" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-mono">OpenRaadsinformatie</a> (2021 – heden). Filtert op de <strong>Zwarte lijst</strong> (externe Twentse/Sallandse steden), <strong>Witte lijst</strong> (kernen Steenwijkerland) en <strong>Gemini Flash AI</strong> voor provinciebreed beleid. Exporteert direct naar <code className="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-xs text-rose-600 font-mono">raadsstukken_metadata_overijssel.csv</code>.
+              Automatische synchronisatie van provinciale vergaderstukken via{" "}
+              <a
+                href={portalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-600 underline font-mono"
+              >
+                {portalUrl.replace(/^https?:\/\//, "")}
+              </a>
+              . Slaat stukken over andere gemeenten direct over (worden niet opgehaald), behoudt{" "}
+              <strong>{municipalityName}-specifieke</strong> en <strong>provinciebrede</strong> stukken, verdeelt
+              deze over wijken &amp; kernen en maakt ze direct doorzoekbaar voor steundossiers.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <a
               id="download-overijssel-csv-btn"
-              href="/api/council/overijssel/metadata.csv"
-              download="raadsstukken_metadata_overijssel.csv"
+              href="/api/council/province/metadata.csv"
+              download={csvFilename}
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium bg-emerald-600 hover:bg-emerald-700 text-white shadow transition"
             >
               <FileSpreadsheet className="w-4 h-4" />
-              Download CSV Overzicht
+              Download CSV
             </a>
+
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isRedistributing}
+              onClick={handleRedistributeWijken}
+              className="gap-1.5 text-xs"
+            >
+              <MapPin className={`w-3.5 h-3.5 ${isRedistributing ? "animate-spin" : ""}`} />
+              Verdeel over wijken
+            </Button>
 
             {status?.isRunning ? (
               <Button
@@ -278,7 +344,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
                 className="gap-2 bg-blue-600 hover:bg-blue-700 text-white"
               >
                 <Play className="w-4 h-4" />
-                Start NotuBiz Sync (2021 - Heden)
+                Start Provincie {provinceName} Sync
               </Button>
             )}
 
@@ -349,22 +415,22 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
           <div className="bg-slate-50 dark:bg-slate-800/60 p-3 rounded-lg border border-slate-100 dark:border-slate-800">
             <div className="text-xs text-slate-500 dark:text-slate-400">Totaal Beoordeeld</div>
             <div className="text-lg font-bold text-slate-900 dark:text-white">
-              {status?.scannedDocuments ?? documents.length}
+              {status?.scannedDocuments || documents.length}
             </div>
           </div>
 
           <div className="bg-emerald-50 dark:bg-emerald-950/40 p-3 rounded-lg border border-emerald-100 dark:border-emerald-900/40">
             <div className="text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Steenwijkerland
+              <CheckCircle2 className="w-3.5 h-3.5" /> {municipalityName}
             </div>
             <div className="text-lg font-bold text-emerald-700 dark:text-emerald-300">
-              {status?.steenwijkerlandCount ?? documents.filter((d) => d.scope === "Lokaal - Steenwijkerland").length}
+              {localDocsCount}
             </div>
           </div>
 
           <div className="bg-blue-50 dark:bg-blue-950/40 p-3 rounded-lg border border-blue-100 dark:border-blue-900/40">
             <div className="text-xs text-blue-700 dark:text-blue-300 flex items-center gap-1">
-              <Building2 className="w-3.5 h-3.5" /> Provinciebreed Beleid
+              <Building2 className="w-3.5 h-3.5" /> Provinciebreed ({provinceName})
             </div>
             <div className="text-lg font-bold text-blue-700 dark:text-blue-300">
               {status?.provinciebreedCount ?? documents.filter((d) => d.scope === "Provinciebreed").length}
@@ -373,7 +439,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
 
           <div className="bg-amber-50 dark:bg-amber-950/40 p-3 rounded-lg border border-amber-100 dark:border-amber-900/40">
             <div className="text-xs text-amber-700 dark:text-amber-300 flex items-center gap-1">
-              <Filter className="w-3.5 h-3.5" /> Genegeerd (Extern)
+              <Filter className="w-3.5 h-3.5" /> Overgeslagen (Extern)
             </div>
             <div className="text-lg font-bold text-amber-700 dark:text-amber-300">
               {status?.excludedDocuments ?? documents.filter((d) => !d.opslaan).length}
@@ -387,7 +453,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Terminal className="w-4 h-4 text-emerald-400" />
-            <span>Live Classificatie & Synchronisatie Logs</span>
+            <span>Live Classificatie &amp; Synchronisatie Logs ({provinceName})</span>
           </div>
           <Button
             variant="ghost"
@@ -416,7 +482,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
               })
             ) : (
               <div className="text-slate-500 italic py-2">
-                Nog geen logs. Klik op 'Start NotuBiz Sync' om te beginnen.
+                Nog geen logs. Klik op &apos;Start Provincie {provinceName} Sync&apos; om te beginnen.
               </div>
             )}
           </div>
@@ -429,7 +495,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
           <div className="flex items-center gap-2">
             <Layers className="w-5 h-5 text-slate-700 dark:text-slate-300" />
             <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-              Geklasseerde Provinciale Documenten ({totalDocs})
+              Beoordeelde Provinciale Documenten — {provinceName} ({totalDocs})
             </h3>
           </div>
 
@@ -437,7 +503,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
             <div className="relative min-w-[200px]">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <Input
-                placeholder="Zoek in titel, reden, datum..."
+                placeholder="Zoek in titel, wijk, reden..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="pl-9 text-xs h-9"
@@ -445,14 +511,14 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
             </div>
 
             <Select value={scopeFilter} onValueChange={setScopeFilter}>
-              <SelectTrigger className="w-[180px] text-xs h-9">
+              <SelectTrigger className="w-[190px] text-xs h-9">
                 <SelectValue placeholder="Filter op scope" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">Alle scopes</SelectItem>
-                <SelectItem value="Lokaal - Steenwijkerland">Steenwijkerland</SelectItem>
-                <SelectItem value="Provinciebreed">Provinciebreed</SelectItem>
-                <SelectItem value="Lokaal - Externe Gemeente">Externe Gemeente</SelectItem>
+                <SelectItem value="local">Lokaal — {municipalityName}</SelectItem>
+                <SelectItem value="Provinciebreed">Provinciebreed ({provinceName})</SelectItem>
+                <SelectItem value="extern">Overgeslagen (Extern)</SelectItem>
               </SelectContent>
             </Select>
 
@@ -479,9 +545,9 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
             <thead className="bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold border-b border-slate-200 dark:border-slate-800">
               <tr>
                 <th className="py-3 px-3">Datum</th>
-                <th className="py-3 px-3">Titel & Vergadering</th>
-                <th className="py-3 px-3">Scope & Status</th>
-                <th className="py-3 px-3">Filter Methode & Reden</th>
+                <th className="py-3 px-3">Titel, Vergadering &amp; Wijken</th>
+                <th className="py-3 px-3">Scope &amp; Status</th>
+                <th className="py-3 px-3">Filter Methode &amp; Reden</th>
                 <th className="py-3 px-3 text-right">Acties</th>
               </tr>
             </thead>
@@ -496,7 +562,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
               ) : documents.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-slate-500">
-                    Geen documenten gevonden met de huidige filters.
+                    Geen provinciale documenten gevonden met de huidige filters.
                   </td>
                 </tr>
               ) : (
@@ -508,9 +574,9 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
                   const paginatedDocs = documents.slice(startIndex, endIndex);
 
                   return paginatedDocs.map((doc) => {
-                    const isSteenwijk = doc.scope === "Lokaal - Steenwijkerland";
+                    const isLocal = doc.scope.startsWith("Lokaal -") && !doc.scope.includes("Externe");
                     const isProvinciebreed = doc.scope === "Provinciebreed";
-                    const isExtern = doc.scope === "Lokaal - Externe Gemeente";
+                    const sourceUrl = doc.bron_url || doc.notubiz_url;
 
                     return (
                       <tr
@@ -527,11 +593,19 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
                           <div className="text-[11px] text-slate-500 line-clamp-1">
                             {doc.meeting_titel} • {doc.gremium_naam}
                           </div>
+                          {doc.wijk_of_kern && (
+                            <div className="flex flex-wrap items-center gap-1 mt-1">
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-medium">
+                                <MapPin className="w-2.5 h-2.5" />
+                                {doc.wijk_of_kern}
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           <span
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                              isSteenwijk
+                              isLocal
                                 ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
                                 : isProvinciebreed
                                 ? "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300"
@@ -543,7 +617,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
                           {doc.opslaan ? (
                             <span className="block text-[10px] text-emerald-600 mt-0.5">● Opgeslagen</span>
                           ) : (
-                            <span className="block text-[10px] text-amber-600 mt-0.5">○ Genegeerd</span>
+                            <span className="block text-[10px] text-amber-600 mt-0.5">○ Niet opgehaald</span>
                           )}
                         </td>
                         <td className="py-2.5 px-3 max-w-xs">
@@ -569,15 +643,15 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
                                 <Eye className="w-3.5 h-3.5" />
                                 Bekijk
                               </Button>
-                            ) : doc.notubiz_url ? (
+                            ) : sourceUrl ? (
                               <a
-                                href={doc.notubiz_url}
+                                href={sourceUrl}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 p-1"
                               >
                                 <ExternalLink className="w-3.5 h-3.5" />
-                                NotuBiz
+                                Bron
                               </a>
                             ) : null}
                           </div>
@@ -654,7 +728,7 @@ export const OverijsselNotubizManager: React.FC<OverijsselNotubizManagerProps> =
           <DialogHeader>
             <DialogTitle className="text-base font-bold line-clamp-1">{previewDocTitle}</DialogTitle>
             <DialogDescription className="text-xs">
-              Lokaal opgeslagen provinciaal document uit NotuBiz
+              Lokaal opgeslagen provinciaal document — Provincie {provinceName}
             </DialogDescription>
           </DialogHeader>
           <div className="flex-1 w-full h-full min-h-0 bg-slate-100 dark:bg-slate-950 rounded-md overflow-hidden">

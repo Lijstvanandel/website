@@ -2775,7 +2775,7 @@ export default function AdminDashboard() {
             </TabsTrigger>
           )}
           <TabsTrigger value="overijssel-notubiz" className="gap-2 text-xs text-emerald-600 dark:text-emerald-400">
-            <Building2 className="w-4 h-4" /> Provincie Overijssel Sync
+            <Building2 className="w-4 h-4" /> Provincie {party.provinceName || "Overijssel"} Sync
           </TabsTrigger>
           <TabsTrigger value="waterschap" className="gap-2 text-xs text-blue-600 dark:text-blue-400">
             <Waves className="w-4 h-4" /> Waterschap Sync

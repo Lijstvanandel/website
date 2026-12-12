@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 
 export type MapPresetId = "steenwijkerland" | "hoogeveen" | "custom";
 export type CouncilProviderId = "ibabs" | "notubiz";
+export type ProvinceProviderId = "overijssel_notubiz" | "drenthe_go" | "disabled";
 
 export interface HeroStatItem {
   value: string;
@@ -45,6 +46,14 @@ export interface PublicPartySettings {
   notubizMunicipalityName: string;
   notubizOrganisationId: string;
   notubizPortalUrl: string;
+  provinceProvider: ProvinceProviderId;
+  provinceName: string;
+  provincePortalUrl: string;
+  provinceOrgans: string[];
+  provinceIncludeKeywords: string[];
+  provinceExcludeKeywords: string[];
+  provinceIncludeGeneric: boolean;
+  provinceAutoDistributeWijken: boolean;
   autoSyncEnabled: boolean;
   isBlankStarter?: boolean;
   updatedAt?: string;
@@ -97,6 +106,14 @@ export const DEFAULT_PARTY_SETTINGS: PublicPartySettings = {
   notubizMunicipalityName: "",
   notubizOrganisationId: "",
   notubizPortalUrl: "",
+  provinceProvider: "overijssel_notubiz",
+  provinceName: "Overijssel",
+  provincePortalUrl: "https://overijssel.notubiz.nl",
+  provinceOrgans: [],
+  provinceIncludeKeywords: [],
+  provinceExcludeKeywords: [],
+  provinceIncludeGeneric: true,
+  provinceAutoDistributeWijken: true,
   autoSyncEnabled: true,
   isBlankStarter: false,
 };
@@ -233,17 +250,61 @@ function applyPartyThemeTokens(settings: PublicPartySettings): void {
     }
   }
 
-  // Update favicon dynamically when custom favicon is uploaded
-  if (settings.faviconUrl && settings.faviconUrl.trim()) {
-    let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-    if (!link) {
-      link = document.createElement("link");
-      link.rel = "icon";
-      document.head.appendChild(link);
+  // Synchronize PWA manifest, mobile app title, theme-color, apple-touch-icon & favicons dynamically
+  const pwaVersion = encodeURIComponent(
+    `${settings.updatedAt || ""}-${settings.partyName || ""}-${settings.logoUrl || ""}-${settings.faviconUrl || ""}-${primaryHex}`
+  );
+
+  const setMetaTag = (name: string, content: string) => {
+    let meta = document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`);
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.name = name;
+      document.head.appendChild(meta);
     }
-    if (link.href !== settings.faviconUrl) {
-      link.href = settings.faviconUrl;
+    if (meta.content !== content) {
+      meta.content = content;
     }
+  };
+
+  setMetaTag("theme-color", primaryHex);
+  setMetaTag("apple-mobile-web-app-title", settings.partyName || "Portaal");
+
+  const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+  const manifestHref = `/manifest.webmanifest?v=${pwaVersion}`;
+  if (manifestLink) {
+    if (!manifestLink.href.endsWith(manifestHref)) {
+      manifestLink.href = manifestHref;
+    }
+  } else {
+    const newManifest = document.createElement("link");
+    newManifest.rel = "manifest";
+    newManifest.href = manifestHref;
+    document.head.appendChild(newManifest);
+  }
+
+  const appleIcon = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+  const appleHref = `/apple-touch-icon.png?v=${pwaVersion}`;
+  if (appleIcon && !appleIcon.href.endsWith(appleHref)) {
+    appleIcon.href = appleHref;
+  }
+
+  const icon192 = document.querySelector<HTMLLinkElement>('link[rel="icon"][sizes="192x192"]');
+  const icon192Href = `/pwa-192x192.png?v=${pwaVersion}`;
+  if (icon192 && !icon192.href.endsWith(icon192Href)) {
+    icon192.href = icon192Href;
+  }
+
+  const icon32 = document.querySelector<HTMLLinkElement>('link[rel="icon"][sizes="32x32"]');
+  const icon32Href = settings.faviconUrl?.trim() || `/favicon-32x32.png?v=${pwaVersion}`;
+  if (icon32 && !icon32.href.endsWith(icon32Href)) {
+    icon32.href = icon32Href;
+  }
+
+  const iconSvg = document.querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]');
+  const iconSvgHref = `/icon.svg?v=${pwaVersion}`;
+  if (iconSvg && !iconSvg.href.endsWith(iconSvgHref)) {
+    iconSvg.href = iconSvgHref;
   }
 }
 

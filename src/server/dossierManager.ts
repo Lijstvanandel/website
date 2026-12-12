@@ -6,6 +6,8 @@ import AdmZip from "adm-zip";
 import type { Dossier, DossierDocument, GraphNode, GraphEdge, NetworkGraphData, RaadsstukMetadata } from "../types/dossier.js";
 import { getKv, setKv, getDbFromSqlite } from "./sqliteDatabase.js";
 import { CANONICAL_HOOFDDOSSIERS, CANONICAL_PRIMARY_SUBDOSSIERS, normalizeHoofddossier, normalizeSubdossier, detectWijkenKernen } from "./taxonomyClassifier.js";
+import { getEffectivePartySettings, isDefaultOslParty } from "./partySettingsService.js";
+import { detectActiveWijkenInText } from "./wijkDistributionService.js";
 
 // Persistent private metadata paths outside public/ and git-tracked directories
 const MASTER_METADATA_DIR = path.join(process.cwd(), "data");
@@ -486,6 +488,10 @@ export function checkFileExists(filename: string): { exists: boolean; fileUrl?: 
       url: `/uploads/documents/overijssel/${encodeURIComponent(cleanFilename)}`,
     },
     {
+      path: path.join(DOCUMENTS_DIR, "drenthe", cleanFilename),
+      url: `/uploads/documents/drenthe/${encodeURIComponent(cleanFilename)}`,
+    },
+    {
       path: path.join(DIST_DOCUMENTS_DIR, filename),
       url: `/uploads/documents/${filename.split("/").map(encodeURIComponent).join("/")}`,
     },
@@ -549,6 +555,7 @@ export function countPhysicalFilesOnDisk(): {
   rootCount: number;
   waterschapCount: number;
   overijsselCount: number;
+  drentheCount: number;
   otherSubdirsCount: number;
   totalFiles: number;
 } {
@@ -557,6 +564,7 @@ export function countPhysicalFilesOnDisk(): {
     let rootCount = 0;
     let waterschapCount = 0;
     let overijsselCount = 0;
+    let drentheCount = 0;
     let otherSubdirsCount = 0;
     const countedBaseNames = new Set<string>();
 
@@ -569,15 +577,16 @@ export function countPhysicalFilesOnDisk(): {
       if (key.includes("/")) {
         if (key.startsWith("waterschap/")) waterschapCount++;
         else if (key.startsWith("overijssel/")) overijsselCount++;
+        else if (key.startsWith("drenthe/")) drentheCount++;
         else otherSubdirsCount++;
       } else {
         rootCount++;
       }
     }
 
-    const totalFiles = rootCount + waterschapCount + overijsselCount + otherSubdirsCount;
+    const totalFiles = rootCount + waterschapCount + overijsselCount + drentheCount + otherSubdirsCount;
     if (totalFiles > 0) {
-      return { rootCount, waterschapCount, overijsselCount, otherSubdirsCount, totalFiles };
+      return { rootCount, waterschapCount, overijsselCount, drentheCount, otherSubdirsCount, totalFiles };
     }
   }
 
@@ -585,6 +594,7 @@ export function countPhysicalFilesOnDisk(): {
   let rootCount = 0;
   let waterschapCount = 0;
   let overijsselCount = 0;
+  let drentheCount = 0;
   let otherSubdirsCount = 0;
 
   try {
@@ -601,6 +611,7 @@ export function countPhysicalFilesOnDisk(): {
             const subCount = subEntries.filter((s) => s.isFile() && isDocFile(s.name)).length;
             if (subDirName === "waterschap") waterschapCount += subCount;
             else if (subDirName === "overijssel") overijsselCount += subCount;
+            else if (subDirName === "drenthe") drentheCount += subCount;
             else otherSubdirsCount += subCount;
           } catch (_e) {
             // ignore subDir readdir error
@@ -612,8 +623,8 @@ export function countPhysicalFilesOnDisk(): {
     console.error("Error counting physical files on disk:", err);
   }
 
-  const totalFiles = rootCount + waterschapCount + overijsselCount + otherSubdirsCount;
-  return { rootCount, waterschapCount, overijsselCount, otherSubdirsCount, totalFiles };
+  const totalFiles = rootCount + waterschapCount + overijsselCount + drentheCount + otherSubdirsCount;
+  return { rootCount, waterschapCount, overijsselCount, drentheCount, otherSubdirsCount, totalFiles };
 }
 
 // Asynchronous background disk sync function for JSON, CSV, and graph files
@@ -726,9 +737,24 @@ export function extractDateFromFilename(fileName: string, mtime?: Date): string 
   return new Date().toISOString().slice(0, 10);
 }
 
-// Detect wijk or kern from text across all 42 wijken & kernen + street aliases
+// Detect wijk or kern from text across active configured db.wijken (or OSL Steenwijkerland 42 kernen)
 export function detectWijkOrKern(text: string): string | undefined {
   if (!text || !text.trim()) return undefined;
+  try {
+    const settings = getEffectivePartySettings();
+    if (!isDefaultOslParty(settings)) {
+      const db = getDbFromSqlite();
+      if (Array.isArray(db?.wijken) && db.wijken.length > 0) {
+        const dynamicHits = detectActiveWijkenInText(text, db.wijken);
+        if (dynamicHits.length > 0) {
+          return dynamicHits.map((w) => w.naam).join(", ");
+        }
+        return undefined;
+      }
+    }
+  } catch {
+    // fallback to default taxonomy detector
+  }
   const list = detectWijkenKernen(text, "", text);
   return list.length > 0 ? list.join(", ") : undefined;
 }
@@ -955,44 +981,53 @@ export async function syncPhysicalFilesystemDocuments(): Promise<{
     // ignore waterschap json read error
   }
 
-  // Check specialized Overijssel metadata JSON (only accepted/saved Steenwijkerland/Provinciebreed items)
-  const overijsselJsonPath = path.join(DOCUMENTS_DIR, "raadsstukken_metadata_overijssel.json");
+  // Check specialized provincial metadata JSON for the active province (Overijssel or Drenthe)
+  const activeProvSettings = getEffectivePartySettings();
+  const activeProvSlug = activeProvSettings.provinceProvider === "drenthe_go" ? "drenthe" : "overijssel";
+  const activeProvLabel = activeProvSettings.provinceName || (activeProvSlug === "drenthe" ? "Drenthe" : "Overijssel");
+  const provincialJsonPath = path.join(DOCUMENTS_DIR, `raadsstukken_metadata_${activeProvSlug}.json`);
   try {
-    const raw = await fsp.readFile(overijsselJsonPath, "utf-8");
-    const ovDocs = JSON.parse(raw);
-    if (Array.isArray(ovDocs)) {
-      for (const ov of ovDocs) {
-        if (ov.opslaan === false) continue;
-        const fn = ov.bestandsnaam || ov.filename || (ov.document_id ? `overijssel_${ov.document_id}.pdf` : "");
-        if (!fn) continue;
-        const relFn = fn.includes("/") ? fn : `overijssel/${fn}`;
-        const ovKey = relFn.toLowerCase().trim();
-        const ovBase = path.basename(fn).toLowerCase().trim();
-        if (!itemMap.has(ovKey) && !itemMap.has(fn.toLowerCase().trim()) && !baseNameMap.has(ovBase)) {
-          const docTitle = ov.titel || cleanDocumentTitle(fn);
-          const docEntities = ov.entiteiten || "Provincie Overijssel, Regionaal Beleid";
-          const canonicalHoofd = normalizeHoofddossier(ov.dossier, docTitle, docEntities, "");
-          const canonicalSub = normalizeSubdossier(canonicalHoofd, ov.subdossier, docTitle, docEntities, "");
-          const detectedWijk = ov.wijk_of_kern || detectWijkOrKern(docTitle) || "";
+    if (activeProvSettings.provinceProvider !== "disabled") {
+      const raw = await fsp.readFile(provincialJsonPath, "utf-8");
+      const provDocs = JSON.parse(raw);
+      if (Array.isArray(provDocs)) {
+        for (const ov of provDocs) {
+          if (ov.opslaan === false) continue;
+          const fn = ov.bestandsnaam || ov.filename || (ov.document_id ? `${activeProvSlug}_${ov.document_id}.pdf` : "");
+          if (!fn) continue;
+          const relFn = fn.includes("/") ? fn : `${activeProvSlug}/${fn}`;
+          const ovKey = relFn.toLowerCase().trim();
+          const ovBase = path.basename(fn).toLowerCase().trim();
+          if (!itemMap.has(ovKey) && !itemMap.has(fn.toLowerCase().trim()) && !baseNameMap.has(ovBase)) {
+            const docTitle = ov.titel || cleanDocumentTitle(fn);
+            const docEntities = ov.entiteiten || `Provincie ${activeProvLabel}, Regionaal Beleid`;
+            const canonicalHoofd = normalizeHoofddossier(ov.dossier, docTitle, docEntities, "");
+            const canonicalSub = normalizeSubdossier(canonicalHoofd, ov.subdossier, docTitle, docEntities, "");
+            const detectedWijk =
+              ov.wijk_of_kern ||
+              (Array.isArray(ov.wijkNames) && ov.wijkNames.length > 0 ? ov.wijkNames.join(", ") : "") ||
+              detectWijkOrKern(docTitle) ||
+              "";
 
-          const ovItem: RaadsstukMetadata = {
-            bestandsnaam: relFn,
-            titel: docTitle,
-            dossier: canonicalHoofd,
-            subdossier: canonicalSub,
-            wijk_of_kern: detectedWijk,
-            datum: ov.datum || extractDateFromFilename(fn),
-            entiteiten: [docEntities, detectedWijk].filter(Boolean).join(", "),
-            relaties: ov.relaties || (ov.meeting_titel ? `Vergadering: ${ov.meeting_titel}` : ""),
-            bestand_url: ov.notubiz_url || ov.bestand_url || undefined,
-          };
-          itemMap.set(ovKey, ovItem);
-          baseNameMap.set(ovBase, ovItem);
+            const ovItem: RaadsstukMetadata = {
+              bestandsnaam: relFn,
+              titel: docTitle,
+              dossier: canonicalHoofd,
+              subdossier: canonicalSub,
+              wijk_of_kern: detectedWijk,
+              datum: ov.datum || extractDateFromFilename(fn),
+              entiteiten: [docEntities, detectedWijk].filter(Boolean).join(", "),
+              relaties: ov.relaties || (ov.meeting_titel ? `Provincie ${activeProvLabel}: ${ov.meeting_titel}` : ""),
+              bestand_url: ov.bron_url || ov.notubiz_url || ov.bestand_url || undefined,
+            };
+            itemMap.set(ovKey, ovItem);
+            baseNameMap.set(ovBase, ovItem);
+          }
         }
       }
     }
   } catch (_e) {
-    // ignore overijssel json read error
+    // ignore provincial json read error
   }
 
   // Check all physical disk files and reconcile or add
@@ -3127,51 +3162,64 @@ export async function syncExternalScraperMetadataToMaster(): Promise<{
     // ignore waterschap read error
   }
 
-  // 2. Provincie Overijssel
+  // 2. Active Province (Provincie Drenthe / Drents Parlement OR Provincie Overijssel)
   try {
-    const ovPath = path.join(DOCUMENTS_DIR, "raadsstukken_metadata_overijssel.json");
-    if (fs.existsSync(ovPath)) {
-      const raw = await fsp.readFile(ovPath, "utf-8");
-      const ovDocs = JSON.parse(raw);
-      if (Array.isArray(ovDocs)) {
-        for (const ov of ovDocs) {
-          if (ov.opslaan === false) continue;
-          const fn = ov.bestandsnaam || ov.filename || (ov.document_id ? `overijssel_${ov.document_id}.pdf` : "");
-          if (!fn) continue;
-          const relFn = fn.includes("/") ? fn : `overijssel/${fn}`;
-          const key = relFn.toLowerCase().trim();
-          const base = path.basename(fn).toLowerCase().trim();
-          const urlKey = (ov.notubiz_url || ov.bestand_url || "").toLowerCase().trim();
-          if (seenKeys.has(key) || seenBases.has(base) || (urlKey && seenUrls.has(urlKey))) continue;
+    const provSettings = getEffectivePartySettings();
+    if (provSettings.provinceProvider !== "disabled") {
+      const provSlug = provSettings.provinceProvider === "drenthe_go" ? "drenthe" : "overijssel";
+      const provLabel = provSettings.provinceName || (provSlug === "drenthe" ? "Drenthe" : "Overijssel");
+      const provPath = path.join(DOCUMENTS_DIR, `raadsstukken_metadata_${provSlug}.json`);
+      if (fs.existsSync(provPath)) {
+        const raw = await fsp.readFile(provPath, "utf-8");
+        const provDocs = JSON.parse(raw);
+        if (Array.isArray(provDocs)) {
+          for (const ov of provDocs) {
+            if (ov.opslaan === false) continue;
+            const fn = ov.bestandsnaam || ov.filename || (ov.document_id ? `${provSlug}_${ov.document_id}.pdf` : "");
+            if (!fn) continue;
+            const relFn = fn.includes("/") ? fn : `${provSlug}/${fn}`;
+            const key = relFn.toLowerCase().trim();
+            const base = path.basename(fn).toLowerCase().trim();
+            const urlKey = (ov.bron_url || ov.notubiz_url || ov.bestand_url || "").toLowerCase().trim();
+            if (seenKeys.has(key) || seenBases.has(base) || (urlKey && seenUrls.has(urlKey))) continue;
 
-          const docTitle = ov.titel || cleanDocumentTitle(fn);
-          const baseEntities = ov.entiteiten || "Provincie Overijssel, Regionaal Beleid";
-          const canonicalHoofd = normalizeHoofddossier(ov.dossier, docTitle, baseEntities, ov.meeting_titel || "");
-          const canonicalSub = normalizeSubdossier(canonicalHoofd, ov.subdossier, docTitle, baseEntities, ov.meeting_titel || "");
-          const detectedWijk = ov.wijk_of_kern || detectWijkOrKern(`${docTitle} ${ov.meeting_titel || ""}`) || "";
+            const docTitle = ov.titel || cleanDocumentTitle(fn);
+            const baseEntities =
+              ov.entiteiten ||
+              (provSlug === "drenthe"
+                ? `Provincie ${provLabel}, Drents Parlement, Provinciale Staten, Regionaal Beleid`
+                : `Provincie ${provLabel}, Regionaal Beleid`);
+            const canonicalHoofd = normalizeHoofddossier(ov.dossier, docTitle, baseEntities, ov.meeting_titel || "");
+            const canonicalSub = normalizeSubdossier(canonicalHoofd, ov.subdossier, docTitle, baseEntities, ov.meeting_titel || "");
+            const detectedWijk =
+              ov.wijk_of_kern ||
+              (Array.isArray(ov.wijkNames) && ov.wijkNames.length > 0 ? ov.wijkNames.join(", ") : "") ||
+              detectWijkOrKern(`${docTitle} ${ov.agenda_punt || ""} ${ov.meeting_titel || ""}`) ||
+              "";
 
-          const item: RaadsstukMetadata = {
-            id: ov.id || `ov_${ov.document_id || base}`,
-            bestandsnaam: relFn,
-            titel: docTitle,
-            dossier: canonicalHoofd,
-            subdossier: canonicalSub,
-            wijk_of_kern: detectedWijk,
-            datum: ov.datum || extractDateFromFilename(fn),
-            entiteiten: [baseEntities, detectedWijk].filter(Boolean).join(", "),
-            relaties: ov.relaties || (ov.meeting_titel ? `Provincie Overijssel: ${ov.meeting_titel}` : ""),
-            bestand_url: ov.notubiz_url || ov.bestand_url || undefined,
-          };
-          existing.push(item);
-          seenKeys.add(key);
-          seenBases.add(base);
-          if (urlKey) seenUrls.add(urlKey);
-          overijsselAdded++;
+            const item: RaadsstukMetadata = {
+              id: ov.id || `${provSlug.slice(0, 2)}_${ov.document_id || base}`,
+              bestandsnaam: relFn,
+              titel: docTitle,
+              dossier: canonicalHoofd,
+              subdossier: canonicalSub,
+              wijk_of_kern: detectedWijk,
+              datum: ov.datum || extractDateFromFilename(fn),
+              entiteiten: [baseEntities, detectedWijk].filter(Boolean).join(", "),
+              relaties: ov.relaties || (ov.meeting_titel ? `Provincie ${provLabel}: ${ov.meeting_titel}` : ""),
+              bestand_url: ov.bron_url || ov.notubiz_url || ov.bestand_url || undefined,
+            };
+            existing.push(item);
+            seenKeys.add(key);
+            seenBases.add(base);
+            if (urlKey) seenUrls.add(urlKey);
+            overijsselAdded++;
+          }
         }
       }
     }
   } catch (_e) {
-    // ignore overijssel read error
+    // ignore provincial read error
   }
 
   if (waterschapAdded > 0 || overijsselAdded > 0) {
@@ -3208,6 +3256,11 @@ export function getScraperSourceBreakdown(): {
   const diskStats = countPhysicalFilesOnDisk();
   const masterList = getRawMetadata();
 
+  const provSettings = getEffectivePartySettings();
+  const isDrenthe = provSettings.provinceProvider === "drenthe_go";
+  const activeProvSlug = isDrenthe ? "drenthe" : "overijssel";
+  const activeProvDiskCount = isDrenthe ? diskStats.drentheCount : diskStats.overijsselCount;
+
   // Deduplicated counts per tier inside master metadata
   const gemeenteKeys = new Set<string>();
   const provincieKeys = new Set<string>();
@@ -3222,21 +3275,32 @@ export function getScraperSourceBreakdown(): {
 
     if (fn.startsWith("waterschap/") || fn.includes("waterschap_") || ent.includes("wdodelta") || ent.includes("waterschap drents")) {
       waterschapKeys.add(path.basename(key));
-    } else if (fn.startsWith("overijssel/") || fn.includes("overijssel_") || ent.includes("provincie overijssel")) {
+    } else if (
+      isDrenthe
+        ? fn.startsWith("drenthe/") || fn.includes("drenthe_") || ent.includes("provincie drenthe") || ent.includes("drents parlement")
+        : fn.startsWith("overijssel/") || fn.includes("overijssel_") || ent.includes("provincie overijssel")
+    ) {
       provincieKeys.add(path.basename(key));
+    } else if (
+      fn.startsWith("overijssel/") || fn.startsWith("drenthe/")
+    ) {
+      // Other province's cached folder — skip counting as municipal doc
     } else {
       gemeenteKeys.add(path.basename(key));
     }
   }
 
-  // Live scraped Steenwijkerland iBabs topics & attached docs
+  // Live scraped municipal topics & attached docs
   let stTopicsCount = 0;
   let stScrapedDocsCount = 0;
   try {
     const db = getDbFromSqlite();
     if (Array.isArray(db.councilAgendaTopics)) {
-      const stTopics = db.councilAgendaTopics.filter(
-        (t: any) => (t.municipality || "steenwijkerland") === "steenwijkerland"
+      const targetProvider = provSettings.councilProvider;
+      const stTopics = db.councilAgendaTopics.filter((t: any) =>
+        targetProvider === "notubiz"
+          ? String(t?.source || "").toLowerCase() === "notubiz" || String(t?.id || "").startsWith("notubiz-")
+          : (t.municipality || "steenwijkerland") === "steenwijkerland"
       );
       stTopicsCount = stTopics.length;
       for (const t of stTopics) {
@@ -3265,16 +3329,18 @@ export function getScraperSourceBreakdown(): {
     // ignore read error
   }
 
-  // Read Overijssel JSON metadata counts
-  let ovJsonSaved = 0;
-  let ovJsonScanned = 0;
+  // Read Active Province JSON metadata counts (Drenthe OR Overijssel)
+  let provJsonSaved = 0;
+  let provJsonScanned = 0;
   try {
-    const ovPath = path.join(DOCUMENTS_DIR, "raadsstukken_metadata_overijssel.json");
-    if (fs.existsSync(ovPath)) {
-      const parsed = JSON.parse(fs.readFileSync(ovPath, "utf-8"));
-      if (Array.isArray(parsed)) {
-        ovJsonScanned = parsed.length;
-        ovJsonSaved = parsed.filter((r: any) => r && r.opslaan !== false).length;
+    if (provSettings.provinceProvider !== "disabled") {
+      const provPath = path.join(DOCUMENTS_DIR, `raadsstukken_metadata_${activeProvSlug}.json`);
+      if (fs.existsSync(provPath)) {
+        const parsed = JSON.parse(fs.readFileSync(provPath, "utf-8"));
+        if (Array.isArray(parsed)) {
+          provJsonScanned = parsed.length;
+          provJsonSaved = parsed.filter((r: any) => r && r.opslaan !== false).length;
+        }
       }
     }
   } catch (_e) {
@@ -3289,9 +3355,9 @@ export function getScraperSourceBreakdown(): {
       filesOnDisk: diskStats.rootCount,
     },
     provincie: {
-      savedCount: Math.max(provincieKeys.size, ovJsonSaved, diskStats.overijsselCount),
-      scannedCount: Math.max(ovJsonScanned, provincieKeys.size, diskStats.overijsselCount),
-      filesOnDisk: diskStats.overijsselCount,
+      savedCount: Math.max(provincieKeys.size, provJsonSaved, activeProvDiskCount),
+      scannedCount: Math.max(provJsonScanned, provincieKeys.size, activeProvDiskCount),
+      filesOnDisk: activeProvDiskCount,
     },
     waterschap: {
       savedCount: Math.max(waterschapKeys.size, wsJsonSaved, diskStats.waterschapCount),

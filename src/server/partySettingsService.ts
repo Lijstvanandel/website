@@ -12,6 +12,28 @@ import type { StandpuntBrandingContext } from "../lib/standpuntMatcher.js";
 
 export type MapPresetId = "steenwijkerland" | "hoogeveen" | "custom";
 export type CouncilProviderId = "ibabs" | "notubiz";
+export type ProvinceProviderId = "overijssel_notubiz" | "drenthe_go" | "disabled";
+
+export const DRENTHE_MUNICIPALITY_NAMES = [
+  "hoogeveen",
+  "assen",
+  "emmen",
+  "coevorden",
+  "meppel",
+  "midden-drenthe",
+  "westerveld",
+  "noordenveld",
+  "tynaarlo",
+  "aa en hunze",
+  "borger-odoorn",
+  "de wolden",
+] as const;
+
+export function isDrentheMunicipalityName(name?: string | null): boolean {
+  const clean = String(name || "").trim().toLowerCase().replace(/^gemeente\s+/, "");
+  if (!clean) return false;
+  return DRENTHE_MUNICIPALITY_NAMES.some((m) => clean === m || clean.includes(m));
+}
 
 export interface HeroStatItem {
   value: string;
@@ -55,6 +77,14 @@ export interface PublicPartySettings {
   notubizMunicipalityName: string;
   notubizOrganisationId: string;
   notubizPortalUrl: string;
+  provinceProvider: ProvinceProviderId;
+  provinceName: string;
+  provincePortalUrl: string;
+  provinceOrgans: string[];
+  provinceIncludeKeywords: string[];
+  provinceExcludeKeywords: string[];
+  provinceIncludeGeneric: boolean;
+  provinceAutoDistributeWijken: boolean;
   autoSyncEnabled: boolean;
   isBlankStarter?: boolean;
   updatedAt?: string;
@@ -284,6 +314,29 @@ export function getDefaultPartySettings(): PublicPartySettings {
   ).trim();
   const mapCenter = resolvePresetMapCenter(mapPreset, municipalityName);
 
+  const envProvProvider = String(process.env.PROVINCE_PROVIDER || "").trim().toLowerCase();
+  const isDrentheDefault =
+    envProvProvider === "drenthe_go" ||
+    envProvProvider === "drenthe" ||
+    (!envProvProvider && (mapPreset === "hoogeveen" || isDrentheMunicipalityName(municipalityName)));
+  const provinceProvider: ProvinceProviderId =
+    envProvProvider === "disabled"
+      ? "disabled"
+      : isDrentheDefault
+        ? "drenthe_go"
+        : "overijssel_notubiz";
+  const provinceName = (
+    process.env.PROVINCE_NAME || (provinceProvider === "drenthe_go" ? "Drenthe" : "Overijssel")
+  ).trim();
+  const provincePortalUrl = (
+    process.env.PROVINCE_PORTAL_URL ||
+    (provinceProvider === "drenthe_go"
+      ? "https://www.drentsparlement.nl"
+      : "https://overijssel.notubiz.nl")
+  ).trim();
+  const provinceOrgans =
+    provinceProvider === "drenthe_go" ? ["Provinciale-Staten-PS", "Statencommissie"] : [];
+
   return {
     partyName,
     partyShortName,
@@ -342,6 +395,14 @@ export function getDefaultPartySettings(): PublicPartySettings {
         ? "https://hoogeveen.raadsinformatie.nl"
         : "")
     ).trim(),
+    provinceProvider,
+    provinceName,
+    provincePortalUrl,
+    provinceOrgans,
+    provinceIncludeKeywords: [],
+    provinceExcludeKeywords: [],
+    provinceIncludeGeneric: true,
+    provinceAutoDistributeWijken: true,
     autoSyncEnabled: true,
     isBlankStarter: !isOslEnv,
   };
@@ -504,6 +565,49 @@ export function getEffectivePartySettings(): PublicPartySettings {
         return "https://hoogeveen.raadsinformatie.nl";
       }
       return rawUrl;
+    })(),
+    ...(() => {
+      const autoDrenthe = mapPreset === "hoogeveen" || isDrentheMunicipalityName(municipalityName);
+      const resolvedProvProvider: ProvinceProviderId =
+        stored.provinceProvider === "drenthe_go" ||
+        stored.provinceProvider === "overijssel_notubiz" ||
+        stored.provinceProvider === "disabled"
+          ? stored.provinceProvider
+          : autoDrenthe
+            ? "drenthe_go"
+            : defaults.provinceProvider;
+      const defaultProvName = resolvedProvProvider === "drenthe_go" ? "Drenthe" : "Overijssel";
+      const defaultProvUrl =
+        resolvedProvProvider === "drenthe_go"
+          ? "https://www.drentsparlement.nl"
+          : "https://overijssel.notubiz.nl";
+      const defaultProvOrgans =
+        resolvedProvProvider === "drenthe_go" ? ["Provinciale-Staten-PS", "Statencommissie"] : [];
+
+      const cleanList = (val: unknown, fallback: string[]) =>
+        Array.isArray(val)
+          ? val.map((x) => String(x || "").trim()).filter((x) => x.length >= 2).slice(0, 80)
+          : fallback;
+
+      return {
+        provinceProvider: resolvedProvProvider,
+        provinceName: (stored.provinceName || defaultProvName).trim(),
+        provincePortalUrl: (stored.provincePortalUrl || defaultProvUrl).trim(),
+        provinceOrgans:
+          Array.isArray(stored.provinceOrgans) && stored.provinceOrgans.length > 0
+            ? cleanList(stored.provinceOrgans, defaultProvOrgans)
+            : defaultProvOrgans,
+        provinceIncludeKeywords: cleanList(stored.provinceIncludeKeywords, []),
+        provinceExcludeKeywords: cleanList(stored.provinceExcludeKeywords, []),
+        provinceIncludeGeneric:
+          typeof stored.provinceIncludeGeneric === "boolean"
+            ? stored.provinceIncludeGeneric
+            : defaults.provinceIncludeGeneric,
+        provinceAutoDistributeWijken:
+          typeof stored.provinceAutoDistributeWijken === "boolean"
+            ? stored.provinceAutoDistributeWijken
+            : defaults.provinceAutoDistributeWijken,
+      };
     })(),
     stripePublishableKey: (stored.stripePublishableKey || defaults.stripePublishableKey).trim(),
     isBlankStarter: stored.isBlankStarter ?? !isOsl,

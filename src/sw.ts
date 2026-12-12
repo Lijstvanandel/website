@@ -33,12 +33,12 @@ self.addEventListener("activate", (event) => {
 // Web Push Notification Handler
 self.addEventListener("push", (event: PushEvent) => {
   let data = {
-    title: "Onafhankelijk Steenwijkerland",
+    title: "Nieuwe melding",
     body: "Nieuwe notificatie ontvangen",
     url: "/dashboard",
-    tag: "osl-belafspraak",
-    icon: "/pwa-192x192.png?v=osl2",
-    badge: "/pwa-192x192.png?v=osl2",
+    tag: "belafspraak-melding",
+    icon: "/pwa-192x192.png",
+    badge: "/pwa-192x192.png",
   };
 
   try {
@@ -54,9 +54,9 @@ self.addEventListener("push", (event: PushEvent) => {
 
   const options: NotificationOptions = {
     body: data.body,
-    icon: data.icon || "/pwa-192x192.png?v=osl2",
-    badge: data.badge || "/pwa-192x192.png?v=osl2",
-    tag: data.tag || "osl-belafspraak",
+    icon: data.icon || "/pwa-192x192.png",
+    badge: data.badge || "/pwa-192x192.png",
+    tag: data.tag || "belafspraak-melding",
     data: {
       url: data.url || "/dashboard",
       dateOfArrival: Date.now(),

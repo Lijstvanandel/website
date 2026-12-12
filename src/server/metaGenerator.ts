@@ -4,6 +4,8 @@ import { BUURTKAART_43_WIJKEN, LEGACY_SLUG_MAP } from "../data/defaultWijken.js"
 import { DEFAULT_FRACTIELEDEN } from "../data/fractieleden.js";
 import { hoofdstukken } from "../data/partijprogramma.js";
 import { DEFAULT_VIDEO_STANDPUNTEN } from "./siteSnapshotCache.js";
+import { getEffectivePartySettings, isDefaultOslParty } from "./partySettingsService.js";
+import { getPwaBrandSignature } from "./pwaManifestService.js";
 
 export interface PageMetadata {
   title: string;
@@ -1432,10 +1434,50 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
   setMetaName("twitter:image", meta.ogImage);
   setMetaName("twitter:image:alt", effectiveAlt);
 
-  // Type and URL
+  // Type, URL & dynamic Party PWA/Brand head tags
+  const activeParty = getEffectivePartySettings();
+  const activePartyIsOsl = isDefaultOslParty(activeParty);
+  const pwaSig = getPwaBrandSignature(activeParty);
+  const activeSiteName = activeParty.partyName || "Onafhankelijk Steenwijkerland";
+  const activeThemeColor = /^#[0-9a-fA-F]{6}$/.test(String(activeParty.primaryColor || ""))
+    ? activeParty.primaryColor.trim()
+    : "#143627";
+
   setMetaProperty("og:type", meta.ogType);
   setMetaProperty("og:url", meta.canonicalUrl);
-  setMetaProperty("og:site_name", "Onafhankelijk Steenwijkerland");
+  setMetaProperty("og:site_name", activeSiteName);
+  setMetaName("apple-mobile-web-app-title", activeSiteName);
+  setMetaName("theme-color", activeThemeColor);
+
+  // Rewrite manifest & icon links with dynamic version signature so browsers immediately reflect active party logo
+  modified = modified.replace(
+    /<link\b[^>]*\brel=["']manifest["'][^>]*>/gi,
+    `<link rel="manifest" href="/manifest.webmanifest?v=${pwaSig}" />`
+  );
+  modified = modified.replace(
+    /<link\b[^>]*\brel=["']apple-touch-icon["'][^>]*>/gi,
+    `<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=${pwaSig}" />`
+  );
+  modified = modified.replace(
+    /<link\b[^>]*\brel=["']icon["'][^>]*\bsizes=["']32x32["'][^>]*>/gi,
+    `<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=${pwaSig}" />`
+  );
+  modified = modified.replace(
+    /<link\b[^>]*\brel=["']icon["'][^>]*\bsizes=["']192x192["'][^>]*>/gi,
+    `<link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png?v=${pwaSig}" />`
+  );
+  modified = modified.replace(
+    /<link\b[^>]*\brel=["']icon["'][^>]*\btype=["']image\/svg\+xml["'][^>]*>/gi,
+    `<link rel="icon" type="image/svg+xml" href="/icon.svg?v=${pwaSig}" />`
+  );
+
+  // For non-OSL deployments, remove hardcoded OSL navbar logo preload so the browser doesn't preload OSL's logo
+  if (!activePartyIsOsl) {
+    modified = modified.replace(
+      /<link\b[^>]*\bhref=["']\/assets\/osl-logo-dark-256\.webp[^"']*["'][^>]*>\s*/gi,
+      ""
+    );
+  }
 
   // Twitter Card
   setMetaName("twitter:card", "summary_large_image");

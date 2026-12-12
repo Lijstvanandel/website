@@ -37,6 +37,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { WijkItem, WijkVertegenwoordiger } from "@/types/wijk";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface WijkManagerProps {
   token: string | null;
@@ -50,6 +51,8 @@ const PRESET_BANNERS = [
 ];
 
 export const WijkManager: React.FC<WijkManagerProps> = ({ token }) => {
+  const { settings: party } = usePartySettings();
+  const defaultMunicipality = party.municipalityName || "Steenwijkerland";
   const [wijken, setWijken] = useState<WijkItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -67,7 +70,7 @@ export const WijkManager: React.FC<WijkManagerProps> = ({ token }) => {
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [newNaam, setNewNaam] = useState("");
   const [newType, setNewType] = useState<"Wijk" | "Kern">("Wijk");
-  const [newGemeente, setNewGemeente] = useState("Steenwijk");
+  const [newGemeente, setNewGemeente] = useState(defaultMunicipality);
 
   // Form states for the currently edited wijk
   const [bannerUrl, setBannerUrl] = useState("");
@@ -304,14 +307,20 @@ export const WijkManager: React.FC<WijkManagerProps> = ({ token }) => {
     }
   };
 
+  const normalizedSearch = searchQuery.trim().toLowerCase();
   const filteredWijken = wijken.filter((w) => {
+    if (!w) return false;
     const matchesSearch =
-      w.naam.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      w.gemeente.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (w.vertegenwoordiger &&
-        `${w.vertegenwoordiger.voornaam} ${w.vertegenwoordiger.achternaam}`
-          .toLowerCase()
-          .includes(searchQuery.toLowerCase()));
+      !normalizedSearch ||
+      String(w.naam || "").toLowerCase().includes(normalizedSearch) ||
+      String(w.gemeente || defaultMunicipality).toLowerCase().includes(normalizedSearch) ||
+      String(w.slug || "").toLowerCase().includes(normalizedSearch) ||
+      Boolean(
+        w.vertegenwoordiger &&
+          `${w.vertegenwoordiger.voornaam || ""} ${w.vertegenwoordiger.achternaam || ""}`
+            .toLowerCase()
+            .includes(normalizedSearch)
+      );
 
     if (!matchesSearch) return false;
 
@@ -527,7 +536,7 @@ export const WijkManager: React.FC<WijkManagerProps> = ({ token }) => {
                       {wijk.type}
                     </Badge>
                     <span className="text-[10px] px-2 py-0.5 rounded bg-black/60 text-white backdrop-blur">
-                      {wijk.gemeente}
+                      {wijk.gemeente || defaultMunicipality}
                     </span>
                     {wijk.heroBannerUrl && (
                       <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/80 text-black font-semibold backdrop-blur">
@@ -658,7 +667,7 @@ export const WijkManager: React.FC<WijkManagerProps> = ({ token }) => {
           <DialogHeader>
             <div className="flex items-center gap-2">
               <span className="text-xs uppercase tracking-widest text-accent font-semibold">
-                {editingWijk?.type} in {editingWijk?.gemeente}
+                {editingWijk?.type} in {editingWijk?.gemeente || defaultMunicipality}
               </span>
             </div>
             <DialogTitle className="font-display text-2xl">

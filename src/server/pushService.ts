@@ -1,5 +1,7 @@
 import webpush from "web-push";
 import { loadVaultKv, saveVaultKv } from "./vaultDatabase.js";
+import { getEffectivePartySettings } from "./partySettingsService.js";
+import { getPwaBrandSignature } from "./pwaManifestService.js";
 
 export interface PushSubscriptionItem {
   id: string;
@@ -203,13 +205,17 @@ export async function sendPushNotificationToUser(
   let failed = 0;
   const deadEndpoints: string[] = [];
 
+  const party = getEffectivePartySettings();
+  const iconSig = getPwaBrandSignature(party);
+  const dynamicIcon = `/pwa-192x192.png?v=${iconSig}`;
+
   const messageString = JSON.stringify({
-    title: payload.title || "Onafhankelijk Steenwijkerland",
+    title: payload.title || party.partyName || "Nieuwe melding",
     body: payload.body || "Nieuw bericht",
     url: payload.url || "/dashboard",
-    tag: payload.tag || "osl-belafspraak",
-    icon: payload.icon || "/pwa-192x192.png?v=osl2",
-    badge: payload.badge || "/pwa-192x192.png?v=osl2",
+    tag: payload.tag || "belafspraak-melding",
+    icon: payload.icon || dynamicIcon,
+    badge: payload.badge || dynamicIcon,
   });
 
   for (const subItem of userSubs) {

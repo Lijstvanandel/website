@@ -22,10 +22,12 @@ import { StemgedragItem, PrimaryFilter, VoteFilter, MotionCategory, isIngetrokke
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 const ITEMS_PER_PAGE = 6;
 
 export const StemgedragSection: React.FC = () => {
+  const { settings: party } = usePartySettings();
   const [items, setItems] = useState<StemgedragItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [primaryFilter, setPrimaryFilter] = useState<PrimaryFilter>("alle-stemmingen");
@@ -287,8 +289,8 @@ export const StemgedragSection: React.FC = () => {
           Stemgedrag
         </h2>
         <p className="text-base md:text-lg text-muted-foreground leading-relaxed">
-          Onafhankelijk Steenwijkerland staat voor openheid en een duidelijke koers. Hieronder vindt u exact hoe 
-          onze fractie heeft gestemd over moties, voorstellen en amendementen in de gemeenteraad van Steenwijkerland, 
+          {party.partyName} staat voor openheid en een duidelijke koers. Hieronder vindt u exact hoe 
+          onze fractie heeft gestemd over moties, voorstellen en amendementen in de gemeenteraad van {party.municipalityName}, 
           inclusief de inhoudelijke toelichting waarom wij voor of tegen hebben gestemd of welke toezegging wij hebben binnengehaald.
         </p>
       </div>
@@ -754,7 +756,7 @@ export const StemgedragSection: React.FC = () => {
                           <span>
                             {isIngetrokkenToezegging
                               ? "Ingetrokken door toezegging"
-                              : `Waarom heeft Onafhankelijk Steenwijkerland ${isVoor ? "voor" : "tegen"} gestemd?`}
+                              : `Waarom heeft ${party.partyName} ${isVoor ? "voor" : "tegen"} gestemd?`}
                           </span>
                         </div>
                         <div className="text-sm md:text-base text-foreground/95 leading-relaxed bg-muted/25 p-4 rounded-xl border border-border/60">

@@ -18,12 +18,14 @@ import {
 } from "../sqliteDatabase.js";
 import { executeCouncilSearch } from "../councilSearchService.js";
 import {
-  startOverijsselNotubizSync,
-  cancelOverijsselSync,
-  getOverijsselSyncStatus,
-  getSavedOverijsselDocuments,
-  saveOverijsselMetadata,
-} from "../overijsselNotubizService.js";
+  startActiveProvinceSync,
+  cancelActiveProvinceSync,
+  getActiveProvinceSyncStatus,
+  getSavedActiveProvinceDocuments,
+  getActiveProvinceCsvPath,
+  redistributeActiveProvincialDocumentsToWijken,
+} from "../provincialScraperService.js";
+import { getEffectivePartySettings } from "../partySettingsService.js";
 import {
   startWaterschapSync,
   cancelWaterschapSync,
@@ -270,101 +272,136 @@ export function createCouncilArchiveAuditRouter(ctx: ServerRouteContext): expres
   });
 
   // ==========================================
-  // 12B. Provincie Overijssel NotuBiz Scraper
+  // 12B. Provinciale Scraper (Drents Parlement GO. vergaderen / Overijssel NotuBiz)
+  // Both /api/council/province/* and backward-compatible /api/council/overijssel/* are supported.
   // ==========================================
-  router.post("/api/council/overijssel/start-sync", requireAuth, requireCouncilOrAdmin, async (req: any, res: any) => {
+  const handleStartProvinceSync = async (req: any, res: any) => {
     try {
       const { years, forceRescan } = req.body || {};
-      const status = await startOverijsselNotubizSync({ years, forceRescan });
+      const settings = getEffectivePartySettings();
+      const status = await startActiveProvinceSync({ years, forceRescan });
       res.json({
         success: true,
-        message: "Synchronisatie Provincie Overijssel NotuBiz gestart",
-        status
+        message: `Synchronisatie Provincie ${settings.provinceName} gestart`,
+        status,
       });
     } catch (err: any) {
-      res.status(500).json({ error: err.message || "Fout bij starten synchronisatie" });
+      res.status(500).json({ error: err.message || "Fout bij starten provinciale synchronisatie" });
     }
-  });
+  };
 
-  router.post("/api/council/overijssel/cancel-sync", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
+  const handleCancelProvinceSync = (_req: any, res: any) => {
     try {
-      const cancelled = cancelOverijsselSync();
-      res.json({ success: true, cancelled, message: "Synchronisatie geannuleerd" });
+      const cancelled = cancelActiveProvinceSync();
+      res.json({ success: true, cancelled, message: "Provinciale synchronisatie geannuleerd" });
     } catch (err: any) {
       res.status(500).json({ error: err.message || "Fout bij annuleren" });
     }
-  });
+  };
 
-  router.get("/api/council/overijssel/sync-status", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
+  const handleGetProvinceSyncStatus = (_req: any, res: any) => {
     try {
-      const status = getOverijsselSyncStatus();
+      const status = getActiveProvinceSyncStatus();
       res.json({ success: true, status });
     } catch (err: any) {
       res.status(500).json({ error: err.message || "Fout bij ophalen status" });
     }
-  });
+  };
 
-  router.get("/api/council/overijssel/metadata.csv", optionalAuth, (req: any, res: any) => {
+  const handleGetProvinceCsv = (_req: any, res: any) => {
     try {
-      const csvPath = path.join(process.cwd(), "public", "uploads", "documents", "raadsstukken_metadata_overijssel.csv");
-      const rootCsvPath = path.join(process.cwd(), "raadsstukken_metadata_overijssel.csv");
-
-      let targetPath = fs.existsSync(csvPath) ? csvPath : (fs.existsSync(rootCsvPath) ? rootCsvPath : null);
-
-      if (!targetPath) {
-        // Generate on the fly from stored json if available
-        const items = getSavedOverijsselDocuments();
-        if (items.length > 0) {
-          saveOverijsselMetadata(items);
-          targetPath = csvPath;
-        }
-      }
-
+      const { path: targetPath, filename } = getActiveProvinceCsvPath();
       if (!targetPath || !fs.existsSync(targetPath)) {
         return res.status(404).json({ error: "CSV-bestand nog niet gegenereerd. Start eerst de synchronisatie." });
       }
-
       res.setHeader("Content-Type", "text/csv; charset=utf-8");
-      res.setHeader("Content-Disposition", 'attachment; filename="raadsstukken_metadata_overijssel.csv"');
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
       const stream = fs.createReadStream(targetPath);
       stream.pipe(res);
     } catch (err: any) {
       res.status(500).json({ error: "Fout bij downloaden CSV: " + err.message });
     }
-  });
+  };
 
-  router.get("/api/council/overijssel/documents", optionalAuth, (req: any, res: any) => {
+  const handleGetProvinceDocuments = (req: any, res: any) => {
     try {
-      const docs = getSavedOverijsselDocuments();
-      const { scope, query, year } = req.query;
+      const settings = getEffectivePartySettings();
+      const docs = getSavedActiveProvinceDocuments();
+      const { scope, query, year, wijk } = req.query;
 
       let filtered = docs;
       if (scope && scope !== "all") {
-        filtered = filtered.filter((d) => d.scope === scope);
+        const sStr = String(scope);
+        if (sStr === "local") {
+          filtered = filtered.filter((d) => d.scope.startsWith("Lokaal -") && !d.scope.includes("Externe"));
+        } else if (sStr === "extern") {
+          filtered = filtered.filter((d) => !d.opslaan || d.scope.includes("Externe"));
+        } else {
+          filtered = filtered.filter((d) => d.scope === sStr);
+        }
       }
-      if (year) {
+      if (year && year !== "all") {
         filtered = filtered.filter((d) => d.datum && d.datum.startsWith(String(year)));
+      }
+      if (wijk && wijk !== "all") {
+        const wLower = String(wijk).toLowerCase();
+        filtered = filtered.filter(
+          (d) =>
+            (Array.isArray(d.wijkSlugs) && d.wijkSlugs.some((s) => s.toLowerCase() === wLower)) ||
+            String(d.wijk_of_kern || "").toLowerCase().includes(wLower)
+        );
       }
       if (query && typeof query === "string") {
         const qLower = query.toLowerCase();
         filtered = filtered.filter(
           (d) =>
-            d.titel.toLowerCase().includes(qLower) ||
-            d.meeting_titel.toLowerCase().includes(qLower) ||
-            d.gremium_naam.toLowerCase().includes(qLower) ||
-            d.reden.toLowerCase().includes(qLower)
+            (d.titel || "").toLowerCase().includes(qLower) ||
+            (d.meeting_titel || "").toLowerCase().includes(qLower) ||
+            (d.gremium_naam || "").toLowerCase().includes(qLower) ||
+            (d.reden || "").toLowerCase().includes(qLower) ||
+            (d.wijk_of_kern || "").toLowerCase().includes(qLower)
         );
       }
 
       res.json({
+        provinceName: settings.provinceName,
+        provinceProvider: settings.provinceProvider,
+        municipalityName: settings.municipalityName,
         total: filtered.length,
         allTotal: docs.length,
         documents: filtered,
       });
     } catch (err: any) {
-      res.status(500).json({ error: "Fout bij ophalen documenten: " + err.message });
+      res.status(500).json({ error: "Fout bij ophalen provinciale documenten: " + err.message });
     }
-  });
+  };
+
+  const handleRedistributeProvinceWijken = async (_req: any, res: any) => {
+    try {
+      const result = await redistributeActiveProvincialDocumentsToWijken();
+      res.json({
+        success: true,
+        message: `${result.documentsMatched} van ${result.documentsProcessed} provinciale stukken (${result.provinceName}) gekoppeld aan wijken en kernen (${result.totalLinksCreated} koppelingen).`,
+        result,
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || "Fout bij verdelen provinciale stukken over wijken" });
+    }
+  };
+
+  router.post("/api/council/province/start-sync", requireAuth, requireCouncilOrAdmin, handleStartProvinceSync);
+  router.post("/api/council/province/cancel-sync", requireAuth, requireCouncilOrAdmin, handleCancelProvinceSync);
+  router.get("/api/council/province/sync-status", requireAuth, requireCouncilOrAdmin, handleGetProvinceSyncStatus);
+  router.get("/api/council/province/metadata.csv", optionalAuth, handleGetProvinceCsv);
+  router.get("/api/council/province/documents", optionalAuth, handleGetProvinceDocuments);
+  router.post("/api/council/province/redistribute-wijken", requireAuth, requireCouncilOrAdmin, handleRedistributeProvinceWijken);
+
+  // Backward-compatible Overijssel aliases
+  router.post("/api/council/overijssel/start-sync", requireAuth, requireCouncilOrAdmin, handleStartProvinceSync);
+  router.post("/api/council/overijssel/cancel-sync", requireAuth, requireCouncilOrAdmin, handleCancelProvinceSync);
+  router.get("/api/council/overijssel/sync-status", requireAuth, requireCouncilOrAdmin, handleGetProvinceSyncStatus);
+  router.get("/api/council/overijssel/metadata.csv", optionalAuth, handleGetProvinceCsv);
+  router.get("/api/council/overijssel/documents", optionalAuth, handleGetProvinceDocuments);
 
   // Waterschap Drents Overijsselse Delta Scraper API Endpoints
   router.post("/api/council/waterschap/start-sync", requireAuth, requireCouncilOrAdmin, async (req: any, res: any) => {

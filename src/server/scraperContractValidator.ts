@@ -4,7 +4,11 @@
 // Waterschap / OpenRaadsinformatie) alter their DOM layouts or API schemas.
 // ============================================================================
 
-export type ScraperProvider = "ibabs_steenwijkerland" | "notubiz_overijssel" | "waterschap_wdodelta";
+export type ScraperProvider =
+  | "ibabs_steenwijkerland"
+  | "notubiz_overijssel"
+  | "drenthe_parlement"
+  | "waterschap_wdodelta";
 
 export interface ScraperContractAlert {
   id: string;
@@ -42,6 +46,15 @@ const providerHealth: Record<ScraperProvider, ScraperHealthStatus> = {
   notubiz_overijssel: {
     provider: "notubiz_overijssel",
     name: "Provincie Overijssel (Notubiz / OpenRaadsinformatie)",
+    status: "HEALTHY",
+    lastSuccessAt: new Date().toISOString(),
+    lastFailureAt: null,
+    consecutiveFailures: 0,
+    alerts: [],
+  },
+  drenthe_parlement: {
+    provider: "drenthe_parlement",
+    name: "Provincie Drenthe (Drents Parlement / GO. vergaderen)",
     status: "HEALTHY",
     lastSuccessAt: new Date().toISOString(),
     lastFailureAt: null,
@@ -275,6 +288,20 @@ function recordSuccess(provider: ScraperProvider): void {
   hp.lastSuccessAt = new Date().toISOString();
   hp.status = "HEALTHY";
   hp.circuitOpenReason = undefined;
+}
+
+export function recordScraperSuccess(provider: ScraperProvider): void {
+  recordSuccess(provider);
+}
+
+export function recordScraperFailure(
+  provider: ScraperProvider,
+  reason: ScraperContractAlert["reason"],
+  message: string,
+  url?: string,
+  snippet?: string
+): { isValid: boolean; reason: string; alert: ScraperContractAlert } {
+  return recordFailure(provider, reason, message, url, snippet);
 }
 
 /**

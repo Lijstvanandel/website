@@ -250,6 +250,113 @@ export function redistributeCouncilTopicsToWijken(
   };
 }
 
+export interface ProvincialWijkDistributionResult {
+  documentsProcessed: number;
+  documentsMatched: number;
+  totalLinksCreated: number;
+  perWijkCounts: Record<string, number>;
+  updatedAt: string;
+}
+
+/**
+ * Distributes relevant saved provincial documents (e.g., Provincie Drenthe / Drents Parlement
+ * or Provincie Overijssel) across configured db.wijken using each wijk's name and keywords.
+ * Attaches clean summary links to `wijk.linkedProvincialDocuments` for WijkDetail rendering.
+ */
+export function distributeProvincialDocumentsToWijken(
+  db: any,
+  provincialDocs: any[],
+  meta?: { provinceName?: string; provinceProvider?: string }
+): ProvincialWijkDistributionResult {
+  const wijken: any[] = Array.isArray(db?.wijken) ? db.wijken : [];
+  const docs = Array.isArray(provincialDocs)
+    ? provincialDocs.filter((d) => d && d.opslaan !== false)
+    : [];
+
+  const provinceName = String(meta?.provinceName || "Provincie").trim();
+  const perWijkCounts: Record<string, number> = {};
+  const wijkMatchedDocs: Record<string, any[]> = {};
+
+  const compiledWijken = wijken.map((w) => {
+    const slug = String(w.slug || w.id || "").trim();
+    perWijkCounts[slug] = 0;
+    wijkMatchedDocs[slug] = [];
+    return {
+      slug,
+      naam: String(w.naam || slug),
+      keywords: getEffectiveWijkKeywords(w),
+    };
+  });
+
+  let documentsMatched = 0;
+  let totalLinksCreated = 0;
+
+  for (const doc of docs) {
+    const parts: string[] = [
+      doc.titel || doc.title || "",
+      doc.agenda_punt || "",
+      doc.meeting_titel || "",
+      doc.reden || "",
+      doc.wijk_of_kern || "",
+    ];
+    const haystack = normalizeSearchText(parts.join(" "));
+    const preMatchedSlugs = new Set<string>(
+      Array.isArray(doc.wijkSlugs) ? doc.wijkSlugs.map((s: any) => String(s || "").trim()) : []
+    );
+
+    const matchedSlugs = new Set<string>();
+    const matchedNames = new Set<string>();
+
+    for (const cw of compiledWijken) {
+      const hit =
+        preMatchedSlugs.has(cw.slug) ||
+        (haystack ? cw.keywords.some((kw) => matchesKeyword(haystack, kw)) : false);
+      if (hit) {
+        matchedSlugs.add(cw.slug);
+        matchedNames.add(cw.naam);
+        perWijkCounts[cw.slug] = (perWijkCounts[cw.slug] || 0) + 1;
+        wijkMatchedDocs[cw.slug].push({
+          id: String(doc.id || doc.document_id || `${cw.slug}-${totalLinksCreated}`),
+          title: String(doc.titel || doc.title || "Provinciaal document"),
+          meetingTitle: String(doc.meeting_titel || ""),
+          date: String(doc.datum || ""),
+          gremium: String(doc.gremium_naam || `Provinciale Staten ${provinceName}`),
+          documentType: String(doc.document_type || "Statenstuk"),
+          provinceName,
+          scope: String(doc.scope || `Lokaal`),
+          localUrl: String(doc.lokaal_pad || ""),
+          url: String(doc.lokaal_pad || doc.bron_url || doc.notubiz_url || ""),
+        });
+        totalLinksCreated++;
+      }
+    }
+
+    if (matchedSlugs.size > 0) {
+      doc.wijkSlugs = Array.from(matchedSlugs);
+      doc.wijkNames = Array.from(matchedNames);
+      doc.wijk_of_kern = Array.from(matchedNames).join(", ");
+      documentsMatched++;
+    }
+  }
+
+  for (const w of wijken) {
+    const slug = String(w.slug || w.id || "").trim();
+    const matched = (wijkMatchedDocs[slug] || []).sort((a, b) =>
+      String(b.date || "").localeCompare(String(a.date || ""))
+    );
+    w.linkedProvincialDocuments = matched.slice(0, 60);
+    w.provincialDocumentCount = matched.length;
+  }
+
+  return {
+    documentsProcessed: docs.length,
+    documentsMatched,
+    totalLinksCreated,
+    perWijkCounts,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 /**
  * Generates clean Wijk database entries from the official Hoogeveen CBS wijken & dorpen preset.
  */
@@ -260,6 +367,9 @@ export function buildHoogeveenWijkenRecords(): any[] {
     slug: preset.slug,
     naam: preset.naam,
     type: preset.type,
+    gemeente: "Hoogeveen",
+    bannerUrl: "",
+    vertegenwoordiger: null,
     cbsWijkCode: preset.cbsWijkCode,
     beschrijving: preset.korteOmschrijving,
     speerpunten: [],
@@ -270,5 +380,7 @@ export function buildHoogeveenWijkenRecords(): any[] {
     updatedAt: now,
     linkedCouncilTopics: [],
     councilTopicCount: 0,
+    linkedProvincialDocuments: [],
+    provincialDocumentCount: 0,
   }));
 }

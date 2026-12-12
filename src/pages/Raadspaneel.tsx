@@ -2120,18 +2120,20 @@ export default function Raadspaneel() {
 
           {isAdmin && (
             <>
-              <button
-                id="tab-btn-panel-overijssel"
-                onClick={() => setActivePanelTab("overijssel")}
-                className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all shrink-0 ${
-                  activePanelTab === "overijssel"
-                    ? "bg-accent text-accent-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground hover:bg-card border border-border/70"
-                }`}
-              >
-                <Building2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                Provincie Overijssel
-              </button>
+              {party.provinceProvider !== "disabled" && (
+                <button
+                  id="tab-btn-panel-overijssel"
+                  onClick={() => setActivePanelTab("overijssel")}
+                  className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all shrink-0 ${
+                    activePanelTab === "overijssel"
+                      ? "bg-accent text-accent-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground hover:bg-card border border-border/70"
+                  }`}
+                >
+                  <Building2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  Provincie {party.provinceName || "Overijssel"}
+                </button>
+              )}
 
               <button
                 id="tab-btn-panel-waterschap"
