@@ -1,10 +1,10 @@
-export type OtherPartyId = "BGL" | "CDA" | "D66" | "CPB" | "VVD" | "CU" | "STEM" | "PRO";
+export type OtherPartyId = string;
 
 export type OtherPartyStanceType = "positief" | "negatief" | "genuanceerd" | "geen_standpunt";
 
 export interface OtherPartyStanceItem {
   partyId: OtherPartyId;
-  partyName: string; // e.g. "BGL", "CDA", "D66", "CPB", "VVD", "CU", "STEM", "PRO (GroenLinks-PvdA)"
+  partyName: string; // e.g. "BGL", "GBH", "CDA", "D66", "VVD", "CU", "PvdA", "GL"
   partyFullName: string;
   stance: OtherPartyStanceType;
   stanceLabel: string;

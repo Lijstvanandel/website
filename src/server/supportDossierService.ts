@@ -20,8 +20,13 @@ import { getDbFromSqlite, saveDbToSqlite, persistSqlite } from "./sqliteDatabase
 import { getCouncilDocumentContent } from "./documentTextExtractor.js";
 import { scanTopicDocumentsAndMatchStandpunten } from "./standpuntScannerService.js";
 import { sanitizeTextForGemini } from "./bulkClassificationService.js";
-import { OTHER_PARTIES_MANIFESTOS, getOtherPartiesManifestoPromptContext } from "../data/otherPartiesPrograms.js";
-import { buildFactionControlQuestionsForTopic } from "../lib/standpuntMatcher.js";
+import { getOtherPartiesManifestoPromptContext } from "../data/otherPartiesPrograms.js";
+import { buildFactionControlQuestionsForTopic, formatBrandingPartyLabel } from "../lib/standpuntMatcher.js";
+import {
+  getEffectivePartySettings,
+  getStandpuntBrandingContext,
+  getEffectiveOtherPartiesManifestos,
+} from "./partySettingsService.js";
 
 const MASTER_METADATA_PATH = path.join(process.cwd(), "data", "raadsstukken_metadata_master.json");
 const TUSSENTIJDS_METADATA_PATH = path.join(process.cwd(), "data", "raadsstukken_metadata_tussentijds.json");
@@ -818,7 +823,13 @@ export async function compileEvidenceAndAnalysis(
   status: "compleet" | "geen_referenties";
 }> {
   const title = topic.title || "";
-  const baselineFractieVragen = buildFactionControlQuestionsForTopic(topic);
+  const activeOtherParties = getEffectiveOtherPartiesManifestos();
+  const partySettings = getEffectivePartySettings();
+  const partyLabel = formatBrandingPartyLabel(getStandpuntBrandingContext(partySettings));
+  const municipalityName = partySettings.municipalityName || "de gemeente";
+  const otherPartyIdsList = activeOtherParties.map((p) => p.partyId);
+  const otherPartyIdsQuoted = otherPartyIdsList.map((id) => `"${id}"`).join(" | ") || '""';
+  const baselineFractieVragen = buildFactionControlQuestionsForTopic(topic, activeOtherParties);
 
   // Extract actual text content from the current topic's documents in parallel (max 6 docs, 7s timeout)
   const originalDocContents: { id: string; title: string; filename: string; url: string; textExcerpt: string }[] = [];
@@ -918,7 +929,7 @@ export async function compileEvidenceAndAnalysis(
         tekstUittreksel: historicalDocContents.find((h) => h.filename === d.bestandsnaam)?.textExcerpt || "",
       }));
 
-      const prompt = `Je bent de strikte feitelijke verificateur en ondersteuningsdossier-compiler van fractie Onafhankelijk Steenwijkerland (OSL) in de gemeenteraad van Steenwijkerland.
+      const prompt = `Je bent de strikte feitelijke verificateur en ondersteuningsdossier-compiler van fractie ${partyLabel} in de gemeenteraad van ${municipalityName}.
 Jouw taak is het compileren van een feitelijk, volledig op dit onderwerp toegesneden ondersteuningsdossier voor het volgende agendapunt:
 
 AGENDAPUNT: "${title}"
@@ -933,8 +944,8 @@ ${JSON.stringify(originalDocContents.map((d) => ({ title: d.title, filename: d.f
 --- RELEVANTE HISTORISCHE RAADSSTUKKEN UIT HET ARCHIEF (GEFILTERD OP ONDERWERP): ---
 ${JSON.stringify(docSummaries, null, 2)}
 
---- OFFICIËLE VERKIEZINGSPROGRAMMA'S 2026-2030 VAN DE 8 ANDERE RAADSFRACTIES (BGL, CDA, D66, CPB, VVD, CU, STEM, PRO): ---
-${getOtherPartiesManifestoPromptContext()}
+--- GECONFIGUREERDE VERKIEZINGSPROGRAMMA'S VAN ANDERE RAADSFRACTIES (${activeOtherParties.length}): ---
+${getOtherPartiesManifestoPromptContext(activeOtherParties)}
 
 STRIKTE REGELS VOOR DE OUTPUT (ZERO-HALLUCINATION EN ONDERWERP-TROUW):
 1. Verzin NOOIT documenten, namen, datums, bedragen of citaten die niet letterlijk in de context hierboven staan.
@@ -947,7 +958,7 @@ STRIKTE REGELS VOOR DE OUTPUT (ZERO-HALLUCINATION EN ONDERWERP-TROUW):
    - Koppel zo nodig een bewijspunt via 'contradictionWith' aan een relevant historisch document uit de lijst (gebruik diens exacte 'titel' of 'bestandsnaam').
 5. Als de lijst met historische stukken leeg is, geef dan eerlijk in 'historischeLijn' aan dat er in het digitaal archief geen eerdere stukken over dit specifieke onderwerp zijn gevonden en dat de analyse op de actuele vergaderstukken is gebaseerd.
 6. Formuleer 2 tot 3 scherpe, inhoudelijke 'klemzetVragen' voor de wethouder / het college, specifiek gericht op de feiten, uitvoerbaarheid, kosten en toezeggingen rondom "${title}".
-7. Formuleer in 'fractieVragen' controlerende debatvragen richting andere raadsfracties (BGL, CDA, D66, CPB, VVD, CU, STEM, PRO) ALLEEN als er een daadwerkelijke passage ('matchedPassageId') in hun verkiezingsprogramma inhoudelijk raakt aan "${title}". Laat partijen zonder inhoudelijke link weg.
+7. Formuleer in 'fractieVragen' controlerende debatvragen richting andere raadsfracties (${otherPartyIdsList.join(", ") || "geen geconfigureerd"}) ALLEEN als er een daadwerkelijke passage ('matchedPassageId') in hun verkiezingsprogramma inhoudelijk raakt aan "${title}". Laat partijen zonder inhoudelijke link weg.
 
 Antwoord UITSLUITEND in valide JSON (geen markdown quotes) met deze structuur:
 {
@@ -973,7 +984,7 @@ Antwoord UITSLUITEND in valide JSON (geen markdown quotes) met deze structuur:
   ],
   "fractieVragen": [
     {
-      "partyId": "BGL" | "CDA" | "D66" | "CPB" | "VVD" | "CU" | "STEM" | "PRO",
+      "partyId": ${otherPartyIdsQuoted},
       "matchedPassageId": "exacte_id_uit_verkiezingsprogramma_context",
       "question": "Scherpe controlerende vraag gericht aan deze fractie."
     }
@@ -1000,9 +1011,9 @@ Antwoord UITSLUITEND in valide JSON (geen markdown quotes) met deze structuur:
           let verifiedFractieVragen: FactionControlQuestion[] = [];
           if (Array.isArray(parsed.fractieVragen) && parsed.fractieVragen.length > 0) {
             for (const fv of parsed.fractieVragen) {
-              const party = OTHER_PARTIES_MANIFESTOS.find((p) => p.partyId === fv.partyId);
+              const party = activeOtherParties.find((p) => p.partyId === fv.partyId);
               if (!party) continue;
-              const passage = party.passages.find((p) => p.id === fv.matchedPassageId);
+              const passage = (party.passages || []).find((p) => p.id === fv.matchedPassageId);
               if (!passage || !fv.question || String(fv.question).trim().length < 15) continue;
 
               verifiedFractieVragen.push({
@@ -1011,7 +1022,7 @@ Antwoord UITSLUITEND in valide JSON (geen markdown quotes) met deze structuur:
                 partyName: party.partyName,
                 question: String(fv.question).trim(),
                 programBasisQuote: passage.verbatimQuote,
-                programChapter: `${party.programTitle} (${passage.chapterOrSection})`,
+                programChapter: `${party.programTitle}${passage.chapterOrSection ? ` (${passage.chapterOrSection})` : ""}`,
                 programPdfUrl: party.programPdfUrl,
               });
             }
@@ -1090,7 +1101,7 @@ function buildDeterministicAnalysis(
   const title = topic.title || "";
   const primaryDoc = filteredDocs[0];
   const secondaryDoc = filteredDocs[1];
-  const fractieVragen = buildFactionControlQuestionsForTopic(topic);
+  const fractieVragen = buildFactionControlQuestionsForTopic(topic, getEffectiveOtherPartiesManifestos());
 
   let historischeLijn = "";
   if (primaryDoc) {
@@ -1270,12 +1281,16 @@ export async function compileSupportDossierForTopic(
   const dossierSlug = `ondersteuningsdossier-${slugify(topic.title)}`;
   const now = new Date().toISOString();
 
+  const partySettings = getEffectivePartySettings();
+  const partyLabel = formatBrandingPartyLabel(getStandpuntBrandingContext(partySettings));
+  const municipalityName = partySettings.municipalityName || "de gemeente";
+
   const compiledDossier: SupportDossier = {
     id: `supp_dossier_${Date.now()}_${slugify(topic.title)}`,
     topicId: topic.id,
     topicTitle: topic.title,
     compiledAt: now,
-    compiledBy: user?.name || "Fractie-assistent (Onafhankelijk Steenwijkerland)",
+    compiledBy: user?.name || `Fractie-assistent (${partySettings.partyName})`,
     status: analysis.status,
     historischeLijn: analysis.historischeLijn,
     bewijslast: analysis.bewijslast,
@@ -1295,8 +1310,8 @@ export async function compileSupportDossierForTopic(
       dossier: `Ondersteuningsdossier: ${topic.title}`,
       datum: topic.meetingDate,
       entiteiten: [
-        "Gemeenteraad Steenwijkerland",
-        "Onafhankelijk Steenwijkerland (OSL)",
+        `Gemeenteraad ${municipalityName}`,
+        partyLabel,
         ...(matchedTags || []),
       ],
       relaties: `Raadstuk bij vergadering ${topic.meetingTitle} (${topic.meetingDate})`,
@@ -1310,7 +1325,7 @@ export async function compileSupportDossierForTopic(
       titel: fd.title,
       dossier: `Ondersteuningsdossier: ${topic.title}`,
       datum: topic.meetingDate,
-      entiteiten: ["Raadsarchief Steenwijkerland", ...(fd.matchedTags || [])],
+      entiteiten: [`Raadsarchief ${municipalityName}`, ...(fd.matchedTags || [])],
       relaties: `Relevant archiefstuk uit dossier ${fd.dossier}`,
       fileUrl: fd.url,
       fileExists: Boolean(fd.url),

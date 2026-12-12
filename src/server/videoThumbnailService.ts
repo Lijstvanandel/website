@@ -4,6 +4,7 @@ import crypto from "crypto";
 import sharp from "sharp";
 import { BUURTKAART_43_WIJKEN } from "../data/defaultWijken.js";
 import { DEFAULT_FRACTIELEDEN } from "../data/fractieleden.js";
+import { getEffectivePartySettings, type PublicPartySettings } from "./partySettingsService.js";
 
 // Bundled opentype engine for guaranteed zero-dependency vector text rendering on any VPS/host
 // @ts-expect-error Bundled opentype CommonJS module
@@ -14,6 +15,85 @@ const opentype: any = opentypeModule?.default || opentypeModule;
 const THUMBNAIL_PUBLIC_DIR = path.join(process.cwd(), "public", "uploads", "thumbnails");
 const THUMBNAIL_DIST_DIR = path.join(process.cwd(), "dist", "uploads", "thumbnails");
 
+function isOslParty(party: Pick<PublicPartySettings, "partyName" | "municipalityName">): boolean {
+  const name = (party.partyName || "").toLowerCase();
+  const muni = (party.municipalityName || "").toLowerCase();
+  return name.includes("steenwijkerland") || muni.includes("steenwijkerland");
+}
+
+function parseHexRgb(hex: string, fallback = { r: 20, g: 54, b: 39 }): { r: number; g: number; b: number } {
+  const clean = String(hex || "").trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return fallback;
+  return {
+    r: parseInt(clean.slice(0, 2), 16),
+    g: parseInt(clean.slice(2, 4), 16),
+    b: parseInt(clean.slice(4, 6), 16),
+  };
+}
+
+function toHex({ r, g, b }: { r: number; g: number; b: number }): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return `#${clamp(r).toString(16).padStart(2, "0")}${clamp(g).toString(16).padStart(2, "0")}${clamp(b).toString(16).padStart(2, "0")}`;
+}
+
+function darkenHexColor(hex: string, factor = 0.55): string {
+  const { r, g, b } = parseHexRgb(hex);
+  return toHex({ r: r * factor, g: g * factor, b: b * factor });
+}
+
+function lightenHexColor(hex: string, amount = 0.25): string {
+  const { r, g, b } = parseHexRgb(hex, { r: 234, g: 179, b: 8 });
+  return toHex({
+    r: r + (255 - r) * amount,
+    g: g + (255 - g) * amount,
+    b: b + (255 - b) * amount,
+  });
+}
+
+function rgbaFromHex(hex: string, alpha: number): string {
+  const { r, g, b } = parseHexRgb(hex, { r: 234, g: 179, b: 8 });
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function isLegacyOslStaticAsset(url?: string): boolean {
+  if (!url) return false;
+  const low = url.trim().toLowerCase();
+  return (
+    low.includes("steenwijk-aerial") ||
+    low.includes("markt-steenwijk") ||
+    low.includes("osl-logo") ||
+    low.includes("osl-source-logo") ||
+    low === "/assets/hero-banner.jpg" ||
+    low.endsWith("/assets/hero-banner.jpg")
+  );
+}
+
+function resolveConfinedLocalFile(rawSource: string): string | null {
+  const clean = rawSource.split("?")[0].split("#")[0].trim();
+  if (!clean) return null;
+  const relPath = clean.replace(/^\/+/, "");
+  const withoutPublic = relPath.startsWith("public/") ? relPath.slice(7) : relPath;
+  const cwd = process.cwd();
+  const allowedRoots = [
+    path.resolve(cwd, "public"),
+    path.resolve(cwd, "dist"),
+    path.resolve(cwd, "src"),
+    path.resolve(cwd, "dist", "client"),
+    path.resolve(cwd, "dist", "public"),
+  ];
+  const relVariants = Array.from(new Set([withoutPublic, relPath].filter(Boolean)));
+  for (const root of allowedRoots) {
+    for (const rel of relVariants) {
+      const candidate = path.resolve(root, rel);
+      if (!candidate.startsWith(root + path.sep)) continue;
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
 function ensureThumbnailDirs() {
   try {
     if (!fs.existsSync(THUMBNAIL_PUBLIC_DIR)) {
@@ -22,8 +102,8 @@ function ensureThumbnailDirs() {
     if (fs.existsSync(path.join(process.cwd(), "dist")) && !fs.existsSync(THUMBNAIL_DIST_DIR)) {
       fs.mkdirSync(THUMBNAIL_DIST_DIR, { recursive: true });
     }
-    // One-time cleanup of previous pre-baked thumbnails so updated OSL logo thumbnails regenerate cleanly
-    const versionMarker = path.join(THUMBNAIL_PUBLIC_DIR, ".osl-thumb-v2");
+    // One-time cleanup of previous pre-baked thumbnails so dynamic party branding thumbnails regenerate cleanly
+    const versionMarker = path.join(THUMBNAIL_PUBLIC_DIR, ".party-thumb-v3");
     if (!fs.existsSync(versionMarker)) {
       for (const dir of [THUMBNAIL_PUBLIC_DIR, THUMBNAIL_DIST_DIR]) {
         if (fs.existsSync(dir)) {
@@ -50,7 +130,7 @@ ensureThumbnailDirs();
 const thumbnailCache = new Map<string, { jpgBuffer: Buffer; webpBuffer: Buffer; expiresAt: number }>();
 const personCutoutMemoryCache = new Map<string, { buffer: Buffer; width: number; height: number }>();
 const bgResizeMemoryCache = new Map<string, Buffer>();
-let brandLogoOverlayCache: Buffer | null = null;
+const brandLogoOverlayCache = new Map<string, Buffer | null>();
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days in-memory TTL
 
 let cachedBoldFont: any = null;
@@ -149,7 +229,7 @@ export function invalidateVideoThumbnailCache(videoId?: string): void {
   if (videoId) {
     const cleanId = String(videoId).replace(/[^a-zA-Z0-9_-]/g, "");
     for (const key of thumbnailCache.keys()) {
-      if (key === cleanId || key.startsWith(`${cleanId}_`)) {
+      if (key === cleanId || key.startsWith(`${cleanId}_`) || key.includes(`_${cleanId}_`)) {
         thumbnailCache.delete(key);
       }
     }
@@ -170,6 +250,7 @@ export function invalidateVideoThumbnailCache(videoId?: string): void {
     thumbnailCache.clear();
     personCutoutMemoryCache.clear();
     bgResizeMemoryCache.clear();
+    brandLogoOverlayCache.clear();
     for (const dir of [THUMBNAIL_PUBLIC_DIR, THUMBNAIL_DIST_DIR]) {
       if (fs.existsSync(dir)) {
         try {
@@ -229,7 +310,12 @@ export function escapeXml(unsafe: string): string {
     .replace(/'/g, "&apos;");
 }
 
-function wrapThumbnailHeadline(text: string, maxCharsPerLine = 24, maxLines = 4): string[] {
+function wrapThumbnailHeadline(
+  text: string,
+  maxCharsPerLine = 24,
+  maxLines = 4,
+  fallbackText = "Videobijdrage"
+): string[] {
   const words = (text || "").trim().split(/\s+/);
   const lines: string[] = [];
   let currentLine = "";
@@ -245,7 +331,7 @@ function wrapThumbnailHeadline(text: string, maxCharsPerLine = 24, maxLines = 4)
   if (currentLine && lines.length < maxLines) {
     lines.push(currentLine);
   }
-  return lines.length > 0 ? lines : [text || "Onafhankelijk Steenwijkerland"];
+  return lines.length > 0 ? lines : [text || fallbackText];
 }
 
 function renderHeadlineByOffset(
@@ -255,7 +341,8 @@ function renderHeadlineByOffset(
   startX: number,
   startY: number,
   lineHeight: number,
-  fontSize: number
+  fontSize: number,
+  accentColor = "#EAB308"
 ): string {
   if (!font) return "";
   const nameLen = memberName.length;
@@ -271,7 +358,7 @@ function renderHeadlineByOffset(
     for (let wIdx = 0; wIdx < words.length; wIdx++) {
       const word = words[wIdx];
       const isName = charOffset < nameLen;
-      const fill = isName ? "#EAB308" : "#ffffff";
+      const fill = isName ? accentColor : "#ffffff";
       const p = font.getPath(word, curX, y, fontSize);
       paths.push(`<path d="${p.toPathData(2)}" fill="${fill}" />`);
 
@@ -365,7 +452,7 @@ async function autoCutoutIfNeeded(buf: Buffer): Promise<Buffer> {
 
 async function loadSafeImageBuffer(
   imageSource?: string,
-  fallbackRelativePath = "public/assets/steenwijk-aerial.webp"
+  options?: { allowOslFallback?: boolean; fallbackColorHex?: string }
 ): Promise<Buffer> {
   if (imageSource && typeof imageSource === "string") {
     const clean = imageSource.trim();
@@ -384,98 +471,142 @@ async function loadSafeImageBuffer(
         /* ignore fetch error */
       }
     } else {
-      const relPath = clean.startsWith("/") ? clean.slice(1) : clean;
-      const candidates = [
-        path.join(process.cwd(), relPath),
-        path.join(process.cwd(), "public", relPath),
-        path.join(process.cwd(), "src", relPath),
-        path.join(process.cwd(), "dist", relPath),
-      ];
-      for (const p of candidates) {
-        if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-          try {
-            return fs.readFileSync(p);
-          } catch (_err) {
-            /* ignore read error */
-          }
+      const localPath = resolveConfinedLocalFile(clean);
+      if (localPath) {
+        try {
+          return fs.readFileSync(localPath);
+        } catch (_err) {
+          /* ignore read error */
         }
       }
     }
   }
 
-  const fallbackCandidates = [
-    path.join(process.cwd(), fallbackRelativePath),
-    path.join(process.cwd(), "public/assets/steenwijk-aerial.webp"),
-    path.join(process.cwd(), "dist/assets/steenwijk-aerial.webp"),
-    path.join(process.cwd(), "public/assets/steenwijk-aerial.jpg"),
-    path.join(process.cwd(), "dist/assets/steenwijk-aerial.jpg"),
-    path.join(process.cwd(), "public/assets/hero-banner.jpg"),
-  ];
+  if (options?.allowOslFallback) {
+    const fallbackCandidates = [
+      path.join(process.cwd(), "public/assets/steenwijk-aerial.webp"),
+      path.join(process.cwd(), "dist/assets/steenwijk-aerial.webp"),
+      path.join(process.cwd(), "public/assets/steenwijk-aerial.jpg"),
+      path.join(process.cwd(), "dist/assets/steenwijk-aerial.jpg"),
+      path.join(process.cwd(), "public/assets/hero-banner.jpg"),
+    ];
 
-  for (const fp of fallbackCandidates) {
-    if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
-      try {
-        return fs.readFileSync(fp);
-      } catch (_err) {
-        /* ignore read error */
+    for (const fp of fallbackCandidates) {
+      if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
+        try {
+          return fs.readFileSync(fp);
+        } catch (_err) {
+          /* ignore read error */
+        }
       }
     }
   }
 
+  const rgb = parseHexRgb(options?.fallbackColorHex || "#143627");
   return await sharp({
     create: {
       width: 1200,
       height: 630,
       channels: 4,
-      background: { r: 10, g: 25, b: 47, alpha: 1 },
+      background: { r: rgb.r, g: rgb.g, b: rgb.b, alpha: 1 },
     },
   })
     .jpeg()
     .toBuffer();
 }
 
-async function loadResizedBackgroundBuffer(effectiveBgUrl: string): Promise<Buffer> {
-  const cached = bgResizeMemoryCache.get(effectiveBgUrl);
+async function loadResizedBackgroundBuffer(
+  effectiveBgUrl: string,
+  allowOslFallback: boolean,
+  primaryColorHex: string
+): Promise<Buffer> {
+  const bgCacheKey = `${effectiveBgUrl || "__solid__"}|${allowOslFallback ? "osl" : primaryColorHex}`;
+  const cached = bgResizeMemoryCache.get(bgCacheKey);
   if (cached) return cached;
 
-  const rawBgBuffer = await loadSafeImageBuffer(
-    effectiveBgUrl,
-    "public/assets/steenwijk-aerial.webp"
-  );
+  const rawBgBuffer = await loadSafeImageBuffer(effectiveBgUrl, {
+    allowOslFallback,
+    fallbackColorHex: primaryColorHex,
+  });
   const resized = await sharp(rawBgBuffer)
     .resize(1200, 630, { fit: "cover", position: "center" })
     .toBuffer();
-  bgResizeMemoryCache.set(effectiveBgUrl, resized);
+  bgResizeMemoryCache.set(bgCacheKey, resized);
   return resized;
 }
 
-async function loadBrandLogoOverlayBuffer(targetHeight = 78): Promise<Buffer | null> {
-  if (brandLogoOverlayCache) return brandLogoOverlayCache;
+async function loadBrandLogoOverlayBuffer(
+  configuredLogoUrl: string,
+  allowOslFallback: boolean,
+  targetHeight = 78
+): Promise<Buffer | null> {
+  const cleanUrl = (configuredLogoUrl || "").trim();
+  const logoCacheKey = `${cleanUrl || (allowOslFallback ? "__osl_default__" : "__none__")}|${targetHeight}`;
+  if (brandLogoOverlayCache.has(logoCacheKey)) {
+    return brandLogoOverlayCache.get(logoCacheKey) ?? null;
+  }
 
-  const logoCandidates = [
-    path.join(process.cwd(), "public/assets/osl-logo-dark.png"),
-    path.join(process.cwd(), "dist/assets/osl-logo-dark.png"),
-    path.join(process.cwd(), "public/assets/osl-logo-dark.webp"),
-    path.join(process.cwd(), "dist/assets/osl-logo-dark.webp"),
-    path.join(process.cwd(), "public/assets/osl-source-logo.webp"),
-    path.join(process.cwd(), "dist/assets/osl-source-logo.webp"),
-  ];
+  // 1. Try configured party logo from Partij-instellingen (dark logo or primary logo)
+  if (cleanUrl) {
+    try {
+      let rawLogo: Buffer | null = null;
+      if (cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 3500);
+        const res = await fetch(cleanUrl, { signal: controller.signal });
+        clearTimeout(timeout);
+        if (res.ok) {
+          rawLogo = Buffer.from(await res.arrayBuffer());
+        }
+      } else {
+        const localLogo = resolveConfinedLocalFile(cleanUrl);
+        if (localLogo) {
+          rawLogo = fs.readFileSync(localLogo);
+        }
+      }
 
-  for (const candidate of logoCandidates) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      try {
-        const rawLogo = fs.readFileSync(candidate);
+      if (rawLogo) {
         const resizedLogo = await sharp(rawLogo)
-          .resize({ height: targetHeight, fit: "inside", withoutEnlargement: false })
+          .resize({ height: targetHeight, width: 320, fit: "inside", withoutEnlargement: false })
           .png()
           .toBuffer();
-        brandLogoOverlayCache = resizedLogo;
+        brandLogoOverlayCache.set(logoCacheKey, resizedLogo);
         return resizedLogo;
-      } catch (err) {
-        console.warn("[VIDEO THUMBNAIL] Kon OSL logo overlay niet laden:", candidate, err);
+      }
+    } catch (err) {
+      console.warn("[VIDEO THUMBNAIL] Kon geconfigureerd partijlogo niet laden:", cleanUrl, err);
+    }
+  }
+
+  // 2. Fallback to bundled OSL logo ONLY when configured as Onafhankelijk Steenwijkerland
+  if (allowOslFallback) {
+    const logoCandidates = [
+      path.join(process.cwd(), "public/assets/osl-logo-dark.png"),
+      path.join(process.cwd(), "dist/assets/osl-logo-dark.png"),
+      path.join(process.cwd(), "public/assets/osl-logo-dark.webp"),
+      path.join(process.cwd(), "dist/assets/osl-logo-dark.webp"),
+      path.join(process.cwd(), "public/assets/osl-source-logo.webp"),
+      path.join(process.cwd(), "dist/assets/osl-source-logo.webp"),
+    ];
+
+    for (const candidate of logoCandidates) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        try {
+          const rawLogo = fs.readFileSync(candidate);
+          const resizedLogo = await sharp(rawLogo)
+            .resize({ height: targetHeight, width: 320, fit: "inside", withoutEnlargement: false })
+            .png()
+            .toBuffer();
+          brandLogoOverlayCache.set(logoCacheKey, resizedLogo);
+          return resizedLogo;
+        } catch (err) {
+          console.warn("[VIDEO THUMBNAIL] Kon OSL logo overlay niet laden:", candidate, err);
+        }
       }
     }
   }
+
+  brandLogoOverlayCache.set(logoCacheKey, null);
   return null;
 }
 
@@ -525,32 +656,16 @@ async function loadPersonCutoutBuffer(
         /* ignore fetch error */
       }
     } else {
-      const relPath = clean.startsWith("/") ? clean.slice(1) : clean;
-      const withoutPublic = relPath.startsWith("public/") ? relPath.slice(7) : relPath;
-      const webpAlt = withoutPublic.endsWith(".png") ? withoutPublic.replace(/\.png$/i, ".webp") : null;
-      const candidates = [
-        path.join(process.cwd(), relPath),
-        path.join(process.cwd(), withoutPublic),
-        path.join(process.cwd(), "public", withoutPublic),
-        path.join(process.cwd(), "dist", withoutPublic),
-        path.join(process.cwd(), "dist/client", withoutPublic),
-        path.join(process.cwd(), "dist/public", withoutPublic),
-        ...(webpAlt
-          ? [
-              path.join(process.cwd(), "public", webpAlt),
-              path.join(process.cwd(), "dist", webpAlt),
-            ]
-          : []),
-      ];
-
-      for (const p of candidates) {
-        if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-          try {
-            rawBuf = fs.readFileSync(p);
-            break;
-          } catch (_err) {
-            /* ignore read error */
-          }
+      const webpAlt = clean.toLowerCase().endsWith(".png")
+        ? clean.replace(/\.png$/i, ".webp")
+        : null;
+      const resolvedPath =
+        resolveConfinedLocalFile(clean) || (webpAlt ? resolveConfinedLocalFile(webpAlt) : null);
+      if (resolvedPath) {
+        try {
+          rawBuf = fs.readFileSync(resolvedPath);
+        } catch (_err) {
+          /* ignore read error */
         }
       }
     }
@@ -618,6 +733,17 @@ export async function generateVideoThumbnailBothFormats(
   },
   db?: any
 ): Promise<{ jpgBuffer: Buffer; webpBuffer: Buffer }> {
+  const party = getEffectivePartySettings();
+  const isOsl = isOslParty(party);
+  const partyName = (party.partyName || "Lokale Partij").trim();
+  const partyNameUpper = partyName.toUpperCase();
+  const partyShort = (party.partyShortName || partyName.slice(0, 3)).trim().toUpperCase();
+  const municipalityName = (party.municipalityName || "Gemeente").trim();
+  const primaryColor = party.primaryColor || "#143627";
+  const primaryDarkColor = darkenHexColor(primaryColor, 0.55);
+  const accentColor = party.accentColor || "#EAB308";
+  const accentSoftColor = lightenHexColor(accentColor, 0.25);
+
   const category = (video.category || "Raadsdebat").trim();
   const rawWijkSlug = (video.wijkSlug || "").trim().toLowerCase();
 
@@ -630,7 +756,11 @@ export async function generateVideoThumbnailBothFormats(
     (video.memberId ? String(video.memberId).toLowerCase() : "");
 
   const allMembers =
-    db?.fractieleden && db.fractieleden.length > 0 ? db.fractieleden : DEFAULT_FRACTIELEDEN;
+    db?.fractieleden && db.fractieleden.length > 0
+      ? db.fractieleden
+      : isOsl
+        ? DEFAULT_FRACTIELEDEN
+        : [];
 
   let foundMember = targetMemberId
     ? allMembers.find(
@@ -639,11 +769,13 @@ export async function generateVideoThumbnailBothFormats(
           (m.name && m.name.toLowerCase() === targetMemberId) ||
           (m.firstName && m.firstName.toLowerCase() === targetMemberId)
       ) ||
-      DEFAULT_FRACTIELEDEN.find(
-        (m: any) =>
-          String(m.id).toLowerCase() === targetMemberId ||
-          m.name.toLowerCase().includes(targetMemberId)
-      )
+      (isOsl
+        ? DEFAULT_FRACTIELEDEN.find(
+            (m: any) =>
+              String(m.id).toLowerCase() === targetMemberId ||
+              m.name.toLowerCase().includes(targetMemberId)
+          )
+        : null)
     : null;
 
   if (!foundMember) {
@@ -661,10 +793,10 @@ export async function generateVideoThumbnailBothFormats(
   }
 
   if (!foundMember) {
-    foundMember = allMembers[0] || DEFAULT_FRACTIELEDEN[0];
+    foundMember = allMembers[0] || (isOsl ? DEFAULT_FRACTIELEDEN[0] : null);
   }
 
-  const memberName = foundMember ? foundMember.name : "Onafhankelijk Steenwijkerland";
+  const memberName = foundMember ? foundMember.name : partyName;
   const isBurger =
     foundMember?.type?.toLowerCase() === "burgerraadslid" ||
     foundMember?.role?.toLowerCase().includes("burgerraadslid");
@@ -672,10 +804,10 @@ export async function generateVideoThumbnailBothFormats(
     ? isBurger
       ? "Burgerraadslid"
       : foundMember.role || "Raadslid"
-    : "Gemeenteraad Steenwijkerland";
+    : `Gemeenteraad ${municipalityName}`;
 
   let cutoutUrl = foundMember?.cutoutImageUrl || foundMember?.photoNoBgUrl || "";
-  if (!cutoutUrl && foundMember) {
+  if (!cutoutUrl && foundMember && isOsl) {
     const defaultMatch = DEFAULT_FRACTIELEDEN.find(
       (df) =>
         String(df.id) === String(foundMember.id) ||
@@ -689,12 +821,17 @@ export async function generateVideoThumbnailBothFormats(
     cutoutUrl = foundMember.imgUrl;
   }
 
-  // 2. Resolve Wijk and background
+  // 2. Resolve Wijk and background (preferring wijk banner, then uploaded party hero background, OSL fallback only for OSL)
   let wijkNaam = "";
   let wijkBackgroundUrl = "";
 
   if (rawWijkSlug) {
-    const allWijken = db?.wijken && db.wijken.length > 0 ? db.wijken : BUURTKAART_43_WIJKEN;
+    const allWijken =
+      db?.wijken && db.wijken.length > 0
+        ? db.wijken
+        : isOsl
+          ? BUURTKAART_43_WIJKEN
+          : [];
     const foundWijk = allWijken.find(
       (w: any) =>
         (w.slug && w.slug.toLowerCase() === rawWijkSlug) ||
@@ -702,17 +839,21 @@ export async function generateVideoThumbnailBothFormats(
     );
     if (foundWijk) {
       wijkNaam = foundWijk.naam;
-      wijkBackgroundUrl = foundWijk.bannerUrl || foundWijk.heroBannerUrl || "";
+      const candidateWijkBg = (foundWijk.bannerUrl || foundWijk.heroBannerUrl || "").trim();
+      if (candidateWijkBg && (isOsl || !isLegacyOslStaticAsset(candidateWijkBg))) {
+        wijkBackgroundUrl = candidateWijkBg;
+      }
     }
   }
 
   // 3. Clean raw title and construct headline
   let rawTitle = (video.burgerraadslidTitle || video.title || "").trim();
   if (rawTitle) {
-    const nameOverRegex = new RegExp(`^${memberName}\\s+over\\s+`, "i");
+    const escapedMember = memberName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const nameOverRegex = new RegExp(`^${escapedMember}\\s+over\\s+`, "i");
     rawTitle = rawTitle.replace(nameOverRegex, "");
     const tussenkomstRegex = new RegExp(
-      `^tussenkomst(?:\\s+van)?(?:\\s+${memberName})?\\s+over\\s+`,
+      `^tussenkomst(?:\\s+van)?(?:\\s+${escapedMember})?\\s+over\\s+`,
       "i"
     );
     rawTitle = rawTitle.replace(tussenkomstRegex, "");
@@ -733,9 +874,16 @@ export async function generateVideoThumbnailBothFormats(
   }
   const fullHeadline = `${memberName} over ‘${cleanTitle}’`;
 
-  const effectiveBgUrl = wijkBackgroundUrl || "/assets/steenwijk-aerial.webp";
+  const partyHeroBg = (party.heroBackgroundUrl || "").trim();
+  const safePartyHeroBg = partyHeroBg && (isOsl || !isLegacyOslStaticAsset(partyHeroBg)) ? partyHeroBg : "";
+  const effectiveBgUrl = wijkBackgroundUrl || safePartyHeroBg || (isOsl ? "/assets/steenwijk-aerial.webp" : "");
+
+  const configuredLogoUrl = (party.logoDarkUrl || party.logoUrl || "").trim();
+  const safeConfiguredLogoUrl =
+    configuredLogoUrl && (isOsl || !isLegacyOslStaticAsset(configuredLogoUrl)) ? configuredLogoUrl : "";
+
   const cacheKey = String(
-    `osl_v2_${video.id || "preview"}_${cutoutUrl}_${effectiveBgUrl}_${fullHeadline}`
+    `party_v3_${video.id || "preview"}_${partyName}_${municipalityName}_${primaryColor}_${accentColor}_${safeConfiguredLogoUrl}_${cutoutUrl}_${effectiveBgUrl}_${fullHeadline}`
   );
 
   const cached = thumbnailCache.get(cacheKey);
@@ -743,15 +891,15 @@ export async function generateVideoThumbnailBothFormats(
     return { jpgBuffer: cached.jpgBuffer, webpBuffer: cached.webpBuffer };
   }
 
-  // 4. Load Resized Background Image (cached in RAM) & OSL Brand Logo
+  // 4. Load Resized Background Image (cached in RAM) & Configured Party Brand Logo
   const [bgBuffer, brandLogoBuf, personRes] = await Promise.all([
-    loadResizedBackgroundBuffer(effectiveBgUrl),
-    loadBrandLogoOverlayBuffer(78),
+    loadResizedBackgroundBuffer(effectiveBgUrl, isOsl, primaryColor),
+    loadBrandLogoOverlayBuffer(safeConfiguredLogoUrl, isOsl, 78),
     loadPersonCutoutBuffer(cutoutUrl),
   ]);
 
   // 5. Wrap Headline Text
-  const titleLines = wrapThumbnailHeadline(fullHeadline, 24, 4);
+  const titleLines = wrapThumbnailHeadline(fullHeadline, 24, 4, partyName);
   const fontSize = titleLines.length >= 4 ? 33 : titleLines.length === 3 ? 38 : 44;
   const lineHeight = titleLines.length >= 4 ? 41 : titleLines.length === 3 ? 47 : 54;
   const titleStartY = titleLines.length >= 4 ? 196 : titleLines.length === 3 ? 218 : 246;
@@ -759,7 +907,7 @@ export async function generateVideoThumbnailBothFormats(
   // 6. Get fonts for vector rendering
   const { bold: boldFont, regular: regFont } = getThumbnailFonts();
 
-  // 7. Generate Vector SVG paths (Diep Woudgroen #143627 & Helder Amber #EAB308)
+  // 7. Generate Vector SVG paths using configured party colors & branding
   const badgesY = 122;
   let badgesContent = "";
   if (wijkNaam) {
@@ -771,9 +919,9 @@ export async function generateVideoThumbnailBothFormats(
 
     badgesContent = `
       <g>
-        <rect x="60" y="${badgesY}" width="${wPillWidth}" height="32" rx="16" fill="rgba(234, 179, 8, 0.22)" stroke="#EAB308" stroke-width="1.5"/>
-        <path d="M12 2C8.13 2 5 5.13 5 9c0 4.5 7 11 7 11s7-6.5 7-11c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z" fill="#EAB308" transform="translate(68, ${badgesY + 5}) scale(0.85)"/>
-        ${textToVectorPath(boldFont, wijkNaam, 60 + 36, badgesY + 21, 13, "#fde047")}
+        <rect x="60" y="${badgesY}" width="${wPillWidth}" height="32" rx="16" fill="${rgbaFromHex(accentColor, 0.22)}" stroke="${accentColor}" stroke-width="1.5"/>
+        <path d="M12 2C8.13 2 5 5.13 5 9c0 4.5 7 11 7 11s7-6.5 7-11c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z" fill="${accentColor}" transform="translate(68, ${badgesY + 5}) scale(0.85)"/>
+        ${textToVectorPath(boldFont, wijkNaam, 60 + 36, badgesY + 21, 13, accentSoftColor)}
       </g>
       <g>
         <rect x="${catX}" y="${badgesY}" width="${cPillWidth}" height="32" rx="16" fill="rgba(255, 255, 255, 0.12)" stroke="rgba(255, 255, 255, 0.25)" stroke-width="1"/>
@@ -784,15 +932,18 @@ export async function generateVideoThumbnailBothFormats(
     const cTextWidth = measureTextWidth(boldFont, category, 13);
     const cPillWidth = Math.min(180, Math.max(110, cTextWidth + 30));
     const subX = 60 + cPillWidth + 10;
+    const muniTextWidth = measureTextWidth(regFont, municipalityName, 12);
+    const muniPillWidth = Math.min(240, Math.max(120, muniTextWidth + 36));
+    const muniTextX = subX + Math.max(14, (muniPillWidth - muniTextWidth) / 2);
 
     badgesContent = `
       <g>
-        <rect x="60" y="${badgesY}" width="${cPillWidth}" height="32" rx="16" fill="rgba(234, 179, 8, 0.20)" stroke="#EAB308" stroke-width="1.5"/>
-        ${textToVectorPath(boldFont, category, 60 + 15, badgesY + 21, 13, "#fde047")}
+        <rect x="60" y="${badgesY}" width="${cPillWidth}" height="32" rx="16" fill="${rgbaFromHex(accentColor, 0.20)}" stroke="${accentColor}" stroke-width="1.5"/>
+        ${textToVectorPath(boldFont, category, 60 + 15, badgesY + 21, 13, accentSoftColor)}
       </g>
       <g>
-        <rect x="${subX}" y="${badgesY}" width="180" height="32" rx="16" fill="rgba(255, 255, 255, 0.10)" stroke="rgba(255, 255, 255, 0.20)" stroke-width="1"/>
-        ${textToVectorPath(regFont, "Steenwijkerland", subX + 40, badgesY + 21, 12, "#cbd5e1")}
+        <rect x="${subX}" y="${badgesY}" width="${muniPillWidth}" height="32" rx="16" fill="rgba(255, 255, 255, 0.10)" stroke="rgba(255, 255, 255, 0.20)" stroke-width="1"/>
+        ${textToVectorPath(regFont, municipalityName, muniTextX, badgesY + 21, 12, "#cbd5e1")}
       </g>
     `;
   }
@@ -804,28 +955,30 @@ export async function generateVideoThumbnailBothFormats(
     60,
     titleStartY,
     lineHeight,
-    fontSize
+    fontSize,
+    accentColor
   );
 
-  const partyPrefixWidth = measureTextWidth(boldFont, "ONAFHANKELIJK STEENWIJKERLAND", 17);
+  const partyPrefixFontSize = partyNameUpper.length > 26 ? 15 : 17;
+  const partyPrefixWidth = measureTextWidth(boldFont, partyNameUpper, partyPrefixFontSize);
   const speakerPaths = `
-    ${textToVectorPath(boldFont, "ONAFHANKELIJK STEENWIJKERLAND", 60, 525, 17, "#EAB308")}
+    ${textToVectorPath(boldFont, partyNameUpper, 60, 525, partyPrefixFontSize, accentColor)}
     ${textToVectorPath(regFont, ` • ${memberRole}`, 60 + partyPrefixWidth, 525, 16, "#e2e8f0")}
-    ${textToVectorPath(regFont, "Gemeenteraad Steenwijkerland", 60, 550, 14, "#cbd5e1")}
+    ${textToVectorPath(regFont, `Gemeenteraad ${municipalityName}`, 60, 550, 14, "#cbd5e1")}
   `;
 
   const bgGradSvg = Buffer.from(`
     <svg width="1200" height="630" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <linearGradient id="bgLeftGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stop-color="#0b1f16" stop-opacity="0.97"/>
-          <stop offset="44%" stop-color="#143627" stop-opacity="0.91"/>
-          <stop offset="68%" stop-color="#143627" stop-opacity="0.48"/>
-          <stop offset="100%" stop-color="#143627" stop-opacity="0.12"/>
+          <stop offset="0%" stop-color="${primaryDarkColor}" stop-opacity="0.97"/>
+          <stop offset="44%" stop-color="${primaryColor}" stop-opacity="0.91"/>
+          <stop offset="68%" stop-color="${primaryColor}" stop-opacity="0.48"/>
+          <stop offset="100%" stop-color="${primaryColor}" stop-opacity="0.12"/>
         </linearGradient>
         <linearGradient id="bgBottomGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="55%" stop-color="#0b1f16" stop-opacity="0.0"/>
-          <stop offset="100%" stop-color="#0b1f16" stop-opacity="0.88"/>
+          <stop offset="55%" stop-color="${primaryDarkColor}" stop-opacity="0.0"/>
+          <stop offset="100%" stop-color="${primaryDarkColor}" stop-opacity="0.88"/>
         </linearGradient>
       </defs>
       <rect width="1200" height="630" fill="url(#bgLeftGrad)"/>
@@ -833,11 +986,12 @@ export async function generateVideoThumbnailBothFormats(
     </svg>
   `);
 
+  const shortBadgeWidth = Math.min(110, Math.max(48, Math.ceil(measureTextWidth(boldFont, partyShort, 14) + 20)));
   const fallbackLogoSvg = !brandLogoBuf
     ? `<g filter="url(#textDrop)">
-        <rect x="60" y="48" width="48" height="28" rx="6" fill="#EAB308"/>
-        ${textToVectorPath(boldFont, "OSL", 60 + (48 - measureTextWidth(boldFont, "OSL", 14)) / 2, 48 + 19, 14, "#143627")}
-        ${textToVectorPath(boldFont, "ONAFHANKELIJK STEENWIJKERLAND", 60 + 60, 48 + 20, 15, "#ffffff")}
+        <rect x="60" y="48" width="${shortBadgeWidth}" height="28" rx="6" fill="${accentColor}"/>
+        ${textToVectorPath(boldFont, partyShort, 60 + (shortBadgeWidth - measureTextWidth(boldFont, partyShort, 14)) / 2, 48 + 19, 14, primaryColor)}
+        ${textToVectorPath(boldFont, partyNameUpper, 60 + shortBadgeWidth + 12, 48 + 20, 15, "#ffffff")}
       </g>`
     : "";
 

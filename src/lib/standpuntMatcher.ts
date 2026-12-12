@@ -1,5 +1,9 @@
 import { hoofdstukken, type Hoofdstuk, type Standpunt } from "../data/partijprogramma.js";
-import { OTHER_PARTIES_MANIFESTOS, type PartyManifestoPassage } from "../data/otherPartiesPrograms.js";
+import {
+  OTHER_PARTIES_MANIFESTOS,
+  type OtherPartyManifesto,
+  type PartyManifestoPassage,
+} from "../data/otherPartiesPrograms.js";
 import type {
   CouncilAgendaTopic,
   CouncilDocument,
@@ -12,7 +16,75 @@ import type {
   FactionControlQuestion,
 } from "../types/council.js";
 
-// Pre-indexed rules and themes connecting council topics & documents to Onafhankelijk Steenwijkerland (OSL) standpoints
+export interface StandpuntBrandingContext {
+  partyName: string;
+  partyShortName?: string;
+  municipalityName?: string;
+  isDefaultOsl?: boolean;
+}
+
+export interface StandpuntEnrichOptions {
+  branding?: StandpuntBrandingContext;
+  otherPartiesManifestos?: OtherPartyManifesto[];
+  forceRefreshOtherParties?: boolean;
+}
+
+export function isOslBranding(branding?: StandpuntBrandingContext): boolean {
+  if (!branding) return true;
+  if (branding.isDefaultOsl === false) return false;
+  const pName = String(branding.partyName || "").trim().toLowerCase();
+  const muni = String(branding.municipalityName || "").trim().toLowerCase();
+  if (pName && pName !== "onafhankelijk steenwijkerland") return false;
+  if (muni && muni !== "steenwijkerland") return false;
+  return true;
+}
+
+export function formatBrandingPartyLabel(branding?: StandpuntBrandingContext): string {
+  if (!branding || isOslBranding(branding)) {
+    return "Onafhankelijk Steenwijkerland (OSL)";
+  }
+  const name = String(branding.partyName || "").trim() || "Onze fractie";
+  const short = String(branding.partyShortName || "").trim();
+  if (short && short.toLowerCase() !== name.toLowerCase()) {
+    return `${name} (${short})`;
+  }
+  return name;
+}
+
+export function applyPartyBrandingToText(text: string, branding?: StandpuntBrandingContext): string {
+  if (!text || isOslBranding(branding)) return text;
+  const partyName = String(branding?.partyName || "").trim() || "Onze fractie";
+  const partyShort = String(branding?.partyShortName || "").trim() || partyName;
+  const partyLabel = formatBrandingPartyLabel(branding);
+  const municipalityName = String(branding?.municipalityName || "").trim() || "de gemeente";
+
+  return text
+    .replace(/Onafhankelijk Steenwijkerland\s*\(OSL\)/gi, partyLabel)
+    .replace(/Onafhankelijk Steenwijkerland/gi, partyName)
+    .replace(/\bOSL\b/g, partyShort)
+    .replace(/Steenwijkerlandse/gi, "lokale")
+    .replace(/Steenwijkerland/gi, municipalityName)
+    .replace(/\bzoals veldverlichting voor FC Oldemarkt\b/gi, "zoals veldverlichting en sportaccommodaties")
+    .replace(/\bWeerribben-Wieden\b/gi, `natuurgebieden in ${municipalityName}`);
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function samePartyIds(
+  stances: OtherPartyStanceItem[] | undefined,
+  manifestos: OtherPartyManifesto[]
+): boolean {
+  if (!Array.isArray(stances) || stances.length !== manifestos.length) return false;
+  for (let i = 0; i < manifestos.length; i++) {
+    if (stances[i]?.partyId !== manifestos[i]?.partyId) return false;
+    if (stances[i]?.partyName !== manifestos[i]?.partyName) return false;
+  }
+  return true;
+}
+
+// Pre-indexed rules and themes connecting council topics & documents to party standpoints
 interface PolicyRule {
   id: string;
   hoofdstukNr: number;
@@ -535,10 +607,14 @@ const POLICY_RULES: PolicyRule[] = [
 /**
  * Match standpoints for a given topic based on its title, description, category, and document titles.
  */
-export function matchStandpuntenForTopic(topic: CouncilAgendaTopic): {
+export function matchStandpuntenForTopic(
+  topic: CouncilAgendaTopic,
+  branding?: StandpuntBrandingContext
+): {
   matched: MatchedStandpunt[];
   summary: TopicStandpuntSummary;
 } {
+  const partyLabel = formatBrandingPartyLabel(branding);
   const titleText = (topic.title || "").toLowerCase();
   const descText = (topic.description || "").toLowerCase();
   const catText = (topic.category || "").toLowerCase();
@@ -809,9 +885,9 @@ export function matchStandpuntenForTopic(topic: CouncilAgendaTopic): {
       hoofdstukTitel: chapter ? chapter.titel : `Hoofdstuk ${item.rule.hoofdstukNr}`,
       standpuntNr: item.rule.standpuntNr,
       standpuntTitel: standpoint ? standpoint.titel : `Standpunt ${item.rule.standpuntNr}`,
-      standpuntText: standpoint ? standpoint.standpunt : "",
+      standpuntText: standpoint ? applyPartyBrandingToText(standpoint.standpunt, branding) : "",
       stance: item.rule.stance,
-      explanation: item.rule.explanation,
+      explanation: applyPartyBrandingToText(item.rule.explanation, branding),
       relevanceScore: item.score,
       matchedKeywords: item.matchedKeywords,
       sourceDocumentTitles: item.sourceDocs.length > 0 ? item.sourceDocs : undefined,
@@ -830,10 +906,10 @@ export function matchStandpuntenForTopic(topic: CouncilAgendaTopic): {
   if (total > 0) {
     if (negatiefCount > 0 && positiefCount === 0) {
       primaryStance = "negatief";
-      summaryText = `Onafhankelijk Steenwijkerland (OSL) staat KRITISCH / NEGATIEF t.a.v. dit onderwerp (${negatiefCount} ${negatiefCount === 1 ? "standpunt" : "standpunten"}).`;
+      summaryText = `${partyLabel} staat KRITISCH / NEGATIEF t.a.v. dit onderwerp (${negatiefCount} ${negatiefCount === 1 ? "standpunt" : "standpunten"}).`;
     } else if (positiefCount > 0 && negatiefCount === 0) {
       primaryStance = "positief";
-      summaryText = `Onafhankelijk Steenwijkerland (OSL) staat POSITIEF / VOOR t.a.v. dit onderwerp (${positiefCount} ${positiefCount === 1 ? "standpunt" : "standpunten"}).`;
+      summaryText = `${partyLabel} staat POSITIEF / VOOR t.a.v. dit onderwerp (${positiefCount} ${positiefCount === 1 ? "standpunt" : "standpunten"}).`;
     } else if (positiefCount > 0 && negatiefCount > 0) {
       primaryStance = "gemengd";
       summaryText = `Gemengde stellingname: ${positiefCount} positief, ${negatiefCount} kritisch/negatief.`;
@@ -900,25 +976,27 @@ export function getOtherPartyStanceLabel(stance: OtherPartyStanceType): string {
 }
 
 function refinePartyStanceForContext(
-  partyId: string,
+  party: OtherPartyManifesto,
   passage: PartyManifestoPassage,
   contextText: string
 ): { stance: Exclude<OtherPartyStanceType, "geen_standpunt">; explanation: string } {
   const lower = contextText.toLowerCase();
+  const partyId = party.partyId;
+  const partyDisplay = party.partyName || partyId;
   let stance: Exclude<OtherPartyStanceType, "geen_standpunt"> = passage.defaultStance;
   let explanation = passage.stanceSummary;
 
-  // Specific topic-sensitive refinements grounded in the 8 manifestos
+  // Specific topic-sensitive refinements grounded in the party manifestos
   if (lower.includes("windenergie") || lower.includes("windmolen") || lower.includes("windturbine")) {
     if (partyId === "STEM" || partyId === "CPB" || partyId === "VVD") {
       stance = "negatief";
-      explanation = `${passage.stanceSummary} Ten aanzien van windturbines of grootschalige aantasting van het open landschap staat ${partyId} kritisch/afwijzend en verwijst naar zon op daken en parkeerterreinen.`;
+      explanation = `${passage.stanceSummary} Ten aanzien van windturbines of grootschalige aantasting van het open landschap staat ${partyDisplay} kritisch/afwijzend en verwijst naar zon op daken en parkeerterreinen.`;
     } else if (partyId === "BGL" || partyId === "CDA") {
       stance = "genuanceerd";
-      explanation = `${passage.stanceSummary} Bij grootschalige opwekking stelt ${partyId} lokaal draagvlak en landschapsbescherming als harde randvoorwaarde.`;
-    } else if (partyId === "D66" || partyId === "PRO") {
+      explanation = `${passage.stanceSummary} Bij grootschalige opwekking stelt ${partyDisplay} lokaal draagvlak en landschapsbescherming als harde randvoorwaarde.`;
+    } else if (partyId === "D66" || partyId === "PRO" || partyId === "GL") {
       stance = "positief";
-      explanation = `${passage.stanceSummary} ${partyId === "PRO" ? "PRO (GroenLinks-PvdA)" : partyId} steunt het aanwijzen van locaties voor duurzame energieopwekking met lokaal eigendom.`;
+      explanation = `${passage.stanceSummary} ${partyDisplay} steunt het aanwijzen van locaties voor duurzame energieopwekking met lokaal eigendom.`;
     }
   } else if (lower.includes("zonnecarport") || lower.includes("zon op dak")) {
     stance = "positief";
@@ -932,9 +1010,9 @@ function refinePartyStanceForContext(
   } else if (lower.includes("randweg") && lower.includes("blokzijl")) {
     if (partyId === "VVD" || partyId === "BGL" || partyId === "CDA" || partyId === "CPB") {
       stance = "positief";
-    } else if (partyId === "D66" || partyId === "PRO") {
+    } else if (partyId === "D66" || partyId === "PRO" || partyId === "GL") {
       stance = "genuanceerd";
-      explanation = `${passage.stanceSummary} Ten aanzien van nieuwe weginfrastructuur weegt ${partyId === "PRO" ? "PRO (GroenLinks-PvdA)" : partyId} natuur-, landschaps- en duurzaamheidsaspecten zwaar mee.`;
+      explanation = `${passage.stanceSummary} Ten aanzien van nieuwe weginfrastructuur weegt ${partyDisplay} natuur-, landschaps- en duurzaamheidsaspecten zwaar mee.`;
     }
   } else if (lower.includes("parkeerregulering") || lower.includes("parkeertarieven") || lower.includes("betaald parkeren")) {
     if (partyId === "VVD" || partyId === "CPB" || partyId === "STEM") {
@@ -951,24 +1029,31 @@ function refinePartyStanceForContext(
 }
 
 /**
- * Match how the 8 other council parties likely view a topic based strictly on their 2026-2030 manifestos.
- * Always returns all 8 parties; if a party's manifesto has no concrete match, explicitly marks it as "geen_standpunt".
+ * Match how configured other council parties likely view a topic based strictly on their configured manifestos.
+ * Always returns every configured party; if a party's manifesto has no concrete match, explicitly marks it as "geen_standpunt".
  */
-export function matchOtherPartiesForTopic(topic: CouncilAgendaTopic): OtherPartyStanceItem[] {
+export function matchOtherPartiesForTopic(
+  topic: CouncilAgendaTopic,
+  manifestos: OtherPartyManifesto[] = OTHER_PARTIES_MANIFESTOS
+): OtherPartyStanceItem[] {
+  if (!Array.isArray(manifestos) || manifestos.length === 0) return [];
+
   const titleText = (topic.title || "").toLowerCase();
   const descText = (topic.description || "").toLowerCase();
   const docTitles = (topic.documents || []).map((d) => (d.title || "").toLowerCase()).join(" ");
   const combinedText = `${titleText} ${descText} ${docTitles}`;
 
-  return OTHER_PARTIES_MANIFESTOS.map((party) => {
+  return manifestos.map((party) => {
     let bestPassage: PartyManifestoPassage | null = null;
     let bestScore = 0;
 
-    for (const passage of party.passages) {
+    for (const passage of party.passages || []) {
       let score = 0;
-      for (const kw of passage.keywords) {
-        const kwLower = kw.toLowerCase();
-        const rx = kwLower.length <= 4 ? new RegExp(`\\b${kwLower}\\b`, "i") : new RegExp(kwLower, "i");
+      for (const kw of passage.keywords || []) {
+        const kwLower = String(kw || "").trim().toLowerCase();
+        if (!kwLower) continue;
+        const escaped = escapeRegExp(kwLower);
+        const rx = kwLower.length <= 4 ? new RegExp(`\\b${escaped}\\b`, "i") : new RegExp(escaped, "i");
         if (rx.test(titleText)) {
           score += 20;
         } else if (rx.test(docTitles)) {
@@ -985,7 +1070,7 @@ export function matchOtherPartiesForTopic(topic: CouncilAgendaTopic): OtherParty
     }
 
     if (bestPassage && bestScore >= 12) {
-      const { stance, explanation } = refinePartyStanceForContext(party.partyId, bestPassage, combinedText);
+      const { stance, explanation } = refinePartyStanceForContext(party, bestPassage, combinedText);
       return {
         partyId: party.partyId,
         partyName: party.partyName,
@@ -994,7 +1079,7 @@ export function matchOtherPartiesForTopic(topic: CouncilAgendaTopic): OtherParty
         stanceLabel: getOtherPartyStanceLabel(stance),
         explanation,
         verbatimQuote: bestPassage.verbatimQuote,
-        chapterOrSection: `${party.programTitle} — ${bestPassage.chapterOrSection}`,
+        chapterOrSection: `${party.programTitle}${bestPassage.chapterOrSection ? ` — ${bestPassage.chapterOrSection}` : ""}`,
         programPdfUrl: party.programPdfUrl,
       };
     }
@@ -1005,7 +1090,7 @@ export function matchOtherPartiesForTopic(topic: CouncilAgendaTopic): OtherParty
       partyFullName: party.partyFullName,
       stance: "geen_standpunt",
       stanceLabel: getOtherPartyStanceLabel("geen_standpunt"),
-      explanation: `Het verkiezingsprogramma 2026–2030 van ${party.partyName} bevat geen specifiek standpunt of directe passage over dit specifieke onderwerp.`,
+      explanation: `Het verkiezingsprogramma van ${party.partyName} bevat geen specifiek standpunt of directe passage over dit specifieke onderwerp.`,
       verbatimQuote: undefined,
       chapterOrSection: party.programTitle,
       programPdfUrl: party.programPdfUrl,
@@ -1014,13 +1099,16 @@ export function matchOtherPartiesForTopic(topic: CouncilAgendaTopic): OtherParty
 }
 
 /**
- * Match how the 8 other council parties approach a specific document within a topic.
- * Always returns all 8 parties; explicitly states when a party's manifesto says nothing specific about this document.
+ * Match how configured other council parties approach a specific document within a topic.
+ * Always returns every configured party; explicitly states when a party's manifesto says nothing specific about this document.
  */
 export function matchOtherPartiesForDocument(
   doc: CouncilDocument,
-  topic: CouncilAgendaTopic
+  topic: CouncilAgendaTopic,
+  manifestos: OtherPartyManifesto[] = OTHER_PARTIES_MANIFESTOS
 ): OtherPartyStanceItem[] {
+  if (!Array.isArray(manifestos) || manifestos.length === 0) return [];
+
   const docTitleText = (doc.title || "").toLowerCase();
   const topicTitleText = (topic.title || "").toLowerCase();
   const isMainProposalDoc =
@@ -1034,15 +1122,17 @@ export function matchOtherPartiesForDocument(
 
   const combinedDocContext = `${docTitleText} ${topicTitleText}`;
 
-  return OTHER_PARTIES_MANIFESTOS.map((party) => {
+  return manifestos.map((party) => {
     let bestPassage: PartyManifestoPassage | null = null;
     let bestScore = 0;
 
-    for (const passage of party.passages) {
+    for (const passage of party.passages || []) {
       let score = 0;
-      for (const kw of passage.keywords) {
-        const kwLower = kw.toLowerCase();
-        const rx = kwLower.length <= 4 ? new RegExp(`\\b${kwLower}\\b`, "i") : new RegExp(kwLower, "i");
+      for (const kw of passage.keywords || []) {
+        const kwLower = String(kw || "").trim().toLowerCase();
+        if (!kwLower) continue;
+        const escaped = escapeRegExp(kwLower);
+        const rx = kwLower.length <= 4 ? new RegExp(`\\b${escaped}\\b`, "i") : new RegExp(escaped, "i");
         if (rx.test(docTitleText)) {
           score += 22;
         } else if (isMainProposalDoc && rx.test(topicTitleText)) {
@@ -1059,7 +1149,7 @@ export function matchOtherPartiesForDocument(
     }
 
     if (bestPassage && bestScore >= 10) {
-      const { stance, explanation } = refinePartyStanceForContext(party.partyId, bestPassage, combinedDocContext);
+      const { stance, explanation } = refinePartyStanceForContext(party, bestPassage, combinedDocContext);
       return {
         partyId: party.partyId,
         partyName: party.partyName,
@@ -1068,7 +1158,7 @@ export function matchOtherPartiesForDocument(
         stanceLabel: getOtherPartyStanceLabel(stance),
         explanation: `Ten aanzien van stuk '${doc.title}': ${explanation}`,
         verbatimQuote: bestPassage.verbatimQuote,
-        chapterOrSection: `${party.programTitle} — ${bestPassage.chapterOrSection}`,
+        chapterOrSection: `${party.programTitle}${bestPassage.chapterOrSection ? ` — ${bestPassage.chapterOrSection}` : ""}`,
         programPdfUrl: party.programPdfUrl,
       };
     }
@@ -1079,7 +1169,7 @@ export function matchOtherPartiesForDocument(
       partyFullName: party.partyFullName,
       stance: "geen_standpunt",
       stanceLabel: getOtherPartyStanceLabel("geen_standpunt"),
-      explanation: `Het verkiezingsprogramma 2026–2030 van ${party.partyName} zegt niets specifieks over dit vergaderstuk ('${doc.title}').`,
+      explanation: `Het verkiezingsprogramma van ${party.partyName} zegt niets specifieks over dit vergaderstuk ('${doc.title}').`,
       verbatimQuote: undefined,
       chapterOrSection: party.programTitle,
       programPdfUrl: party.programPdfUrl,
@@ -1088,24 +1178,31 @@ export function matchOtherPartiesForDocument(
 }
 
 /**
- * Build strictly grounded controlling questions to other factions based on their 2026-2030 manifestos.
+ * Build strictly grounded controlling questions to other factions based on their configured manifestos.
  * ZERO-HALLUCINATION RULE: Only generates a question for a faction if a concrete passage in its manifesto matches the topic.
  */
-export function buildFactionControlQuestionsForTopic(topic: CouncilAgendaTopic): FactionControlQuestion[] {
+export function buildFactionControlQuestionsForTopic(
+  topic: CouncilAgendaTopic,
+  manifestos: OtherPartyManifesto[] = OTHER_PARTIES_MANIFESTOS
+): FactionControlQuestion[] {
+  if (!Array.isArray(manifestos) || manifestos.length === 0) return [];
+
   const titleText = (topic.title || "").toLowerCase();
   const descText = (topic.description || "").toLowerCase();
   const docTitles = (topic.documents || []).map((d) => (d.title || "").toLowerCase()).join(" ");
   const questions: FactionControlQuestion[] = [];
 
-  for (const party of OTHER_PARTIES_MANIFESTOS) {
+  for (const party of manifestos) {
     let bestPassage: PartyManifestoPassage | null = null;
     let bestScore = 0;
 
-    for (const passage of party.passages) {
+    for (const passage of party.passages || []) {
       let score = 0;
-      for (const kw of passage.keywords) {
-        const kwLower = kw.toLowerCase();
-        const rx = kwLower.length <= 4 ? new RegExp(`\\b${kwLower}\\b`, "i") : new RegExp(kwLower, "i");
+      for (const kw of passage.keywords || []) {
+        const kwLower = String(kw || "").trim().toLowerCase();
+        if (!kwLower) continue;
+        const escaped = escapeRegExp(kwLower);
+        const rx = kwLower.length <= 4 ? new RegExp(`\\b${escaped}\\b`, "i") : new RegExp(escaped, "i");
         if (rx.test(titleText)) {
           score += 20;
         } else if (rx.test(docTitles)) {
@@ -1128,7 +1225,7 @@ export function buildFactionControlQuestionsForTopic(topic: CouncilAgendaTopic):
         partyName: party.partyName,
         question: bestPassage.controlQuestionTemplate,
         programBasisQuote: bestPassage.verbatimQuote,
-        programChapter: `${party.programTitle} (${bestPassage.chapterOrSection})`,
+        programChapter: `${party.programTitle}${bestPassage.chapterOrSection ? ` (${bestPassage.chapterOrSection})` : ""}`,
         programPdfUrl: party.programPdfUrl,
       });
     }
@@ -1138,76 +1235,173 @@ export function buildFactionControlQuestionsForTopic(topic: CouncilAgendaTopic):
 }
 
 /**
- * Enrich a list of topics with standpoints matching on both topic and document level.
+ * Rebrand any auto-generated standpunten or summary texts that still carry legacy OSL branding on a non-OSL deployment.
+ * Preserves manual user adjustments untouched.
  */
-export function enrichTopicWithStandpunten(topic: CouncilAgendaTopic): CouncilAgendaTopic {
-  const hasOtherParties = Array.isArray(topic.otherPartiesStances) && topic.otherPartiesStances.length === 8;
-  const allDocsHaveOtherParties = (topic.documents || []).every(
-    (d) => Array.isArray(d.otherPartiesStances) && d.otherPartiesStances.length === 8
-  );
+function rebrandExistingStandpuntenIfNeeded(
+  topic: CouncilAgendaTopic,
+  branding?: StandpuntBrandingContext
+): { matchedStandpunten: MatchedStandpunt[]; standpuntSummary?: TopicStandpuntSummary; changed: boolean } {
+  const existingMatched = Array.isArray(topic.matchedStandpunten) ? topic.matchedStandpunten : [];
+  if (isOslBranding(branding)) {
+    return { matchedStandpunten: existingMatched, standpuntSummary: topic.standpuntSummary, changed: false };
+  }
 
-  // Fast-path: If topic already has matchedStandpunten, summary, and 8 otherPartiesStances on topic & docs
+  let changed = false;
+  const rebrandedMatched = existingMatched.map((m) => {
+    if (m.manuallyAdjusted) return m;
+    const nextExplanation = applyPartyBrandingToText(m.explanation || "", branding);
+    const nextStandpuntText = applyPartyBrandingToText(m.standpuntText || "", branding);
+    if (nextExplanation !== m.explanation || nextStandpuntText !== m.standpuntText) {
+      changed = true;
+      return {
+        ...m,
+        explanation: nextExplanation,
+        standpuntText: nextStandpuntText,
+      };
+    }
+    return m;
+  });
+
+  let nextSummary = topic.standpuntSummary;
+  if (nextSummary) {
+    const nextSummaryText = applyPartyBrandingToText(nextSummary.summaryText || "", branding);
+    const nextKeyArgs = Array.isArray(nextSummary.keyArguments)
+      ? nextSummary.keyArguments.map((arg) => applyPartyBrandingToText(arg, branding))
+      : undefined;
+    const keyArgsChanged =
+      Boolean(nextKeyArgs) &&
+      JSON.stringify(nextKeyArgs) !== JSON.stringify(nextSummary.keyArguments);
+    if (nextSummaryText !== nextSummary.summaryText || keyArgsChanged) {
+      changed = true;
+      nextSummary = {
+        ...nextSummary,
+        summaryText: nextSummaryText,
+        ...(nextKeyArgs ? { keyArguments: nextKeyArgs } : {}),
+      };
+    }
+  }
+
+  return { matchedStandpunten: rebrandedMatched, standpuntSummary: nextSummary, changed };
+}
+
+/**
+ * Enrich a topic with standpoints matching on both topic and document level,
+ * respecting the active party branding and dynamically configured other-party manifestos.
+ */
+export function enrichTopicWithStandpunten(
+  topic: CouncilAgendaTopic,
+  options?: StandpuntEnrichOptions
+): CouncilAgendaTopic {
+  const branding = options?.branding;
+  const activeManifestos = options?.otherPartiesManifestos ?? OTHER_PARTIES_MANIFESTOS;
+  const forceOtherParties = Boolean(options?.forceRefreshOtherParties);
+  const partyLabel = formatBrandingPartyLabel(branding);
+
+  const hasMatchingOtherParties =
+    !forceOtherParties && samePartyIds(topic.otherPartiesStances, activeManifestos);
+  const allDocsHaveMatchingOtherParties =
+    !forceOtherParties &&
+    (topic.documents || []).every((d) => samePartyIds(d.otherPartiesStances, activeManifestos));
+
+  // Fast-path: If topic already has matchedStandpunten, summary, and matching configured otherPartiesStances on topic & docs
   if (
     topic.matchedStandpunten &&
     topic.matchedStandpunten.length > 0 &&
     topic.standpuntSummary &&
-    hasOtherParties &&
-    allDocsHaveOtherParties
+    hasMatchingOtherParties &&
+    allDocsHaveMatchingOtherParties
   ) {
-    return topic;
-  }
-
-  // If user already manually adjusted or set standpoints and we want to preserve manual edits:
-  const manualEdits = (topic.matchedStandpunten || []).filter((m) => m.manuallyAdjusted);
-  
-  const { matched: autoMatched, summary } = matchStandpuntenForTopic(topic);
-
-  // Combine auto-matched with manual adjustments
-  const combinedMatched: MatchedStandpunt[] = [...manualEdits];
-  for (const am of autoMatched) {
-    if (!combinedMatched.some((m) => m.hoofdstukNr === am.hoofdstukNr && m.standpuntNr === am.standpuntNr)) {
-      combinedMatched.push(am);
+    const rebranded = rebrandExistingStandpuntenIfNeeded(topic, branding);
+    if (!rebranded.changed) {
+      return topic;
     }
+    const rebrandedDocs = (topic.documents || []).map((doc) => ({
+      ...doc,
+      matchedStandpunten: Array.isArray(doc.matchedStandpunten)
+        ? doc.matchedStandpunten.map((dsp) => ({
+            ...dsp,
+            matchedReason: dsp.matchedReason ? applyPartyBrandingToText(dsp.matchedReason, branding) : dsp.matchedReason,
+          }))
+        : doc.matchedStandpunten,
+    }));
+    return {
+      ...topic,
+      matchedStandpunten: rebranded.matchedStandpunten,
+      standpuntSummary: rebranded.standpuntSummary,
+      documents: rebrandedDocs,
+    };
   }
 
-  // Recalculate summary if manual items exist
+  // Preserve manual edits while enriching/updating automatic matches
+  const manualEdits = (topic.matchedStandpunten || []).filter((m) => m.manuallyAdjusted);
+  const existingAuto = (topic.matchedStandpunten || []).filter((m) => !m.manuallyAdjusted);
+
+  let combinedMatched: MatchedStandpunt[];
+  let baselineSummary: TopicStandpuntSummary;
+
+  if (existingAuto.length > 0) {
+    const rebranded = rebrandExistingStandpuntenIfNeeded(topic, branding);
+    combinedMatched = rebranded.matchedStandpunten;
+    baselineSummary = rebranded.standpuntSummary || matchStandpuntenForTopic(topic, branding).summary;
+  } else {
+    const { matched: autoMatched, summary } = matchStandpuntenForTopic(topic, branding);
+    combinedMatched = [...manualEdits];
+    for (const am of autoMatched) {
+      if (!combinedMatched.some((m) => m.hoofdstukNr === am.hoofdstukNr && m.standpuntNr === am.standpuntNr)) {
+        combinedMatched.push(am);
+      }
+    }
+    baselineSummary = summary;
+  }
+
+  // Recalculate summary
   const positiefCount = combinedMatched.filter((m) => m.stance === "positief").length;
   const negatiefCount = combinedMatched.filter((m) => m.stance === "negatief").length;
   const genuanceerdCount = combinedMatched.filter((m) => m.stance === "genuanceerd").length;
 
-  let primaryStance: "positief" | "negatief" | "gemengd" | "neutraal" = summary.primaryStance;
-  let summaryText = summary.summaryText;
+  let primaryStance: "positief" | "negatief" | "gemengd" | "neutraal" = baselineSummary.primaryStance;
+  let summaryText = applyPartyBrandingToText(baselineSummary.summaryText || "", branding);
 
   if (combinedMatched.length > 0) {
     if (negatiefCount > 0 && positiefCount === 0) {
       primaryStance = "negatief";
-      summaryText = `Onafhankelijk Steenwijkerland (OSL) staat KRITISCH / NEGATIEF t.a.v. dit onderwerp (${negatiefCount} ${negatiefCount === 1 ? "standpunt" : "standpunten"}).`;
+      summaryText = `${partyLabel} staat KRITISCH / NEGATIEF t.a.v. dit onderwerp (${negatiefCount} ${negatiefCount === 1 ? "standpunt" : "standpunten"}).`;
     } else if (positiefCount > 0 && negatiefCount === 0) {
       primaryStance = "positief";
-      summaryText = `Onafhankelijk Steenwijkerland (OSL) staat POSITIEF / VOOR t.a.v. dit onderwerp (${positiefCount} ${positiefCount === 1 ? "standpunt" : "standpunten"}).`;
+      summaryText = `${partyLabel} staat POSITIEF / VOOR t.a.v. dit onderwerp (${positiefCount} ${positiefCount === 1 ? "standpunt" : "standpunten"}).`;
     } else if (positiefCount > 0 && negatiefCount > 0) {
       primaryStance = "gemengd";
       summaryText = `Gemengde stellingname: ${positiefCount} positief, ${negatiefCount} kritisch/negatief.`;
+    } else {
+      primaryStance = "positief";
+      summaryText = `Genuanceerd fractiestandpunt met specifieke lokale randvoorwaarden.`;
     }
+  } else {
+    primaryStance = "neutraal";
+    summaryText = "Geen direct partijstandpunt gekoppeld aan dit agendapunt.";
   }
 
-  const topicOtherParties = hasOtherParties
+  const topicOtherParties = hasMatchingOtherParties
     ? topic.otherPartiesStances!
-    : matchOtherPartiesForTopic(topic);
+    : matchOtherPartiesForTopic(topic, activeManifestos);
 
   // Enrich documents
   const enrichedDocs = (topic.documents || []).map((doc) => {
-    const docStandpunten =
+    const rawDocStandpunten =
       doc.matchedStandpunten && doc.matchedStandpunten.length > 0
-        ? doc.matchedStandpunten
+        ? doc.matchedStandpunten.map((dsp) => ({
+            ...dsp,
+            matchedReason: dsp.matchedReason ? applyPartyBrandingToText(dsp.matchedReason, branding) : dsp.matchedReason,
+          }))
         : matchStandpuntenForDocument(doc, combinedMatched);
     const docOtherParties =
-      Array.isArray(doc.otherPartiesStances) && doc.otherPartiesStances.length === 8
+      !forceOtherParties && samePartyIds(doc.otherPartiesStances, activeManifestos)
         ? doc.otherPartiesStances
-        : matchOtherPartiesForDocument(doc, topic);
+        : matchOtherPartiesForDocument(doc, topic, activeManifestos);
     return {
       ...doc,
-      matchedStandpunten: docStandpunten.length > 0 ? docStandpunten : undefined,
+      matchedStandpunten: rawDocStandpunten.length > 0 ? rawDocStandpunten : undefined,
       otherPartiesStances: docOtherParties,
     };
   });

@@ -66,20 +66,115 @@ function resolveUrl(url: string | undefined, baseUrl: string): string {
   return `${cleanBase}${cleanPath}`;
 }
 
-function getNewsletterBrand() {
+function parseHex(hex: string, fallback = { r: 20, g: 54, b: 39 }) {
+  const clean = String(hex || "").trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return fallback;
+  return {
+    r: parseInt(clean.slice(0, 2), 16),
+    g: parseInt(clean.slice(2, 4), 16),
+    b: parseInt(clean.slice(4, 6), 16),
+  };
+}
+
+function shadeHex(hex: string, factor: number): string {
+  const { r, g, b } = parseHex(hex);
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return `#${clamp(r * factor).toString(16).padStart(2, "0")}${clamp(g * factor).toString(16).padStart(2, "0")}${clamp(b * factor).toString(16).padStart(2, "0")}`;
+}
+
+function tintHex(hex: string, amount: number): string {
+  const { r, g, b } = parseHex(hex);
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return `#${clamp(r + (255 - r) * amount).toString(16).padStart(2, "0")}${clamp(g + (255 - g) * amount).toString(16).padStart(2, "0")}${clamp(b + (255 - b) * amount).toString(16).padStart(2, "0")}`;
+}
+
+function isLegacyOslBanner(url?: string): boolean {
+  if (!url) return false;
+  const low = url.trim().toLowerCase();
+  return (
+    low === "/assets/hero-banner.jpg" ||
+    low.endsWith("/assets/hero-banner.jpg") ||
+    low.includes("steenwijk-aerial") ||
+    low.includes("markt-steenwijk")
+  );
+}
+
+function resolvePublicDomain(baseUrl: string | undefined, contactEmail: string, isOsl: boolean): string {
+  if (baseUrl) {
+    try {
+      const parsed = new URL(baseUrl);
+      if (parsed.hostname && !["localhost", "127.0.0.1", "0.0.0.0"].includes(parsed.hostname)) {
+        return parsed.hostname.toLowerCase();
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  const envDomain = (process.env.PRIMARY_DOMAIN || "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  if (envDomain && (isOsl || !envDomain.includes("onafhankelijksteenwijkerland"))) {
+    return envDomain;
+  }
+  const emailDomain = contactEmail.includes("@") ? contactEmail.split("@")[1].trim().toLowerCase() : "";
+  if (emailDomain && (isOsl || !emailDomain.includes("onafhankelijksteenwijkerland"))) {
+    return emailDomain;
+  }
+  return isOsl ? "onafhankelijksteenwijkerland.nl" : "lokaal-portaal.nl";
+}
+
+function getNewsletterBrand(baseUrl?: string) {
   const party = getEffectivePartySettings();
   const name = party.partyName;
   const shortName = party.partyShortName;
   const label = shortName ? `${name} (${shortName})` : name;
   const tagline = party.slogan;
   const address = party.postalAddress;
-  const domain = (process.env.PRIMARY_DOMAIN || "onafhankelijksteenwijkerland.nl")
-    .trim()
-    .replace(/^https?:\/\//i, "")
-    .replace(/\/+$/, "");
+  const isOsl =
+    name.toLowerCase().includes("steenwijkerland") ||
+    (party.municipalityName || "").toLowerCase().includes("steenwijkerland");
+  const domain = resolvePublicDomain(baseUrl, party.contactEmail || "", isOsl);
   const primaryColor = party.primaryColor || "#143627";
   const accentColor = party.accentColor || "#EAB308";
-  return { name, shortName, label, tagline, address, domain, primaryColor, accentColor };
+  const pageBg = shadeHex(primaryColor, 0.52);
+  const headerBg = shadeHex(primaryColor, 0.72);
+  const borderColor = tintHex(primaryColor, 0.14);
+  const linkBtnBg = tintHex(primaryColor, 0.08);
+  const logoUrl = (party.logoDarkUrl || party.logoUrl || "").trim();
+  const heroBackgroundUrl = (party.heroBackgroundUrl || "").trim();
+  return {
+    name,
+    shortName,
+    label,
+    tagline,
+    address,
+    domain,
+    primaryColor,
+    accentColor,
+    pageBg,
+    headerBg,
+    borderColor,
+    linkBtnBg,
+    logoUrl,
+    heroBackgroundUrl,
+    isOsl,
+  };
+}
+
+function resolveEffectiveBanner(
+  newsletter: NewsletterData,
+  brand: ReturnType<typeof getNewsletterBrand>
+): string {
+  const explicitBanner = (newsletter.bannerUrl || "").trim();
+  if (explicitBanner && (brand.isOsl || !isLegacyOslBanner(explicitBanner))) {
+    return explicitBanner;
+  }
+  if (brand.heroBackgroundUrl && (brand.isOsl || !isLegacyOslBanner(brand.heroBackgroundUrl))) {
+    return brand.heroBackgroundUrl;
+  }
+  return brand.isOsl ? "/assets/hero-banner.jpg" : "";
 }
 
 export function generateNewsletterHtml(
@@ -89,13 +184,20 @@ export function generateNewsletterHtml(
   unsubscribeToken: string,
   options?: { imageCids?: Record<string, string> }
 ): string {
-  const brand = getNewsletterBrand();
+  const brand = getNewsletterBrand(baseUrl);
   const cleanBase = baseUrl.replace(/\/+$/, "");
   const unsubscribeUrl = `${cleanBase}/nieuwsbrief/afmelden?email=${encodeURIComponent(recipientEmail)}&token=${encodeURIComponent(unsubscribeToken)}`;
-  const banner = newsletter.bannerUrl || `${cleanBase}/assets/hero-banner.jpg`;
+  const effectiveBanner = resolveEffectiveBanner(newsletter, brand);
   const resolvedBannerUrl = options?.imageCids?.["banner"]
     ? `cid:${options.imageCids["banner"]}`
-    : resolveUrl(banner, cleanBase);
+    : effectiveBanner
+      ? resolveUrl(effectiveBanner, cleanBase)
+      : "";
+  const resolvedLogoUrl = options?.imageCids?.["logo"]
+    ? `cid:${options.imageCids["logo"]}`
+    : brand.logoUrl
+      ? resolveUrl(brand.logoUrl, cleanBase)
+      : "";
   const goldColor = brand.accentColor;
   const cardBgColor = brand.primaryColor;
   const primaryCtaColor = newsletter.ctaButtonColor || goldColor;
@@ -109,10 +211,10 @@ export function generateNewsletterHtml(
   <!--[if !mso]><!--><meta http-equiv="X-UA-Compatible" content="IE=edge"><!--<![endif]-->
   <title>${escapeHtml(newsletter.subject)}</title>
   <style type="text/css">
-    body { margin: 0; padding: 0; -webkit-text-size-adjust: 100%; background-color: #0b1f16; color: #f3efe6; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+    body { margin: 0; padding: 0; -webkit-text-size-adjust: 100%; background-color: ${brand.pageBg}; color: #f3efe6; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
     table, td, tr { border-collapse: collapse; vertical-align: top; }
     p { margin: 0 0 12px 0; }
-    a { color: #EAB308; text-decoration: underline; }
+    a { color: ${goldColor}; text-decoration: underline; }
     @media only screen and (max-width: 600px) {
       .email-container { width: 100% !important; max-width: 100% !important; }
       .content-padding { padding: 18px 16px !important; }
@@ -121,28 +223,29 @@ export function generateNewsletterHtml(
     }
   </style>
 </head>
-<body style="margin: 0; padding: 0; background-color: #0b1f16; color: #f3efe6;">
+<body style="margin: 0; padding: 0; background-color: ${brand.pageBg}; color: #f3efe6;">
   <!-- Preheader snippet for email client preview -->
-  <div style="display: none !important; visibility: hidden; mso-hide: all; font-size: 1px; color: #0b1f16; line-height: 1px; max-height: 0px; max-width: 0px; opacity: 0; overflow: hidden;">
+  <div style="display: none !important; visibility: hidden; mso-hide: all; font-size: 1px; color: ${brand.pageBg}; line-height: 1px; max-height: 0px; max-width: 0px; opacity: 0; overflow: hidden;">
     ${escapeHtml(newsletter.preheader || newsletter.subject)}
   </div>
 
-  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color: #0b1f16; margin: 0 auto; table-layout: fixed;">
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color: ${brand.pageBg}; margin: 0 auto; table-layout: fixed;">
     <tbody>
       <tr>
         <td align="center" style="padding: 20px 10px 40px 10px;">
           <!-- Main Card Container -->
-          <table role="presentation" cellpadding="0" cellspacing="0" width="100%" class="email-container" style="max-width: 580px; background-color: ${cardBgColor}; border-radius: 8px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.5); border: 1px solid #23503c;">
+          <table role="presentation" cellpadding="0" cellspacing="0" width="100%" class="email-container" style="max-width: 580px; background-color: ${cardBgColor}; border-radius: 8px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.5); border: 1px solid ${brand.borderColor};">
             <tbody>
 
               <!-- Header Bar with Accent -->
               <tr>
-                <td style="background-color: #0e281d; padding: 14px 24px; border-bottom: 2px solid ${goldColor};">
+                <td style="background-color: ${brand.headerBg}; padding: 14px 24px; border-bottom: 2px solid ${goldColor};">
                   <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
                     <tr>
-                      <td style="color: #ffffff; font-family: Georgia, serif; font-size: 20px; font-weight: bold; letter-spacing: 0.5px;">
-                        <a href="${cleanBase}" target="_blank" style="color: #ffffff; text-decoration: none;">
-                          ${escapeHtml(brand.name)}
+                      <td style="color: #ffffff; font-family: Georgia, serif; font-size: 20px; font-weight: bold; letter-spacing: 0.5px; vertical-align: middle;">
+                        <a href="${cleanBase}" target="_blank" style="color: #ffffff; text-decoration: none; display: inline-flex; align-items: center; gap: 10px;">
+                          ${resolvedLogoUrl ? `<img src="${resolvedLogoUrl}" alt="${escapeHtml(brand.name)}" style="height: 32px; max-width: 140px; width: auto; display: inline-block; vertical-align: middle; margin-right: 10px; border: 0;" />` : ""}
+                          <span style="vertical-align: middle;">${escapeHtml(brand.name)}</span>
                         </a>
                       </td>
                       <td align="right" style="color: ${goldColor}; font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; font-weight: bold; vertical-align: middle;">
@@ -153,14 +256,16 @@ export function generateNewsletterHtml(
                 </td>
               </tr>
 
+              ${resolvedBannerUrl ? `
               <!-- Header Hero Banner -->
               <tr>
-                <td style="padding: 0; background-color: #0e281d; text-align: center;">
+                <td style="padding: 0; background-color: ${brand.headerBg}; text-align: center;">
                   <a href="${cleanBase}" target="_blank" style="display: block; text-decoration: none;">
                     <img src="${resolvedBannerUrl}" alt="${escapeHtml(brand.label)}" style="display: block; width: 100%; max-width: 580px; height: auto; border: 0; margin: 0 auto;" />
                   </a>
                 </td>
               </tr>
+              ` : ""}
 
               <!-- Intro Section -->
               <tr>
@@ -171,7 +276,7 @@ export function generateNewsletterHtml(
                     </h1>
                   ` : ''}
 
-                  <div style="font-size: 15px; line-height: 165%; color: #d6ded8;">
+                  <div style="font-size: 15px; line-height: 165%; color: #e2e8f0;">
                     ${formatParagraphs(newsletter.introText)}
                   </div>
 
@@ -196,11 +301,11 @@ export function generateNewsletterHtml(
                   ? `cid:${options.imageCids[cidKey]}`
                   : (item.imageUrl ? resolveUrl(item.imageUrl, cleanBase) : "");
                 const btnLink = resolveUrl(item.buttonUrl || cleanBase, cleanBase);
-                
-                // Color matching the website theme
-                let badgeBg = "#1a2e21";
+
+                // Color matching the configured party theme
+                let badgeBg = brand.headerBg;
                 let badgeColor = goldColor;
-                let badgeBorder = "#2b4231";
+                let badgeBorder = brand.borderColor;
                 const badgeText = item.type === "video" ? "VIDEO" : item.type === "event" ? "AGENDA EVENEMENT" : "NIEUWS";
 
                 if (item.type === "video") {
@@ -209,21 +314,25 @@ export function generateNewsletterHtml(
                   badgeBorder = "#4a2424";
                 } else if (item.type === "event") {
                   badgeBg = "#2a2414";
-                  badgeColor = "#eab308";
+                  badgeColor = goldColor;
                   badgeBorder = "#4d3e1b";
                 }
 
-                // Default button styling matching the website: warm amber or deep forest green with amber border
-                const isGoldBtn = !item.buttonColor || item.buttonColor === "#c6a858" || item.buttonColor === "#EAB308" || item.buttonColor.includes("gold");
+                const isGoldBtn =
+                  !item.buttonColor ||
+                  item.buttonColor === "#c6a858" ||
+                  item.buttonColor === "#EAB308" ||
+                  item.buttonColor.toLowerCase() === goldColor.toLowerCase() ||
+                  item.buttonColor.includes("gold");
                 const btnBgStyle = isGoldBtn
-                  ? `background-color: ${goldColor}; color: #143627; border: 1px solid ${goldColor};`
-                  : `background-color: #1c3d2d; color: #f5f3ec; border: 1px solid ${goldColor};`;
+                  ? `background-color: ${goldColor}; color: ${cardBgColor}; border: 1px solid ${goldColor};`
+                  : `background-color: ${brand.linkBtnBg}; color: #f5f3ec; border: 1px solid ${goldColor};`;
 
                 return `
                   <!-- Item Divider -->
                   <tr>
                     <td style="padding: 0 24px;">
-                      <div style="border-top: 1px solid #233527; margin: 8px 0 22px 0;"></div>
+                      <div style="border-top: 1px solid ${brand.borderColor}; margin: 8px 0 22px 0;"></div>
                     </td>
                   </tr>
 
@@ -233,7 +342,7 @@ export function generateNewsletterHtml(
                       ${itemImg ? `
                         <div style="margin-bottom: 16px; text-align: center;">
                           <a href="${btnLink}" target="_blank" style="display: block; text-decoration: none;">
-                            <img src="${itemImg}" alt="${escapeHtml(item.title)}" class="item-img" style="display: block; width: 100%; max-width: 532px; height: auto; border-radius: 6px; border: 1px solid #273b2d; margin: 0 auto;" />
+                            <img src="${itemImg}" alt="${escapeHtml(item.title)}" class="item-img" style="display: block; width: 100%; max-width: 532px; height: auto; border-radius: 6px; border: 1px solid ${brand.borderColor}; margin: 0 auto;" />
                           </a>
                         </div>
                       ` : ''}
@@ -255,7 +364,7 @@ export function generateNewsletterHtml(
                         </a>
                       </h2>
 
-                      <div style="font-size: 14.5px; line-height: 160%; color: #c5d2c8; margin-bottom: 16px;">
+                      <div style="font-size: 14.5px; line-height: 160%; color: #dbe4e0; margin-bottom: 16px;">
                         ${formatParagraphs(item.text)}
                       </div>
 
@@ -277,11 +386,11 @@ export function generateNewsletterHtml(
 
               <!-- Social Media & Website Navigation -->
               <tr>
-                <td style="background-color: #0e281d; padding: 26px 24px; text-align: center; border-top: 1px solid #23503c;">
+                <td style="background-color: ${brand.headerBg}; padding: 26px 24px; text-align: center; border-top: 1px solid ${brand.borderColor};">
                   <div style="font-family: Georgia, serif; font-size: 17px; color: #ffffff; margin-bottom: 4px; font-weight: bold;">
                     ${escapeHtml(brand.label)}
                   </div>
-                  <div style="font-size: 12px; color: #9ec0b0; margin-bottom: 18px;">
+                  <div style="font-size: 12px; color: #cbd5e1; margin-bottom: 18px;">
                     ${escapeHtml(brand.tagline)}
                   </div>
 
@@ -289,22 +398,22 @@ export function generateNewsletterHtml(
                   <table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin: 0 auto 18px auto;">
                     <tr>
                       <td style="padding: 0 5px;">
-                        <a href="${cleanBase}" target="_blank" style="display: inline-block; background-color: #194230; color: #e2ede6; border: 1px solid #285b43; padding: 7px 14px; border-radius: 4px; font-size: 12px; text-decoration: none; font-weight: 600;">
+                        <a href="${cleanBase}" target="_blank" style="display: inline-block; background-color: ${brand.linkBtnBg}; color: #e2ede6; border: 1px solid ${brand.borderColor}; padding: 7px 14px; border-radius: 4px; font-size: 12px; text-decoration: none; font-weight: 600;">
                           Website
                         </a>
                       </td>
                       <td style="padding: 0 5px;">
-                        <a href="${cleanBase}/nieuws" target="_blank" style="display: inline-block; background-color: #194230; color: #e2ede6; border: 1px solid #285b43; padding: 7px 14px; border-radius: 4px; font-size: 12px; text-decoration: none; font-weight: 600;">
+                        <a href="${cleanBase}/nieuws" target="_blank" style="display: inline-block; background-color: ${brand.linkBtnBg}; color: #e2ede6; border: 1px solid ${brand.borderColor}; padding: 7px 14px; border-radius: 4px; font-size: 12px; text-decoration: none; font-weight: 600;">
                           Nieuws
                         </a>
                       </td>
                       <td style="padding: 0 5px;">
-                        <a href="${cleanBase}/agenda" target="_blank" style="display: inline-block; background-color: #194230; color: #e2ede6; border: 1px solid #285b43; padding: 7px 14px; border-radius: 4px; font-size: 12px; text-decoration: none; font-weight: 600;">
+                        <a href="${cleanBase}/agenda" target="_blank" style="display: inline-block; background-color: ${brand.linkBtnBg}; color: #e2ede6; border: 1px solid ${brand.borderColor}; padding: 7px 14px; border-radius: 4px; font-size: 12px; text-decoration: none; font-weight: 600;">
                           Agenda
                         </a>
                       </td>
                       <td style="padding: 0 5px;">
-                        <a href="${cleanBase}/doneren" target="_blank" style="display: inline-block; background-color: ${goldColor}; color: #143627; border: 1px solid ${goldColor}; padding: 7px 14px; border-radius: 4px; font-size: 12px; text-decoration: none; font-weight: bold;">
+                        <a href="${cleanBase}/doneren" target="_blank" style="display: inline-block; background-color: ${goldColor}; color: ${cardBgColor}; border: 1px solid ${goldColor}; padding: 7px 14px; border-radius: 4px; font-size: 12px; text-decoration: none; font-weight: bold;">
                           Doneren
                         </a>
                       </td>
@@ -312,14 +421,14 @@ export function generateNewsletterHtml(
                   </table>
 
                   <!-- Footer divider -->
-                  <div style="border-top: 1px solid #1e4735; margin: 18px auto; max-width: 480px;"></div>
+                  <div style="border-top: 1px solid ${brand.borderColor}; margin: 18px auto; max-width: 480px;"></div>
 
                   <!-- Unsubscribe and Legal Text -->
-                  <p style="font-size: 11px; line-height: 150%; color: #9ec0b0; margin: 0 0 10px 0;">
+                  <p style="font-size: 11px; line-height: 150%; color: #cbd5e1; margin: 0 0 10px 0;">
                     U ontvangt deze e-mail op <strong>${escapeHtml(recipientEmail)}</strong> als abonnee van ${escapeHtml(brand.label)}.
                   </p>
 
-                  <p style="font-size: 12px; margin: 0; color: #c5d2c8;">
+                  <p style="font-size: 12px; margin: 0; color: #e2e8f0;">
                     Wilt u deze nieuwsbrief niet meer ontvangen? 
                     <a href="${unsubscribeUrl}" target="_blank" style="color: ${goldColor}; text-decoration: underline; font-weight: bold;">
                       Meld u hier direct af
@@ -345,7 +454,7 @@ export function generateNewsletterText(
   baseUrl: string,
   unsubscribeToken: string
 ): string {
-  const brand = getNewsletterBrand();
+  const brand = getNewsletterBrand(baseUrl);
   const cleanBase = baseUrl.replace(/\/+$/, "");
   const unsubscribeUrl = `${cleanBase}/nieuwsbrief/afmelden?email=${encodeURIComponent(recipientEmail)}&token=${encodeURIComponent(unsubscribeToken)}`;
 
@@ -380,7 +489,7 @@ export function generateNewsletterText(
   text += `===============================================\n`;
   text += `U ontvangt deze e-mail (${recipientEmail}) als abonnee van ${brand.label}.\n`;
   text += `Afmelden kan direct via deze link:\n${unsubscribeUrl}\n\n`;
-  text += `${brand.name} - ${brand.address}\n`;
+  text += `${brand.name}${brand.address ? ` - ${brand.address}` : ""}\n`;
 
   return text;
 }
@@ -412,45 +521,73 @@ export function prepareNewsletterForDispatch(
 ): NewsletterDispatchPackage {
   const attachments: Array<{ filename: string; path: string; cid: string; contentType?: string }> = [];
   const imageCids: Record<string, string> = {};
+  const resolvedPublicRoot = path.resolve(publicDir);
 
   const resolveLocalFile = (urlOrPath?: string): string | null => {
     if (!urlOrPath) return null;
+    const stripped = urlOrPath.split("?")[0].split("#")[0].trim();
     let rel: string | null = null;
-    if (urlOrPath.includes("/assets/")) {
-      rel = "assets/" + urlOrPath.split("/assets/")[1];
-    } else if (urlOrPath.includes("/uploads/")) {
-      rel = "uploads/" + urlOrPath.split("/uploads/")[1];
-    } else if (urlOrPath.startsWith("/")) {
-      rel = urlOrPath.replace(/^\/+/, "");
+    if (stripped.includes("/assets/")) {
+      rel = "assets/" + stripped.split("/assets/")[1];
+    } else if (stripped.includes("/uploads/")) {
+      rel = "uploads/" + stripped.split("/uploads/")[1];
+    } else if (stripped.startsWith("/")) {
+      rel = stripped.replace(/^\/+/, "");
     }
     if (rel) {
-      const full = path.join(publicDir, rel);
-      if (fs.existsSync(full)) return full;
+      const full = path.resolve(resolvedPublicRoot, rel);
+      if (!full.startsWith(resolvedPublicRoot + path.sep)) return null;
+      if (fs.existsSync(full) && fs.statSync(full).isFile()) return full;
     }
     return null;
   };
 
-  const brand = getNewsletterBrand();
+  const brand = getNewsletterBrand(baseUrl);
 
-  // 1. Header Banner
-  const bannerRaw = newsletter.bannerUrl || "/assets/hero-banner.jpg";
-  const bannerLocal = resolveLocalFile(bannerRaw) || path.join(publicDir, "assets", "hero-banner.jpg");
-  if (bannerLocal && fs.existsSync(bannerLocal)) {
-    const bannerCid = `banner_header@${brand.domain}`;
-    attachments.push({
-      filename: path.basename(bannerLocal),
-      path: bannerLocal,
-      cid: bannerCid,
-    });
-    imageCids["banner"] = bannerCid;
-  } else if (bannerRaw.startsWith("http://") || bannerRaw.startsWith("https://")) {
-    const bannerCid = `banner_header@${brand.domain}`;
-    attachments.push({
-      filename: "hero-banner.jpg",
-      path: bannerRaw,
-      cid: bannerCid,
-    });
-    imageCids["banner"] = bannerCid;
+  // 0. Party Logo (if configured in Partij-instellingen)
+  if (brand.logoUrl) {
+    const logoCid = `party_logo@${brand.domain}`;
+    const logoLocal = resolveLocalFile(brand.logoUrl);
+    if (logoLocal) {
+      attachments.push({
+        filename: path.basename(logoLocal),
+        path: logoLocal,
+        cid: logoCid,
+      });
+      imageCids["logo"] = logoCid;
+    } else if (brand.logoUrl.startsWith("http://") || brand.logoUrl.startsWith("https://")) {
+      attachments.push({
+        filename: "party-logo.png",
+        path: brand.logoUrl,
+        cid: logoCid,
+      });
+      imageCids["logo"] = logoCid;
+    }
+  }
+
+  // 1. Header Banner (respects uploaded party heroBackgroundUrl; never attaches OSL hero-banner.jpg for non-OSL parties)
+  const bannerRaw = resolveEffectiveBanner(newsletter, brand);
+  if (bannerRaw) {
+    const bannerLocal =
+      resolveLocalFile(bannerRaw) ||
+      (brand.isOsl ? resolveLocalFile("/assets/hero-banner.jpg") : null);
+    if (bannerLocal && fs.existsSync(bannerLocal)) {
+      const bannerCid = `banner_header@${brand.domain}`;
+      attachments.push({
+        filename: path.basename(bannerLocal),
+        path: bannerLocal,
+        cid: bannerCid,
+      });
+      imageCids["banner"] = bannerCid;
+    } else if (bannerRaw.startsWith("http://") || bannerRaw.startsWith("https://")) {
+      const bannerCid = `banner_header@${brand.domain}`;
+      attachments.push({
+        filename: "hero-banner.jpg",
+        path: bannerRaw,
+        cid: bannerCid,
+      });
+      imageCids["banner"] = bannerCid;
+    }
   }
 
   // 2. Newsletter items

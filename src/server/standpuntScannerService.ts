@@ -10,14 +10,21 @@ import {
   OtherPartyStanceType,
 } from "../types/council.js";
 import { hoofdstukken, Hoofdstuk, Standpunt } from "../data/partijprogramma.js";
-import { OTHER_PARTIES_MANIFESTOS, getOtherPartiesManifestoPromptContext } from "../data/otherPartiesPrograms.js";
+import { getOtherPartiesManifestoPromptContext } from "../data/otherPartiesPrograms.js";
 import { getCouncilDocumentContent } from "./documentTextExtractor.js";
 import { getDbFromSqlite, saveDbToSqlite, persistSqlite } from "./sqliteDatabase.js";
+import {
+  getEffectivePartySettings,
+  getStandpuntBrandingContext,
+  getEffectiveOtherPartiesManifestos,
+} from "./partySettingsService.js";
 import {
   matchStandpuntenForTopic,
   matchOtherPartiesForTopic,
   matchOtherPartiesForDocument,
   getOtherPartyStanceLabel,
+  formatBrandingPartyLabel,
+  applyPartyBrandingToText,
 } from "../lib/standpuntMatcher.js";
 
 // Lazy Gemini Client
@@ -94,6 +101,15 @@ export async function scanTopicDocumentsAndMatchStandpunten(
     }
   }
 
+  const partySettings = getEffectivePartySettings();
+  const branding = getStandpuntBrandingContext(partySettings);
+  const partyLabel = formatBrandingPartyLabel(branding);
+  const partyName = partySettings.partyName;
+  const municipalityName = partySettings.municipalityName || "de gemeente";
+  const activeOtherParties = getEffectiveOtherPartiesManifestos();
+  const otherPartyIdsList = activeOtherParties.map((p) => p.partyId);
+  const otherPartyIdsQuoted = otherPartyIdsList.map((id) => `"${id}"`).join(" | ") || '""';
+
   const ai = getGemini();
   let aiMatched: MatchedStandpunt[] | null = null;
   let aiSummary: TopicStandpuntSummary | null = null;
@@ -108,51 +124,61 @@ export async function scanTopicDocumentsAndMatchStandpunten(
         )
         .join("\n");
 
-      const prompt = `Je bent de politiek strateeg en fractiespecialist van 'Onafhankelijk Steenwijkerland (OSL)', een lokale politieke partij in de gemeenteraad van Steenwijkerland.
+      const otherPartiesPromptDirective =
+        activeOtherParties.length > 0
+          ? `2. Analyseer daarnaast voor ELK van de ${activeOtherParties.length} geconfigureerde andere raadsfracties (${otherPartyIdsList.join(", ")}) hoe zij op basis van hun aangeleverde verkiezingsprogramma tegenover dit onderwerp staan. Gebruik UITSLUITEND de hieronder aangeleverde passages uit hun verkiezingsprogramma's (kies per partij het best passende 'matchedPassageId', of zet 'stance' op "geen_standpunt" als het programma van die partij niets specifieks over dit onderwerp zegt. Verzin NOOIT zelf citaten!).`
+          : `2. Er zijn op dit moment geen andere raadsfracties geconfigureerd; geef voor 'otherParties' een lege array [] terug.`;
+
+      const otherPartiesRule3 =
+        activeOtherParties.length > 0
+          ? `3. POSITIES VAN DE ${activeOtherParties.length} ANDERE PARTIJEN ('otherParties'):
+   - Geef voor alle ${activeOtherParties.length} partijen (${otherPartyIdsList.map((id) => `"${id}"`).join(", ")}) een object terug.
+   - Als een passage uit het verkiezingsprogramma van die partij aansluit op dit agendapunt, geef dan het exacte 'matchedPassageId' op en kies 'stance' ("positief", "negatief" of "genuanceerd") met een feitelijke 'explanation'.
+   - Als het verkiezingsprogramma van een partij géén concreet aanknopingspunt heeft voor dit onderwerp, zet 'stance' dan op "geen_standpunt" en 'matchedPassageId' op "".`
+          : `3. POSITIES ANDERE PARTIJEN ('otherParties'): geef een lege lijst [] terug.`;
+
+      const prompt = `Je bent de politiek strateeg en fractiespecialist van '${partyLabel}', een lokale politieke partij in de gemeenteraad van ${municipalityName}.
 
 OPDRACHT:
-1. Voer een INTEGRALE, ZEER KRITISCHE EN SECURE politieke analyse uit over het onderstaande raadsonderwerp en ALLE bijbehorende officiële raadsstukken en bijlagen. Koppel op basis van de inhoud van de stukken de relevante standpunten uit het verkiezingsprogramma van Onafhankelijk Steenwijkerland (10 hoofdstukken, 136 standpunten).
-2. Analyseer daarnaast voor ELK van de 8 andere raadsfracties (BGL, CDA, D66, CPB, VVD, CU, STEM, PRO) hoe zij op basis van hun officiële verkiezingsprogramma 2026-2030 tegenover dit onderwerp staan. Gebruik UITSLUITEND de hieronder aangeleverde passages uit hun verkiezingsprogramma's (kies per partij het best passende 'matchedPassageId', of zet 'stance' op "geen_standpunt" als het programma van die partij niets specifieks over dit onderwerp zegt. Verzin NOOIT zelf citaten!).
+1. Voer een INTEGRALE, ZEER KRITISCHE EN SECURE politieke analyse uit over het onderstaande raadsonderwerp en ALLE bijbehorende officiële raadsstukken en bijlagen. Koppel op basis van de inhoud van de stukken de relevante standpunten uit het verkiezingsprogramma van ${partyName}.
+${otherPartiesPromptDirective}
 
 CRUCIALE ANALYTISCHE DIRECTIEVEN:
-1. MEERDERE STANDPUNTEN ONAFHANKELIJK STEENWIJKERLAND (OSL) VEREIST (GEMIDDELD 3 TOT 7 PER VOORSTEL):
+1. MEERDERE STANDPUNTEN VAN ${partyLabel.toUpperCase()} VEREIST (GEMIDDELD 3 TOT 7 PER VOORSTEL):
    - Beperk je NOOIT tot slechts 1 standpunt. Raadsvoorstellen hebben altijd meerdere dimensies en effecten.
    - Toets zowel op het DIRECTE hoofdonderwerp (bijv. Wonen, Verkeer, Zorg/WMO, Veiligheid, Natuur, Economie, Cultuur) als op KRUISVERBANDEN & RANDVOORWAARDEN.
 2. BRONVERMELDING & FEITELIJKE CITATEN:
    - Verwijs expliciet naar welk(e) document(en) relevant zijn.
    - Geef een concrete, letterlijke passage of cijfer/feit ('citedPassage') uit de gescande stukken die aantoont waarom dit standpunt van toepassing is.
-3. POSITIES VAN DE 8 ANDERE PARTIJEN ('otherParties'):
-   - Geef voor alle 8 partijen ("BGL", "CDA", "D66", "CPB", "VVD", "CU", "STEM", "PRO") een object terug.
-   - Als een passage uit het verkiezingsprogramma van die partij aansluit op dit agendapunt, geef dan het exacte 'matchedPassageId' op en kies 'stance' ("positief", "negatief" of "genuanceerd") met een feitelijke 'explanation'.
-   - Als het verkiezingsprogramma van een partij géén concreet aanknopingspunt heeft voor dit onderwerp, zet 'stance' dan op "geen_standpunt" en 'matchedPassageId' op "".
+${otherPartiesRule3}
 
 GEGEVENS AGENDAPUNT:
 - Titel: "${topic.title}"
 - Categorie: "${topic.category || "Algemeen"}"
-- Vergadering: "${topic.meetingTitle || "Gemeenteraad Steenwijkerland"}" (${topic.meetingDateDisplay || topic.meetingDate})
+- Vergadering: "${topic.meetingTitle || `Gemeenteraad ${municipalityName}`}" (${topic.meetingDateDisplay || topic.meetingDate})
 - Toelichting: "${topic.description || "Geen nadere toelichting verstrekt."}"
 - Aantal bijbehorende documenten: ${documents.length}
 
 GESCANDE VERGADERSTUKKEN EN BIJLAGEN:
 ${docsFormatted.length > 0 ? docsFormatted : "(Geen documenttekst beschikbaar, beoordeel op basis van titel en context)"}
 
-OFFICIEEL VERKIEZINGSPROGRAMMA ONAFHANKELIJK STEENWIJKERLAND (OSL - 10 HOOFDSTUKKEN):
-${getProgrammaContext()}
+OFFICIEEL VERKIEZINGSPROGRAMMA ${partyLabel.toUpperCase()}:
+${applyPartyBrandingToText(getProgrammaContext(), branding)}
 
-OFFICIËLE VERKIEZINGSPROGRAMMA'S 2026-2030 VAN DE 8 ANDERE RAADSPARTIJEN:
-${getOtherPartiesManifestoPromptContext()}
+GECONFIGUREERDE VERKIEZINGSPROGRAMMA'S VAN ANDERE RAADSPARTIJEN (${activeOtherParties.length}):
+${getOtherPartiesManifestoPromptContext(activeOtherParties)}
 
 ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITLEG):
 {
   "primaryStance": "positief" | "negatief" | "gemengd" | "neutraal",
-  "summaryText": "Beknopte politieke fractielijn (2-3 zinnen) voor dit raadsvoorstel vanuit Onafhankelijk Steenwijkerland.",
+  "summaryText": "Beknopte politieke fractielijn (2-3 zinnen) voor dit raadsvoorstel vanuit ${partyName}.",
   "standpunten": [
     {
       "hoofdstukNr": 1-10,
       "standpuntNr": 1-20,
       "standpuntTitel": "Exacte titel van het standpunt",
       "stance": "positief" | "negatief" | "genuanceerd",
-      "explanation": "Waarom Onafhankelijk Steenwijkerland deze positie inneemt op basis van de feiten in de gescande stukken.",
+      "explanation": "Waarom ${partyName} deze positie inneemt op basis van de feiten in de gescande stukken.",
       "relevanceScore": 65-100,
       "sourceDocumentTitles": ["Exacte titel van het document waarin dit naar voren komt"],
       "citedPassage": "Letterlijk citaat of feitelijke passage uit de gescande stukken",
@@ -161,7 +187,7 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
   ],
   "otherParties": [
     {
-      "partyId": "BGL" | "CDA" | "D66" | "CPB" | "VVD" | "CU" | "STEM" | "PRO",
+      "partyId": ${otherPartyIdsQuoted},
       "matchedPassageId": "id_van_passage_of_leeg",
       "stance": "positief" | "negatief" | "genuanceerd" | "geen_standpunt",
       "explanation": "Feitelijke toelichting hoe deze partij er op basis van haar verkiezingsprogramma en de gescande stukken in staat (of vermelding dat het programma hier niets over zegt)."
@@ -209,11 +235,11 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
               hoofdstukTitel: h ? h.titel : `Hoofdstuk ${sp.hoofdstukNr}`,
               standpuntNr: Number(sp.standpuntNr),
               standpuntTitel: st ? st.titel : sp.standpuntTitel || `Standpunt ${sp.standpuntNr}`,
-              standpuntText: st ? st.standpunt : "",
+              standpuntText: st ? applyPartyBrandingToText(st.standpunt, branding) : "",
               stance: (sp.stance === "positief" || sp.stance === "negatief" || sp.stance === "genuanceerd"
                 ? sp.stance
                 : "genuanceerd") as StandpuntStance,
-              explanation: sp.explanation || "",
+              explanation: applyPartyBrandingToText(sp.explanation || "", branding),
               relevanceScore: Number(sp.relevanceScore) || 85,
               sourceDocumentTitles: Array.isArray(sp.sourceDocumentTitles) ? sp.sourceDocumentTitles : [],
               citedPassage: sp.citedPassage || undefined,
@@ -242,8 +268,8 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
             genuanceerdCount: genCount,
             primaryStance: stance,
             summaryText:
-              parsed.summaryText ||
-              `Onafhankelijk Steenwijkerland heeft ${aiMatched.length} relevante partijstandpunten gekoppeld na het doorscannen van de raadsstukken.`,
+              applyPartyBrandingToText(parsed.summaryText || "", branding) ||
+              `${partyName} heeft ${aiMatched.length} relevante partijstandpunten gekoppeld na het doorscannen van de raadsstukken.`,
             keyArguments: aiMatched.map((m) => m.explanation),
           };
 
@@ -252,15 +278,15 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
           );
         }
 
-        // Parse and strictly verify AI otherParties against OTHER_PARTIES_MANIFESTOS
-        if (parsed && Array.isArray(parsed.otherParties) && parsed.otherParties.length > 0) {
-          const fallbackOtherParties = matchOtherPartiesForTopic(topic);
-          aiOtherParties = OTHER_PARTIES_MANIFESTOS.map((party) => {
+        // Parse and strictly verify AI otherParties against active configured manifestos
+        if (activeOtherParties.length > 0 && parsed && Array.isArray(parsed.otherParties) && parsed.otherParties.length > 0) {
+          const fallbackOtherParties = matchOtherPartiesForTopic(topic, activeOtherParties);
+          aiOtherParties = activeOtherParties.map((party) => {
             const aiEntry = parsed.otherParties.find((op: any) => op.partyId === party.partyId);
             if (!aiEntry) {
               return fallbackOtherParties.find((f) => f.partyId === party.partyId)!;
             }
-            const verifiedPassage = party.passages.find((p) => p.id === aiEntry.matchedPassageId);
+            const verifiedPassage = (party.passages || []).find((p) => p.id === aiEntry.matchedPassageId);
             const rawStance = aiEntry.stance as OtherPartyStanceType;
             const validStance: OtherPartyStanceType =
               verifiedPassage && (rawStance === "positief" || rawStance === "negatief" || rawStance === "genuanceerd")
@@ -277,7 +303,7 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
                 explanation:
                   aiEntry.explanation && aiEntry.stance === "geen_standpunt"
                     ? aiEntry.explanation
-                    : `Het verkiezingsprogramma 2026–2030 van ${party.partyName} bevat geen specifiek standpunt of directe passage over dit specifieke onderwerp.`,
+                    : `Het verkiezingsprogramma van ${party.partyName} bevat geen specifiek standpunt of directe passage over dit specifieke onderwerp.`,
                 verbatimQuote: undefined,
                 chapterOrSection: party.programTitle,
                 programPdfUrl: party.programPdfUrl,
@@ -292,7 +318,7 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
               stanceLabel: getOtherPartyStanceLabel(validStance),
               explanation: aiEntry.explanation || verifiedPassage.stanceSummary,
               verbatimQuote: verifiedPassage.verbatimQuote, // Strictly locked to real manifesto quote
-              chapterOrSection: `${party.programTitle} — ${verifiedPassage.chapterOrSection}`,
+              chapterOrSection: `${party.programTitle}${verifiedPassage.chapterOrSection ? ` — ${verifiedPassage.chapterOrSection}` : ""}`,
               programPdfUrl: party.programPdfUrl,
             };
           });
@@ -316,7 +342,7 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
     }
   } else {
     // Deterministic fallback matching
-    const baseline = matchStandpuntenForTopic(topic);
+    const baseline = matchStandpuntenForTopic(topic, branding);
     finalMatched = [...manualEdits];
     for (const bm of baseline.matched) {
       if (!finalMatched.some((m) => m.hoofdstukNr === bm.hoofdstukNr && m.standpuntNr === bm.standpuntNr)) {
@@ -336,10 +362,10 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
   if (finalMatched.length > 0) {
     if (negatiefCount > 0 && positiefCount === 0) {
       primaryStance = "negatief";
-      summaryText = `Onafhankelijk Steenwijkerland staat KRITISCH / NEGATIEF t.a.v. dit onderwerp (${negatiefCount} ${negatiefCount === 1 ? "standpunt" : "standpunten"}).`;
+      summaryText = `${partyName} staat KRITISCH / NEGATIEF t.a.v. dit onderwerp (${negatiefCount} ${negatiefCount === 1 ? "standpunt" : "standpunten"}).`;
     } else if (positiefCount > 0 && negatiefCount === 0) {
       primaryStance = "positief";
-      summaryText = `Onafhankelijk Steenwijkerland staat POSITIEF / VOOR t.a.v. dit onderwerp (${positiefCount} ${positiefCount === 1 ? "standpunt" : "standpunten"}).`;
+      summaryText = `${partyName} staat POSITIEF / VOOR t.a.v. dit onderwerp (${positiefCount} ${positiefCount === 1 ? "standpunt" : "standpunten"}).`;
     } else if (positiefCount > 0 && negatiefCount > 0) {
       primaryStance = "gemengd";
       summaryText = `Gemengde stellingname: ${positiefCount} positief, ${negatiefCount} kritisch/negatief.`;
@@ -363,9 +389,9 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
   };
 
   const finalOtherParties: OtherPartyStanceItem[] =
-    aiOtherParties && aiOtherParties.length === 8
+    aiOtherParties && aiOtherParties.length === activeOtherParties.length
       ? aiOtherParties
-      : matchOtherPartiesForTopic(topic);
+      : matchOtherPartiesForTopic(topic, activeOtherParties);
 
   // Step 4: Map standpoints & other party stances to individual documents
   const enrichedDocuments: CouncilDocument[] = (topic.documents || []).map((doc) => {
@@ -410,7 +436,7 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
       }
     }
 
-    const docOtherParties = matchOtherPartiesForDocument(doc, topic);
+    const docOtherParties = matchOtherPartiesForDocument(doc, topic, activeOtherParties);
 
     return {
       ...doc,
@@ -445,6 +471,6 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
     topic,
     matchedStandpunten: finalMatched,
     summary: finalSummary,
-    message: `Stukken succesvol doorgescand: ${finalMatched.length} partijstandpunt(en) en 8 fractieprogramma's geanalyseerd.`,
+    message: `Stukken succesvol doorgescand: ${finalMatched.length} partijstandpunt(en) en ${activeOtherParties.length} fractieprogramma's geanalyseerd.`,
   };
 }

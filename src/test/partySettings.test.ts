@@ -22,7 +22,10 @@ import {
   getEffectivePartySettings,
   getEffectiveSmtpConfig,
   getEffectiveStripeConfig,
+  getEffectiveOtherPartiesManifestos,
+  getStandpuntBrandingContext,
 } from "../server/partySettingsService.js";
+import { enrichTopicWithStandpunten } from "../lib/standpuntMatcher.js";
 import { createPartySettingsRouter } from "../server/routes/partySettingsRoutes.js";
 import {
   buildHoogeveenWijkenRecords,
@@ -35,6 +38,16 @@ import {
   HOOGEVEEN_NOTUBIZ_PORTAL_URL,
 } from "../server/notubizCouncilAdapter.js";
 import { isAllowedOfficialUrl } from "../server/safeOutboundFetch.js";
+import { issueBuiltinChallenge } from "../server/antiSpamService.js";
+import {
+  generateNewsletterHtml,
+  generateNewsletterText,
+  prepareNewsletterForDispatch,
+} from "../server/newsletterTemplate.js";
+import { buildTicketEmailHtml } from "../server/ticketService.js";
+import { generateVideoThumbnailBothFormats, invalidateVideoThumbnailCache } from "../server/videoThumbnailService.js";
+import { createAuthUsersRouter } from "../server/routes/authUsersRoutes.js";
+import path from "path";
 
 function requestJson(
   baseUrl: string,
@@ -93,6 +106,8 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
 
   let origPublicSettings: any = null;
   let origVaultSecrets: any = null;
+  let origOtherParties: any = null;
+  let origOtherPartiesMeta: any = null;
 
   beforeAll(async () => {
     await initDatabase();
@@ -101,6 +116,8 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
 
     origPublicSettings = getKvValue("partySettings");
     origVaultSecrets = loadVaultKv("partySecrets");
+    origOtherParties = getKvValue("otherPartiesManifestos");
+    origOtherPartiesMeta = getKvValue("otherPartiesManifestosMeta");
 
     const hashedPassword = await bcrypt.hash(adminPassword, 10);
     adminUser = {
@@ -162,6 +179,8 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
       await new Promise<void>((resolve) => server!.close(() => resolve()));
     }
     setKvValue("partySettings", origPublicSettings ?? null);
+    setKvValue("otherPartiesManifestos", origOtherParties ?? null);
+    setKvValue("otherPartiesManifestosMeta", origOtherPartiesMeta ?? null);
     saveVaultKv("partySecrets", origVaultSecrets ?? {});
     deleteVaultItem("users", "admin-party-test");
     deleteVaultItem("users", "member-party-test");
@@ -563,5 +582,379 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     expect(isAllowedOfficialUrl("http://127.0.0.1:3000/api/admin")).toBe(false);
     expect(isAllowedOfficialUrl("https://169.254.169.254/latest/meta-data")).toBe(false);
     expect(isAllowedOfficialUrl("https://evil.example.com/payload.pdf")).toBe(false);
+  });
+
+  it("brands video thumbnails, newsletters, SMTP From header, ticket emails, and forgot-password emails with Echt Hoogeveen (zero OSL leaks)", async () => {
+    // Configure Echt Hoogeveen branding with custom colors, logo & hero background
+    const prevPrimaryDomain = process.env.PRIMARY_DOMAIN;
+    const prevSmtpFrom = process.env.SMTP_FROM;
+    try {
+      process.env.PRIMARY_DOMAIN = "onafhankelijksteenwijkerland.nl";
+      process.env.SMTP_FROM = '"Onafhankelijk Steenwijkerland" <info@onafhankelijksteenwijkerland.nl>';
+
+      const brandRes = await requestJson(baseUrl, "PUT", "/api/admin/party-settings/branding", {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: {
+          partyName: "Echt Hoogeveen",
+          partyShortName: "EH",
+          municipalityName: "Hoogeveen",
+          contactEmail: "info@echthoogeveen.nl",
+          primaryColor: "#1B3B6F",
+          accentColor: "#F59E0B",
+          portalSubtitle: "Ledenportaal Hoogeveen",
+        },
+      });
+      expect(brandRes.status).toBe(200);
+
+      // 1. SMTP From display name must never leak "Onafhankelijk Steenwijkerland" even if vault has bare email or stale OSL display name
+      saveVaultKv("partySecrets", {
+        ...(loadVaultKv("partySecrets") || {}),
+        smtpHost: "smtp.echthoogeveen.nl",
+        smtpUser: "info@echthoogeveen.nl",
+        smtpPass: "Secret123!",
+        smtpFrom: "info@echthoogeveen.nl",
+      });
+      expect(getEffectiveSmtpConfig().from).toBe('"Echt Hoogeveen" <info@echthoogeveen.nl>');
+
+      saveVaultKv("partySecrets", {
+        ...(loadVaultKv("partySecrets") || {}),
+        smtpFrom: '"Onafhankelijk Steenwijkerland" <info@echthoogeveen.nl>',
+      });
+      expect(getEffectiveSmtpConfig().from).toBe('"Echt Hoogeveen" <info@echthoogeveen.nl>');
+
+      // 2. Newsletter HTML, text & CID dispatch package must use Echt Hoogeveen and NEVER attach OSL hero-banner.jpg
+      const nlData = {
+        subject: "Update uit Hoogeveen",
+        bannerUrl: "/assets/hero-banner.jpg", // stale OSL banner should be ignored for non-OSL party
+        introTitle: "Beste inwoner van Hoogeveen,",
+        introText: "Nieuws van de fractie.",
+        items: [],
+      };
+      const publicDir = path.join(process.cwd(), "public");
+      const dispatch = prepareNewsletterForDispatch(
+        nlData,
+        "lezer@echthoogeveen.nl",
+        "https://echthoogeveen.nl",
+        "tok123",
+        publicDir
+      );
+      expect(dispatch.html).toContain("Echt Hoogeveen");
+      expect(dispatch.html).toContain("#1B3B6F");
+      expect(dispatch.html).not.toContain("Onafhankelijk Steenwijkerland");
+      expect(dispatch.html).not.toContain("onafhankelijksteenwijkerland.nl");
+      expect(dispatch.html).not.toContain("hero-banner.jpg");
+      expect(dispatch.attachments.some((a) => a.filename.includes("hero-banner"))).toBe(false);
+      expect(dispatch.text).toContain("ECHT HOOGEVEEN");
+      expect(dispatch.text).not.toContain("Onafhankelijk Steenwijkerland");
+
+      const nlHtmlDirect = generateNewsletterHtml(nlData, "lezer@echthoogeveen.nl", "https://echthoogeveen.nl", "tok123");
+      const nlTextDirect = generateNewsletterText(nlData, "lezer@echthoogeveen.nl", "https://echthoogeveen.nl", "tok123");
+      expect(nlHtmlDirect).not.toContain("Onafhankelijk Steenwijkerland");
+      expect(nlTextDirect).not.toContain("Onafhankelijk Steenwijkerland");
+
+      // 3. Ticket email HTML must use Echt Hoogeveen colors, contact email, and domain
+      const ticketHtml = buildTicketEmailHtml({
+        ticket: {
+          id: "t1",
+          ticketCode: "EH-2026-01",
+          eventId: "e1",
+          eventTitle: "Inwonersavond Hoogeveen",
+          eventDate: "2026-06-15",
+          fullName: "Jan Jansen",
+          email: "jan@echthoogeveen.nl",
+          isMember: true,
+          registeredAt: new Date().toISOString(),
+          price: 0,
+          paid: true,
+          status: "active",
+        },
+        event: {
+          title: "Inwonersavond Hoogeveen",
+          date: "2026-06-15",
+          startTime: "19:30",
+          address: "Raadhuisplein 1, Hoogeveen",
+        },
+        isLocationReleased: true,
+        releaseDate: new Date(),
+        origin: "https://echthoogeveen.nl",
+        qrCodeCidOrDataUrl: "cid:qr@echthoogeveen.nl",
+      });
+      expect(ticketHtml).toContain("Echt Hoogeveen (EH)");
+      expect(ticketHtml).toContain("info@echthoogeveen.nl");
+      expect(ticketHtml).toContain("echthoogeveen.nl");
+      expect(ticketHtml).toContain("#1B3B6F");
+      expect(ticketHtml).not.toContain("Onafhankelijk Steenwijkerland");
+      expect(ticketHtml).not.toContain("onafhankelijksteenwijkerland.nl");
+      expect(ticketHtml).not.toContain("markt-steenwijk");
+
+      // 4. Video thumbnail generation succeeds cleanly for Echt Hoogeveen without OSL fallback crashes
+      invalidateVideoThumbnailCache("eh-test-vid");
+      const thumbRes = await generateVideoThumbnailBothFormats(
+        {
+          id: "eh-test-vid",
+          title: "Debat over woningbouw in Hollandscheveld",
+          category: "Raadsdebat",
+          wijkSlug: "hollandscheveld",
+        },
+        {
+          fractieleden: [{ id: "eh-1", name: "Klaas de Vries", role: "Fractievoorzitter" }],
+          wijken: buildHoogeveenWijkenRecords(),
+        }
+      );
+      expect(thumbRes.jpgBuffer.length).toBeGreaterThan(5000);
+      expect(thumbRes.webpBuffer.length).toBeGreaterThan(3000);
+
+      // 5. Forgot-password email must use Echt Hoogeveen & live domain, ignoring stale PRIMARY_DOMAIN=onafhankelijksteenwijkerland.nl
+      const sentEmails: Array<{ to: string; subject: string; html: string; text?: string }> = [];
+      const authApp = express();
+      authApp.use(express.json());
+      authApp.use(
+        createAuthUsersRouter({
+          getDb: () => mockDb,
+          saveDb: () => {},
+          jwtSecret: testJwtSecret,
+          loginLimiter: (_req: any, _res: any, next: any) => next(),
+          registerLimiter: (_req: any, _res: any, next: any) => next(),
+          forgotPasswordLimiter: (_req: any, _res: any, next: any) => next(),
+          requireAuth: (_req: any, _res: any, next: any) => next(),
+          requireAdmin: (_req: any, _res: any, next: any) => next(),
+          requireTreasurerOrAdmin: (_req: any, _res: any, next: any) => next(),
+          requireSecretaryOrAdmin: (_req: any, _res: any, next: any) => next(),
+          requireBoardOrAdmin: (_req: any, _res: any, next: any) => next(),
+          requireKeyUserOrAdmin: (_req: any, _res: any, next: any) => next(),
+          requireNewsletterEnabled: (_req: any, _res: any, next: any) => next(),
+          getSafeUserWithMembership: (u: any) => u,
+          getStripe: () => null,
+          resolveRequestOrigin: () => "https://echthoogeveen.nl",
+          sendTransactionalEmail: async (to: string, subject: string, html: string, text?: string) => {
+            sentEmails.push({ to, subject, html, text });
+            return { success: true, messageId: "reset-msg-1" };
+          },
+          getEmailTransporter: () => ({}),
+          upload: { single: () => (_req: any, _res: any, next: any) => next() },
+          mirrorUploadToDist: () => {},
+        } as any)
+      );
+
+      let authServer: http.Server | null = null;
+      const authBaseUrl = await new Promise<string>((resolve) => {
+        authServer = authApp.listen(0, "127.0.0.1", () => {
+          const addr = authServer!.address() as any;
+          resolve(`http://127.0.0.1:${addr.port}`);
+        });
+      });
+
+      try {
+        const challenge = issueBuiltinChallenge("127.0.0.1");
+        const payload = JSON.parse(Buffer.from(challenge.split(".")[0], "base64url").toString("utf8"));
+        const prefix = "0".repeat(payload.diff);
+        let solution = 0;
+        while (!crypto.createHash("sha256").update(`${challenge}:${solution}`).digest("hex").startsWith(prefix)) {
+          solution += 1;
+        }
+        const captchaToken = `bw:1:${challenge}:${solution}`;
+
+        const forgotRes = await requestJson(authBaseUrl, "POST", "/api/auth/forgot-password", {
+          body: {
+            email: "lid@echthoogeveen.nl",
+            captchaToken,
+            formStartedAt: Date.now() - 5000,
+          },
+        });
+        expect(forgotRes.status).toBe(200);
+        expect(sentEmails).toHaveLength(1);
+        expect(sentEmails[0].subject).toBe("Wachtwoord opnieuw instellen - Echt Hoogeveen (EH)");
+        expect(sentEmails[0].html).toContain("Echt Hoogeveen");
+        expect(sentEmails[0].html).toContain("echthoogeveen.nl");
+        expect(sentEmails[0].html).toContain("info@echthoogeveen.nl");
+        expect(sentEmails[0].html).toContain("#1B3B6F");
+        expect(sentEmails[0].html).not.toContain("Onafhankelijk Steenwijkerland");
+        expect(sentEmails[0].html).not.toContain("onafhankelijksteenwijkerland.nl");
+        expect(sentEmails[0].text).toContain("Echt Hoogeveen (EH)");
+        expect(sentEmails[0].text).not.toContain("Onafhankelijk Steenwijkerland");
+      } finally {
+        if (authServer) {
+          await new Promise<void>((resolve) => authServer!.close(() => resolve()));
+        }
+      }
+    } finally {
+      if (prevPrimaryDomain === undefined) delete process.env.PRIMARY_DOMAIN;
+      else process.env.PRIMARY_DOMAIN = prevPrimaryDomain;
+      if (prevSmtpFrom === undefined) delete process.env.SMTP_FROM;
+      else process.env.SMTP_FROM = prevSmtpFrom;
+    }
+  });
+
+  it("rebrands council standpunten & fractielijn dynamically and allows configuring local council parties & passages without leaking Steenwijkerland parties", async () => {
+    // Ensure we start from clean non-custom otherParties KV under Echt Hoogeveen branding
+    setKvValue("otherPartiesManifestos", null);
+    setKvValue("otherPartiesManifestosMeta", null);
+
+    // Seed a council topic that still has legacy OSL text + 1 manual standpoint + 1 document
+    mockDb.councilAgendaTopics = [
+      {
+        id: "notubiz-hoogeveen-test-1",
+        title: "Woningbouw en participatie bij herontwikkeling Hollandscheveld",
+        description: "Voorstel voor woningbouw en betrokkenheid van dorps- en wijkraden.",
+        meetingTitle: "Raadsavond Hoogeveen",
+        meetingDate: "2026-06-18",
+        category: "Oordeelvorming - bespreekstukken",
+        source: "notubiz",
+        documents: [
+          {
+            id: "nbdoc-101",
+            title: "Raadsvoorstel Woningbouw en Participatie Hollandscheveld",
+            url: "https://api.notubiz.nl/document/101/1",
+          },
+        ],
+        matchedStandpunten: [
+          {
+            id: "auto-1",
+            hoofdstukNr: 1,
+            hoofdstukTitel: "Bestuur & Participatie",
+            standpuntNr: 1,
+            standpuntTitel: "Volwaardige inspraak",
+            standpuntText: "Inspraak voor inwoners.",
+            stance: "genuanceerd",
+            explanation:
+              "Onafhankelijk Steenwijkerland (OSL) eist dat omwonenden en de betrokken dorps- of wijkraden vroegtijdig en volwaardig worden betrokken bij de besluitvorming.",
+            relevanceScore: 80,
+            matchedKeywords: ["participatie"],
+            manuallyAdjusted: false,
+          },
+          {
+            id: "manual-1",
+            hoofdstukNr: 2,
+            hoofdstukTitel: "Wonen",
+            standpuntNr: 3,
+            standpuntTitel: "Handmatige fractienotitie",
+            standpuntText: "Wonen tekst",
+            stance: "positief",
+            explanation: "Eigen handmatige notitie over Onafhankelijk Steenwijkerland blijft onaangetast.",
+            relevanceScore: 100,
+            matchedKeywords: ["Handmatig gekoppeld"],
+            manuallyAdjusted: true,
+          },
+        ],
+        standpuntSummary: {
+          total: 2,
+          positiefCount: 1,
+          negatiefCount: 0,
+          genuanceerdCount: 1,
+          primaryStance: "gemengd",
+          summaryText:
+            "Onafhankelijk Steenwijkerland herkent zowel positieve elementen als kritische aandachtspunten.",
+        },
+        otherPartiesStances: [
+          {
+            partyId: "BGL",
+            partyName: "BGL",
+            partyFullName: "BuitenGewoon Leefbaar (BGL)",
+            stance: "positief",
+            stanceLabel: "Waarschijnlijk voor",
+            explanation: "Oude Steenwijkerland BGL passage",
+          },
+        ],
+      },
+    ];
+
+    // 1. Under Echt Hoogeveen branding with no custom otherParties yet:
+    // - effective other parties must be [] (zero Steenwijkerland BGL/CPB/STEM/PRO leak)
+    expect(getEffectiveOtherPartiesManifestos()).toEqual([]);
+
+    const rebranded = enrichTopicWithStandpunten(mockDb.councilAgendaTopics[0], {
+      branding: getStandpuntBrandingContext(),
+      otherPartiesManifestos: getEffectiveOtherPartiesManifestos(),
+    });
+    expect(rebranded.matchedStandpunten?.[0].explanation).toContain("Echt Hoogeveen (EH)");
+    expect(rebranded.matchedStandpunten?.[0].explanation).not.toContain("Onafhankelijk Steenwijkerland");
+    // Manually adjusted entry must stay untouched
+    expect(rebranded.matchedStandpunten?.[1].explanation).toContain("Eigen handmatige notitie");
+    expect(rebranded.standpuntSummary?.summaryText).toContain("Echt Hoogeveen");
+    expect(rebranded.standpuntSummary?.summaryText).not.toContain("Onafhankelijk Steenwijkerland");
+    // Stale BGL stance must be purged because configured Hoogeveen list is empty
+    expect(rebranded.otherPartiesStances).toEqual([]);
+    expect(rebranded.documents[0].otherPartiesStances).toEqual([]);
+
+    // 2. Load Hoogeveen preset via admin API and verify all topics + documents are retroactively updated
+    const presetRes = await requestJson(baseUrl, "POST", "/api/admin/party-settings/other-parties/preset", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: { preset: "hoogeveen" },
+    });
+    expect(presetRes.status).toBe(200);
+    expect(presetRes.json?.success).toBe(true);
+    expect(presetRes.json?.manifestos?.length).toBe(9);
+    expect(presetRes.json?.topicsUpdated).toBe(1);
+
+    const updatedTopicAfterPreset = mockDb.councilAgendaTopics[0];
+    expect(updatedTopicAfterPreset.otherPartiesStances).toHaveLength(9);
+    expect(updatedTopicAfterPreset.otherPartiesStances.some((p: any) => p.partyId === "GBH")).toBe(true);
+    expect(updatedTopicAfterPreset.otherPartiesStances.some((p: any) => p.partyId === "BGL")).toBe(false);
+    expect(updatedTopicAfterPreset.documents[0].otherPartiesStances).toHaveLength(9);
+
+    // 3. Save custom local parties & passages via PUT /api/admin/party-settings/other-parties
+    const customPutRes = await requestJson(baseUrl, "PUT", "/api/admin/party-settings/other-parties", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: {
+        manifestos: [
+          {
+            partyId: "GBH",
+            partyName: "Gemeentebelangen Hoogeveen",
+            partyFullName: "Gemeentebelangen Hoogeveen",
+            programTitle: "Hoogeveen Vooruit 2026-2030",
+            programPdfUrl: "/uploads/party-programs/gbh-2026.pdf",
+            generalProfile: "Lokale partij in Hoogeveen.",
+            passages: [
+              {
+                id: "gbh_custom_wonen",
+                domain: "wonen",
+                chapterOrSection: "Hoofdstuk Wonen (p. 4)",
+                keywords: ["woningbouw", "hollandscheveld", "participatie"],
+                defaultStance: "positief",
+                stanceSummary: "GBH steunt woningbouw in de dorpen rond Hoogeveen met sterke dorpsbetrokkenheid.",
+                verbatimQuote: "In elk dorp rond Hoogeveen bouwen we voor starters en senioren.",
+              },
+            ],
+          },
+          {
+            partyId: "CU_HGV",
+            partyName: "ChristenUnie Hoogeveen",
+            partyFullName: "ChristenUnie Hoogeveen",
+            programTitle: "Samen Hoogeveen 2026-2030",
+            programPdfUrl: "",
+            generalProfile: "Lokale ChristenUnie fractie.",
+            passages: [],
+          },
+        ],
+      },
+    });
+    expect(customPutRes.status).toBe(200);
+    expect(customPutRes.json?.manifestos).toHaveLength(2);
+
+    // Member endpoint returns the 2 configured Hoogeveen parties
+    const memberGetRes = await requestJson(baseUrl, "GET", "/api/party-settings/other-parties", {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    });
+    expect(memberGetRes.status).toBe(200);
+    expect(memberGetRes.json?.manifestos).toHaveLength(2);
+    expect(memberGetRes.json?.manifestos[0].partyName).toBe("Gemeentebelangen Hoogeveen");
+
+    // Topic & document stances now match the 2 custom Hoogeveen parties with our exact passage
+    const updatedTopicCustom = mockDb.councilAgendaTopics[0];
+    expect(updatedTopicCustom.otherPartiesStances).toHaveLength(2);
+    expect(updatedTopicCustom.otherPartiesStances[0].partyId).toBe("GBH");
+    expect(updatedTopicCustom.otherPartiesStances[0].stance).toBe("positief");
+    expect(updatedTopicCustom.otherPartiesStances[0].verbatimQuote).toContain("elk dorp rond Hoogeveen");
+    expect(updatedTopicCustom.otherPartiesStances[1].stance).toBe("geen_standpunt");
+    expect(updatedTopicCustom.documents[0].otherPartiesStances).toHaveLength(2);
+
+    // 4. Verify default OSL deployment still preserves all 8 Steenwijkerland parties when no custom list is saved
+    setKvValue("partySettings", null);
+    setKvValue("otherPartiesManifestos", null);
+    setKvValue("otherPartiesManifestosMeta", null);
+    const oslManifestos = getEffectiveOtherPartiesManifestos();
+    expect(oslManifestos).toHaveLength(8);
+    expect(oslManifestos.some((m) => m.partyId === "BGL")).toBe(true);
+    expect(oslManifestos.some((m) => m.partyId === "PRO")).toBe(true);
   });
 });

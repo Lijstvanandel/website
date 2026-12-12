@@ -660,13 +660,255 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
 ];
 
 /**
- * Compact context string of all 8 other parties' manifestos for Gemini AI prompts
+ * Starter preset for Gemeente Hoogeveen council factions.
+ * Admins can edit, add, remove parties and replace passages with the exact local 2026–2030 election manifestos and PDFs in Partij-instellingen.
  */
-export function getOtherPartiesManifestoPromptContext(): string {
+export const HOOGEVEEN_OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
+  {
+    partyId: "GBH",
+    partyName: "Gemeentebelangen",
+    partyFullName: "Gemeentebelangen Hoogeveen e.o.",
+    programTitle: "Verkiezingsprogramma Gemeentebelangen Hoogeveen (pas aan met actueel programma)",
+    programPdfUrl: "",
+    generalProfile: "Lokale partij in Hoogeveen met nadruk op leefbare dorpen en wijken, bereikbaarheid, lokaal ondernemerschap en betaalbare woonlasten.",
+    passages: [
+      {
+        id: "gbh_wonen",
+        domain: "wonen",
+        chapterOrSection: "Wonen & Leefbare Dorpen",
+        keywords: ["wonen", "woningbouw", "starters", "senioren", "omgevingsplan", "bestemmingsplan", "nieuwbouw", "huurwoningen", "koopwoningen"],
+        defaultStance: "positief",
+        stanceSummary: "Gemeentebelangen zet in op bouwen naar behoefte in zowel Hoogeveen-stad als de buitendorpen voor starters en senioren.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van Gemeentebelangen Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Hoe beoordeelt Gemeentebelangen in dit voorstel de concrete bouwmogelijkheden voor eigen inwoners in de dorpen en wijken van Hoogeveen?"
+      },
+      {
+        id: "gbh_bestuur_financien",
+        domain: "bestuur_financien",
+        chapterOrSection: "Financiën, Lasten & Participatie",
+        keywords: ["begroting", "voorjaarsnota", "kadernota", "jaarrekening", "ozb", "belasting", "heffing", "leges", "participatie", "dorpsbelang", "wijkraad"],
+        defaultStance: "genuanceerd",
+        stanceSummary: "Gemeentebelangen bewaakt beheersbare gemeentelijke lasten en vroegtijdige betrokkenheid van inwoners en dorps- en wijkraden.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van Gemeentebelangen Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Welke harde waarborgen vraagt Gemeentebelangen bij dit agendapunt voor beheersbare lasten en inwonersparticipatie?"
+      }
+    ]
+  },
+  {
+    partyId: "CDA",
+    partyName: "CDA",
+    partyFullName: "CDA Hoogeveen",
+    programTitle: "Verkiezingsprogramma CDA Hoogeveen (pas aan met actueel programma)",
+    programPdfUrl: "",
+    generalProfile: "Christendemocratische fractie in Hoogeveen; focus op noaberschap, gezinnen, dorpen, agrarische sector, MKB en degelijke financiën.",
+    passages: [
+      {
+        id: "cda_hgv_wonen",
+        domain: "wonen",
+        chapterOrSection: "Wonen, Gezin & Dorpen",
+        keywords: ["wonen", "woningbouw", "starters", "senioren", "mantelzorgwoning", "erfdelen", "omgevingsplan", "bestemmingsplan"],
+        defaultStance: "positief",
+        stanceSummary: "CDA Hoogeveen steunt betaalbare woningbouw voor gezinnen, starters en senioren in stad en buitendorpen.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van CDA Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Biedt dit voorstel volgens het CDA voldoende ruimte voor maatwerk in de dorpen en passende woningen voor starters en senioren?"
+      },
+      {
+        id: "cda_hgv_sociaal",
+        domain: "sociaal",
+        chapterOrSection: "Zorg, Verenigingsleven & Noaberschap",
+        keywords: ["zorg", "wmo", "jeugdzorg", "jeugdhulp", "mantelzorg", "vrijwilligers", "sport", "sportvereniging", "dorpshuis", "sociaal domein"],
+        defaultStance: "positief",
+        stanceSummary: "CDA Hoogeveen zet in op ondersteuning van mantelzorgers, vrijwilligers, sportclubs en zorg dicht bij huis.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van CDA Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Hoe borgt dit voorstel volgens het CDA dat mantelzorgers en lokale verenigingen worden ontlast in plaats van extra belast?"
+      }
+    ]
+  },
+  {
+    partyId: "CU",
+    partyName: "ChristenUnie",
+    partyFullName: "ChristenUnie Hoogeveen",
+    programTitle: "Verkiezingsprogramma ChristenUnie Hoogeveen (pas aan met actueel programma)",
+    programPdfUrl: "",
+    generalProfile: "Christelijk-sociale partij in Hoogeveen met nadruk op omzien naar kwetsbaren, armoedebestrijding, rentmeesterschap en gezinsbeleid.",
+    passages: [
+      {
+        id: "cu_hgv_sociaal",
+        domain: "sociaal",
+        chapterOrSection: "Omzien naar Elkaar & Sociaal Domein",
+        keywords: ["zorg", "wmo", "jeugdzorg", "jeugdhulp", "armoede", "schuldhulpverlening", "participatiewet", "mantelzorg", "sociaal domein"],
+        defaultStance: "positief",
+        stanceSummary: "ChristenUnie Hoogeveen stelt menselijke maat in de zorg, armoedebestrijding en ondersteuning van kwetsbare gezinnen voorop.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van ChristenUnie Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Voldoet dit voorstel volgens de ChristenUnie aan de menselijke maat en de bescherming van inwoners met een smalle beurs?"
+      },
+      {
+        id: "cu_hgv_energie",
+        domain: "energie",
+        chapterOrSection: "Rentmeesterschap, Klimaat & Natuur",
+        keywords: ["energie", "duurzaamheid", "zonnepanelen", "warmtetransitie", "isolatie", "natuur", "biodiversiteit", "klimaat"],
+        defaultStance: "positief",
+        stanceSummary: "ChristenUnie Hoogeveen kiest vanuit rentmeesterschap voor energiebesparing, isolatie en eerlijke verduurzaming met draagvlak.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van ChristenUnie Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Hoe weegt de ChristenUnie in dit voorstel de balans tussen verduurzaming en betaalbaarheid voor huishoudens?"
+      }
+    ]
+  },
+  {
+    partyId: "VVD",
+    partyName: "VVD",
+    partyFullName: "VVD Hoogeveen",
+    programTitle: "Verkiezingsprogramma VVD Hoogeveen (pas aan met actueel programma)",
+    programPdfUrl: "",
+    generalProfile: "Liberale partij in Hoogeveen met focus op lage lokale lasten, sterk ondernemersklimaat, veiligheid, bereikbaarheid en degelijke financiën.",
+    passages: [
+      {
+        id: "vvd_hgv_economie",
+        domain: "economie",
+        chapterOrSection: "Economie, Ondernemen & Bereikbaarheid",
+        keywords: ["economie", "ondernemers", "mkb", "bedrijventerrein", "centrum", "winkeliers", "horeca", "parkeren", "verkeer", "mobiliteit"],
+        defaultStance: "positief",
+        stanceSummary: "VVD Hoogeveen steunt ruimte voor ondernemers, minder regeldruk, sterke bedrijventerreinen en goede autobereikbaarheid.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van VVD Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Ziet de VVD in dit voorstel voldoende ruimte voor lokale ondernemers zonder onnodige regeldruk of lastenverzwaring?"
+      },
+      {
+        id: "vvd_hgv_financien",
+        domain: "bestuur_financien",
+        chapterOrSection: "Lage Lasten, Veiligheid & Handhaving",
+        keywords: ["begroting", "voorjaarsnota", "kadernota", "ozb", "belasting", "heffing", "leges", "veiligheid", "handhaving", "boa"],
+        defaultStance: "genuanceerd",
+        stanceSummary: "VVD Hoogeveen wil de OZB en lokale lasten laag houden en kiest voor zichtbare veiligheid en handhaving.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van VVD Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Hoe toetst de VVD de financiële dekking en doelmatigheid van dit voorstel aan haar belofte om lokale lasten laag te houden?"
+      }
+    ]
+  },
+  {
+    partyId: "PVDA",
+    partyName: "PvdA",
+    partyFullName: "PvdA Hoogeveen",
+    programTitle: "Verkiezingsprogramma PvdA Hoogeveen (pas aan met actueel programma)",
+    programPdfUrl: "",
+    generalProfile: "Sociaaldemocratische partij in Hoogeveen; focus op betaalbare sociale woningbouw, bestaanszekerheid, werk & inkomen en sterke publieke voorzieningen.",
+    passages: [
+      {
+        id: "pvda_hgv_wonen",
+        domain: "wonen",
+        chapterOrSection: "Betaalbaar Wonen & Sociale Huur",
+        keywords: ["wonen", "woningbouw", "sociale huur", "middenhuur", "volkshuisvesting", "starters", "huurwoningen"],
+        defaultStance: "positief",
+        stanceSummary: "PvdA Hoogeveen zet in op een stevig aandeel sociale huur en betaalbare woningen in nieuwe bouwprojecten.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van PvdA Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Bevat dit voorstel volgens de PvdA voldoende afdwingbare afspraken voor sociale huur en betaalbaarheid?"
+      },
+      {
+        id: "pvda_hgv_sociaal",
+        domain: "sociaal",
+        chapterOrSection: "Bestaanszekerheid, Werk & Zorg",
+        keywords: ["armoede", "participatiewet", "werk", "zorg", "wmo", "jeugdzorg", "sociaal domein", "cultuur", "onderwijs"],
+        defaultStance: "positief",
+        stanceSummary: "PvdA Hoogeveen wil investeren in armoedebestrijding, toegankelijke zorg en publieke voorzieningen voor alle inwoners.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van PvdA Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Hoe borgt dit voorstel volgens de PvdA dat inwoners met een laag inkomen er niet op achteruitgaan?"
+      }
+    ]
+  },
+  {
+    partyId: "GL",
+    partyName: "GroenLinks",
+    partyFullName: "GroenLinks Hoogeveen",
+    programTitle: "Verkiezingsprogramma GroenLinks Hoogeveen (pas aan met actueel programma)",
+    programPdfUrl: "",
+    generalProfile: "Groene en sociale fractie in Hoogeveen met nadruk op klimaat, biodiversiteit, duurzame mobiliteit en inclusieve samenleving.",
+    passages: [
+      {
+        id: "gl_hgv_energie",
+        domain: "energie",
+        chapterOrSection: "Klimaat, Energie & Groen",
+        keywords: ["energie", "duurzaamheid", "klimaat", "biodiversiteit", "natuur", "groen", "zonnepanelen", "windenergie", "warmtetransitie", "fietspad", "ov"],
+        defaultStance: "positief",
+        stanceSummary: "GroenLinks Hoogeveen pleit voor versnelling van klimaatbeleid, vergroening van wijken en prioriteit voor fiets en OV.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van GroenLinks Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Gaat dit voorstel op het gebied van klimaat, groen en biodiversiteit ver genoeg voor GroenLinks?"
+      }
+    ]
+  },
+  {
+    partyId: "D66",
+    partyName: "D66",
+    partyFullName: "D66 Hoogeveen",
+    programTitle: "Verkiezingsprogramma D66 Hoogeveen (pas aan met actueel programma)",
+    programPdfUrl: "",
+    generalProfile: "Sociaal-liberale fractie in Hoogeveen met focus op onderwijs, cultuur, democratische vernieuwing, duurzaamheid en woningbouw.",
+    passages: [
+      {
+        id: "d66_hgv_wonen_cultuur",
+        domain: "cultuur",
+        chapterOrSection: "Onderwijs, Cultuur, Wonen & Democratie",
+        keywords: ["onderwijs", "scholen", "cultuur", "bibliotheek", "theater", "participatie", "woningbouw", "wonen", "duurzaamheid"],
+        defaultStance: "positief",
+        stanceSummary: "D66 Hoogeveen investeert in goed onderwijs, cultuur, burgerparticipatie en duurzaam versneld bouwen.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van D66 Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Sluit dit voorstel volgens D66 voldoende aan bij de ambities voor onderwijs, cultuur en duurzaamheid in Hoogeveen?"
+      }
+    ]
+  },
+  {
+    partyId: "SP",
+    partyName: "SP",
+    partyFullName: "SP Hoogeveen",
+    programTitle: "Verkiezingsprogramma SP Hoogeveen (pas aan met actueel programma)",
+    programPdfUrl: "",
+    generalProfile: "Socialistische fractie in Hoogeveen gericht op betaalbare huur, aanpak van armoede, publieke zorg en zeggenschap van wijkbewoners.",
+    passages: [
+      {
+        id: "sp_hgv_sociaal_wonen",
+        domain: "sociaal",
+        chapterOrSection: "Wonen, Zorg & Bestaanszekerheid",
+        keywords: ["sociale huur", "wonen", "woningbouw", "armoede", "zorg", "wmo", "jeugdzorg", "participatiewet", "ozb", "heffing"],
+        defaultStance: "genuanceerd",
+        stanceSummary: "SP Hoogeveen toetst voorstellen kritisch op betaalbaarheid voor gewone inwoners, sociale woningbouw en zeggenschap in de buurt.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van SP Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Hoe beoordeelt de SP de gevolgen van dit besluit voor huurders en huishoudens met lagere inkomens?"
+      }
+    ]
+  },
+  {
+    partyId: "SGP",
+    partyName: "SGP",
+    partyFullName: "SGP Hoogeveen",
+    programTitle: "Verkiezingsprogramma SGP Hoogeveen (pas aan met actueel programma)",
+    programPdfUrl: "",
+    generalProfile: "Staatkundig Gereformeerde fractie met nadruk op degelijk financieel bestuur, zondagsrust, gezins- en landbouwbeleid en veiligheid.",
+    passages: [
+      {
+        id: "sgp_hgv_bestuur",
+        domain: "bestuur_financien",
+        chapterOrSection: "Financiën, Veiligheid & Buitengebied",
+        keywords: ["begroting", "financiën", "ozb", "belasting", "landbouw", "boeren", "agrarisch", "veiligheid", "handhaving", "evenement"],
+        defaultStance: "genuanceerd",
+        stanceSummary: "SGP Hoogeveen staat voor zuinig financieel beleid, bescherming van het buitengebied en de agrarische sector, en duidelijke kaders.",
+        verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van SGP Hoogeveen in via Partij-instellingen.",
+        controlQuestionTemplate: "Voldoet dit voorstel volgens de SGP aan degelijk financieel rentmeesterschap en de belangen van het buitengebied?"
+      }
+    ]
+  }
+];
+
+/**
+ * Compact context string of configured other parties' manifestos for Gemini AI prompts
+ */
+export function getOtherPartiesManifestoPromptContext(
+  manifestos: OtherPartyManifesto[] = OTHER_PARTIES_MANIFESTOS
+): string {
+  if (!Array.isArray(manifestos) || manifestos.length === 0) {
+    return "(Geen verkiezingsprogramma's van andere raadsfracties geconfigureerd.)";
+  }
   const lines: string[] = [];
-  for (const party of OTHER_PARTIES_MANIFESTOS) {
-    lines.push(`\n=== PARTIJ: ${party.partyName} (${party.partyFullName}) — "${party.programTitle}" ===`);
-    for (const p of party.passages) {
+  for (const party of manifestos) {
+    lines.push(`\n=== PARTIJ: ${party.partyName} (${party.partyFullName}) [ID: ${party.partyId}] — "${party.programTitle}" ===`);
+    for (const p of party.passages || []) {
       lines.push(
         `- [${p.id}] (${p.chapterOrSection}) Standpunt (${p.defaultStance}): ${p.stanceSummary}\n  Letterlijk citaat: "${p.verbatimQuote}"`
       );

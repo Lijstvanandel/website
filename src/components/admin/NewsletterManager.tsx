@@ -65,28 +65,29 @@ export interface NewsletterData {
   footerNote?: string;
 }
 
-const DEFAULT_BANNER = "/assets/hero-banner.jpg";
-
 interface NewsletterManagerProps {
   token?: string | null;
 }
 
 export default function NewsletterManager({ token: propToken }: NewsletterManagerProps) {
   const { token: authContextToken } = useAuth();
-  const { settings: party } = usePartySettings();
+  const { settings: party, loading: partyLoading, isDefaultOsl } = usePartySettings();
   const token = propToken || authContextToken || (typeof window !== "undefined" ? localStorage.getItem("auth_token") : "") || "";
+
+  const defaultBanner = (party.heroBackgroundUrl || "").trim() || (isDefaultOsl ? "/assets/hero-banner.jpg" : "");
 
   const getAuthHeaders = useCallback(() => {
     return apiGetAuthHeaders({ "Content-Type": "application/json" });
   }, []);
 
   const [activeTab, setActiveTab] = useState<"compose" | "preview" | "history" | "subscribers">("compose");
+  const [hasEditedDraft, setHasEditedDraft] = useState(false);
 
   // Newsletter Draft State
   const [newsletter, setNewsletter] = useState<NewsletterData>(() => ({
     subject: `Fractie-update ${party.partyName}: Belangrijke besluiten ${party.municipalityName}`,
     preheader: "Lees het laatste nieuws, onze nieuwste video's en komende fractiebijeenkomsten.",
-    bannerUrl: party.heroImageUrl || DEFAULT_BANNER,
+    bannerUrl: defaultBanner,
     introTitle: `Beste inwoner van ${party.municipalityName},`,
     introText: `Hierbij ontvangt u onze nieuwste nieuwsbrief. Als ${party.partyName} blijven we ons inzetten voor nuchter lokaal bestuur, leefbare wijken en dorpen, en betrokkenheid in ${party.municipalityName}. Hieronder vindt u een overzicht van onze recente activiteiten en standpunten.`,
     ctaButtonText: "Steun onze fractie met een donatie",
@@ -94,6 +95,19 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
     ctaButtonColor: party.accentColor || "#EAB308",
     items: [],
   }));
+
+  // Keep fresh draft aligned once party settings finish loading from /api/party-settings/public
+  useEffect(() => {
+    if (partyLoading || hasEditedDraft) return;
+    setNewsletter((prev) => ({
+      ...prev,
+      subject: `Fractie-update ${party.partyName}: Belangrijke besluiten ${party.municipalityName}`,
+      bannerUrl: defaultBanner,
+      introTitle: `Beste inwoner van ${party.municipalityName},`,
+      introText: `Hierbij ontvangt u onze nieuwste nieuwsbrief. Als ${party.partyName} blijven we ons inzetten voor nuchter lokaal bestuur, leefbare wijken en dorpen, en betrokkenheid in ${party.municipalityName}. Hieronder vindt u een overzicht van onze recente activiteiten en standpunten.`,
+      ctaButtonColor: party.accentColor || "#EAB308",
+    }));
+  }, [partyLoading, hasEditedDraft, party.partyName, party.municipalityName, party.accentColor, defaultBanner]);
 
   // Data sources from the website
   const [newsList, setNewsList] = useState<any[]>([]);
@@ -208,7 +222,8 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
 
   // Content Selection Handlers
   const handleAddNewsItem = (news: any) => {
-    const thumb = news.thumbnailUrl || news.headerUrl || news.image || news.imageUrl || "/assets/news-kopwijzer.jpg";
+    setHasEditedDraft(true);
+    const thumb = news.thumbnailUrl || news.headerUrl || news.image || news.imageUrl || defaultBanner;
     const newItem: NewsletterItem = {
       id: `item-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       type: "news",
@@ -219,7 +234,7 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
       imageUrl: thumb,
       buttonText: "Lees het hele artikel",
       buttonUrl: `/nieuws/${news.slug || news.id}`,
-      buttonColor: "#EAB308",
+      buttonColor: party.accentColor || "#EAB308",
     };
     setNewsletter((prev) => ({ ...prev, items: [...prev.items, newItem] }));
     setIsAddItemOpen(false);
@@ -227,11 +242,12 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
   };
 
   const handleAddVideoItem = (video: any) => {
+    setHasEditedDraft(true);
     const thumb =
       getVideoThumbnail(video.videoUrl || video.url, video.thumbnailUrl || video.thumbnail) ||
       video.thumbnailUrl ||
       video.thumbnail ||
-      "/assets/hero-banner.jpg";
+      defaultBanner;
 
     const newItem: NewsletterItem = {
       id: `item-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
@@ -243,7 +259,7 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
       imageUrl: thumb,
       buttonText: "Bekijk video",
       buttonUrl: video.youtubeUrl || `/video/${video.id}`,
-      buttonColor: "#143627",
+      buttonColor: party.primaryColor || "#143627",
     };
     setNewsletter((prev) => ({ ...prev, items: [...prev.items, newItem] }));
     setIsAddItemOpen(false);
@@ -251,11 +267,12 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
   };
 
   const handleAddEventItem = (event: any) => {
+    setHasEditedDraft(true);
     const formattedDate = event.date
       ? new Date(event.date).toLocaleDateString("nl-NL", { weekday: "long", day: "numeric", month: "long" })
       : "";
     const dateLabel = `Agenda • ${formattedDate} ${event.time || event.startTime ? `om ${event.time || event.startTime}` : ""} ${event.location || event.address || event.city ? `(${[event.location, event.address, event.city].filter(Boolean).join(", ")})` : ""}`.trim();
-    const thumb = event.thumbnailUrl || event.image || event.imageUrl || "/assets/markt-steenwijk.jpg";
+    const thumb = event.thumbnailUrl || event.image || event.imageUrl || defaultBanner;
 
     const newItem: NewsletterItem = {
       id: `item-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
@@ -268,7 +285,7 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
       imageUrl: thumb,
       buttonText: "Bekijk evenement & Aanmelden",
       buttonUrl: `/agenda/${event.id}`,
-      buttonColor: "#EAB308",
+      buttonColor: party.accentColor || "#EAB308",
     };
     setNewsletter((prev) => ({ ...prev, items: [...prev.items, newItem] }));
     setIsAddItemOpen(false);
@@ -276,16 +293,17 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
   };
 
   const handleAddCustomItem = () => {
+    setHasEditedDraft(true);
     const newItem: NewsletterItem = {
       id: `item-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       type: "custom",
       title: "Nieuw fractie-onderwerp",
       subtitle: "Mededeling",
       text: "Voer hier de tekst in voor dit specifieke item. U kunt moties, raadsverslagen of oproepen toevoegen.",
-      imageUrl: "/assets/hero-banner.jpg",
+      imageUrl: defaultBanner,
       buttonText: "Lees meer",
       buttonUrl: "/",
-      buttonColor: "#EAB308",
+      buttonColor: party.accentColor || "#EAB308",
     };
     setNewsletter((prev) => ({ ...prev, items: [...prev.items, newItem] }));
     setIsAddItemOpen(false);
@@ -664,8 +682,11 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
                     <label className="font-semibold block mb-1">Kopafbeelding (Banner URL)</label>
                     <Input
                       value={newsletter.bannerUrl || ""}
-                      onChange={(e) => setNewsletter({ ...newsletter, bannerUrl: e.target.value })}
-                      placeholder="/assets/hero-banner.jpg of https://..."
+                      onChange={(e) => {
+                        setHasEditedDraft(true);
+                        setNewsletter({ ...newsletter, bannerUrl: e.target.value });
+                      }}
+                      placeholder={defaultBanner || "URL van uw partij-hero of https://..."}
                       className="text-xs"
                     />
                     <div className="mt-1 flex gap-2">
@@ -673,7 +694,10 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
                         type="button"
                         variant="ghost"
                         size="sm"
-                        onClick={() => setNewsletter({ ...newsletter, bannerUrl: DEFAULT_BANNER })}
+                        onClick={() => {
+                          setHasEditedDraft(true);
+                          setNewsletter({ ...newsletter, bannerUrl: defaultBanner });
+                        }}
                         className="text-[10px] h-6 px-1.5 text-muted-foreground"
                       >
                         Standaard partijbanner
@@ -1148,7 +1172,7 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
                 <div className="text-center py-6 text-xs text-muted-foreground">Geen nieuwsberichten gevonden.</div>
               ) : (
                 filteredNews.map((news) => {
-                  const thumb = news.thumbnailUrl || news.headerUrl || news.image || news.imageUrl || "/assets/news-kopwijzer.jpg";
+                  const thumb = news.thumbnailUrl || news.headerUrl || news.image || news.imageUrl || defaultBanner;
                   return (
                     <div
                       key={news.id}
@@ -1156,7 +1180,9 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
                       className="p-3 rounded border border-border hover:border-accent/60 hover:bg-accent/5 cursor-pointer transition-colors flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-3">
-                        <img src={thumb} alt="" className="w-14 h-11 object-cover rounded bg-muted shrink-0 border border-border" />
+                        {thumb ? (
+                          <img src={thumb} alt="" className="w-14 h-11 object-cover rounded bg-muted shrink-0 border border-border" />
+                        ) : null}
                         <div>
                           <div className="font-semibold text-xs text-foreground line-clamp-1">{news.title}</div>
                           <div className="text-[11px] text-muted-foreground line-clamp-1">
@@ -1183,7 +1209,7 @@ export default function NewsletterManager({ token: propToken }: NewsletterManage
                     getVideoThumbnail(video.videoUrl || video.url, video.thumbnailUrl || video.thumbnail) ||
                     video.thumbnailUrl ||
                     video.thumbnail ||
-                    "/assets/hero-banner.jpg";
+                    defaultBanner;
                   return (
                     <div
                       key={video.id}

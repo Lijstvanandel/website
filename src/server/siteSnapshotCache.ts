@@ -11,6 +11,7 @@ import {
   prebakeAllVideoThumbnails,
   getPrebakedThumbnailStats,
 } from "./videoThumbnailService.js";
+import { getEffectivePartySettings } from "./partySettingsService.js";
 
 export const DEFAULT_VIDEO_STANDPUNTEN: Record<
   string,
@@ -239,16 +240,17 @@ const INTERNAL_ADMIN_USERNAMES = new Set([
 ]);
 
 function extractSafePublicCity(rawAddress?: string, fallbackCity?: string): string {
+  const defaultMunicipality = getEffectivePartySettings().municipalityName || "Gemeente";
   if (fallbackCity && typeof fallbackCity === "string" && fallbackCity.trim()) {
     return fallbackCity.trim();
   }
-  if (!rawAddress || typeof rawAddress !== "string") return "Steenwijkerland";
+  if (!rawAddress || typeof rawAddress !== "string") return defaultMunicipality;
   const trimmed = rawAddress.trim();
-  if (!trimmed) return "Steenwijkerland";
+  if (!trimmed) return defaultMunicipality;
   const parts = trimmed.split(",").map((p) => p.trim()).filter(Boolean);
   if (parts.length > 1) {
     const lastPart = parts[parts.length - 1];
-    return lastPart.replace(/^\d{4}\s*[A-Za-z]{2}\s+/, "").trim() || "Steenwijkerland";
+    return lastPart.replace(/^\d{4}\s*[A-Za-z]{2}\s+/, "").trim() || defaultMunicipality;
   }
   if (/\d/.test(trimmed)) {
     const tokens = trimmed.split(/\s+/);
@@ -266,7 +268,7 @@ export function sanitizePublicAuthorName(rawAuthor?: string): string {
   if (!trimmed) return "";
   const lower = trimmed.toLowerCase();
   if (INTERNAL_ADMIN_USERNAMES.has(lower) || lower.startsWith("tempadmin")) {
-    return "Onafhankelijk Steenwijkerland";
+    return getEffectivePartySettings().partyName;
   }
   return trimmed;
 }
@@ -274,7 +276,7 @@ export function sanitizePublicAuthorName(rawAuthor?: string): string {
 export function sanitizePublicEventForSnapshot(e: any, includeDescription = true): any {
   if (!e) return e;
   const city = extractSafePublicCity(e.address, e.city);
-  const publicAddress = city || "Steenwijkerland";
+  const publicAddress = city || getEffectivePartySettings().municipalityName || "Gemeente";
   const result: Record<string, any> = {
     id: e.id,
     ...(e.slug ? { slug: e.slug } : {}),
@@ -391,13 +393,14 @@ export function buildPublicSiteSnapshot(db: any, forceNewVersion = false): Publi
       }
     }
   }
+  const activePartyName = getEffectivePartySettings().partyName;
   const cleanPublicAuthor = (val?: string) => {
     if (!val || typeof val !== "string") return "";
     const trimmed = val.trim();
     if (!trimmed) return "";
     const lower = trimmed.toLowerCase();
     if (blockedInternalUsernames.has(lower) || lower.startsWith("tempadmin")) {
-      return "Onafhankelijk Steenwijkerland";
+      return activePartyName;
     }
     return trimmed;
   };

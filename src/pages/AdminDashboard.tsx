@@ -1370,8 +1370,18 @@ export default function AdminDashboard() {
     const csvHeader = "Volledige Naam,Aanhef,Gebruikersnaam,E-mailadres,Woonplaats,Rol,Status,Nieuwsbrief,Registratiedatum\r\n";
     const escapeCsv = (str: string | undefined | null) => `"${String(str || "").replace(/"/g, '""')}"`;
     
+    const fallbackMemberDomain =
+      (party.contactEmail && party.contactEmail.includes("@")
+        ? party.contactEmail.split("@")[1].trim().toLowerCase()
+        : "") || (typeof window !== "undefined" ? window.location.hostname : "lokaal.nl");
+    const muniSlug =
+      (party.municipalityName || "leden")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "leden";
+
     const csvRows = subscribers.map((u) => {
-      const email = (u.email && u.email.trim()) || (u.username?.includes("@") ? u.username : `${u.username}@leden.onafhankelijksteenwijkerland.nl`);
+      const email = (u.email && u.email.trim()) || (u.username?.includes("@") ? u.username : `${u.username}@leden.${fallbackMemberDomain}`);
       return [
         escapeCsv(u.fullName || ""),
         escapeCsv(u.salutation || ""),
@@ -1389,7 +1399,7 @@ export default function AdminDashboard() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.setAttribute("download", `nieuwsbrief-leden-steenwijkerland-${new Date().toISOString().split("T")[0]}.csv`);
+    link.setAttribute("download", `nieuwsbrief-leden-${muniSlug}-${new Date().toISOString().split("T")[0]}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1399,8 +1409,12 @@ export default function AdminDashboard() {
 
   const copyNewsletterEmails = async () => {
     const subscribers = users.filter((u) => u.newsletterSubscribed !== false && u.isActive !== false);
+    const fallbackMemberDomain =
+      (party.contactEmail && party.contactEmail.includes("@")
+        ? party.contactEmail.split("@")[1].trim().toLowerCase()
+        : "") || (typeof window !== "undefined" ? window.location.hostname : "lokaal.nl");
     const emails = subscribers
-      .map((u) => (u.email && u.email.trim()) || (u.username?.includes("@") ? u.username : `${u.username}@leden.onafhankelijksteenwijkerland.nl`))
+      .map((u) => (u.email && u.email.trim()) || (u.username?.includes("@") ? u.username : `${u.username}@leden.${fallbackMemberDomain}`))
       .filter(Boolean);
 
     if (emails.length === 0) {

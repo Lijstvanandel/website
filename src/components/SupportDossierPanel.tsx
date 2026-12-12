@@ -28,10 +28,13 @@ import { MemberDocument } from "@/types/document";
 import { useAuth } from "@/context/AuthContext";
 import { safeLocalStorage, safeSessionStorage } from "@/lib/safeStorage";
 import { buildFactionControlQuestionsForTopic } from "@/lib/standpuntMatcher";
+import type { OtherPartyManifesto } from "@/data/otherPartiesPrograms";
+import { usePartySettings, isDefaultOslParty } from "@/context/PartySettingsContext";
 
 interface SupportDossierPanelProps {
   topic: CouncilAgendaTopic;
   token?: string | null;
+  otherPartiesManifestos?: OtherPartyManifesto[];
   onDossierUpdated: (updatedTopic: CouncilAgendaTopic) => void;
   onOpenDocumentViewer: (doc: MemberDocument, initialPage?: number) => void;
   onOpenDossierTab?: (slug: string) => void;
@@ -41,11 +44,20 @@ interface SupportDossierPanelProps {
 export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
   topic,
   token: propToken,
+  otherPartiesManifestos,
   onDossierUpdated,
   onOpenDocumentViewer,
   onOpenDossierTab,
   onAppendToInbreng,
 }) => {
+  const { settings: partySettings } = usePartySettings();
+  const isDefaultOsl = isDefaultOslParty(partySettings);
+  const municipalityLabel = partySettings.municipalityName || "Gemeente";
+  const providerLabel = partySettings.councilProvider === "notubiz" ? "NotuBiz" : "iBabs";
+  const portalBaseUrl =
+    partySettings.councilProvider === "notubiz"
+      ? (partySettings.notubizPortalUrl || "https://hoogeveen.raadsinformatie.nl").replace(/\/+$/, "")
+      : "https://steenwijkerland.bestuurlijkeinformatie.nl";
   const { token: authContextToken } = useAuth();
   const effectiveToken =
     propToken ||
@@ -66,7 +78,11 @@ export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
   const fractieVragen: FactionControlQuestion[] =
     dossier?.fractieVragen && dossier.fractieVragen.length > 0
       ? dossier.fractieVragen
-      : buildFactionControlQuestionsForTopic(topic);
+      : Array.isArray(otherPartiesManifestos)
+      ? buildFactionControlQuestionsForTopic(topic, otherPartiesManifestos)
+      : isDefaultOsl
+      ? buildFactionControlQuestionsForTopic(topic)
+      : [];
   const isBespreek = topic.category === "Oordeelvorming - bespreekstukken" || topic.category.toLowerCase().includes("bespreek");
 
   // Compile / Recompile Handler
@@ -180,7 +196,7 @@ export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
       return trimmed;
     }
     const resolvedExternal = trimmed.startsWith("/")
-      ? `https://steenwijkerland.bestuurlijkeinformatie.nl${trimmed}`
+      ? `${portalBaseUrl}${trimmed}`
       : trimmed;
     if (resolvedExternal.startsWith("http://") || resolvedExternal.startsWith("https://")) {
       const params = new URLSearchParams({
@@ -249,7 +265,9 @@ export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
       description: quote ? `Verificatiepassage pagina ${page}: "${quote.slice(0, 120)}"` : `Bronverificatie pagina ${page}`,
       pageCount: Math.max(page, 1),
       uploadedAt: new Date().toISOString(),
-      uploadedBy: matchingTopicDoc ? "iBabs Steenwijkerland" : "Gemeente Steenwijkerland (Raadsarchief)",
+      uploadedBy: matchingTopicDoc
+        ? `${providerLabel} ${municipalityLabel}`
+        : `Gemeente ${municipalityLabel} (Raadsarchief)`,
       tags: ["Ondersteuningsdossier", "Verificatie"],
     };
 
@@ -709,7 +727,7 @@ export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
                   <h4 className="font-bold text-xs uppercase tracking-wide text-foreground flex items-center gap-2 flex-wrap">
                     <span>Vragen aan andere fracties</span>
                     <span className="px-2 py-0.5 rounded text-[10px] font-mono normal-case bg-muted text-muted-foreground border border-border">
-                      o.b.v. verkiezingsprogramma&apos;s 2026–2030
+                      o.b.v. ingestelde verkiezingsprogramma&apos;s
                     </span>
                   </h4>
                   <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -722,7 +740,7 @@ export const SupportDossierPanel: React.FC<SupportDossierPanelProps> = ({
 
             {fractieVragen.length === 0 ? (
               <div className="p-3.5 rounded-lg bg-muted/20 border border-dashed border-border text-xs text-muted-foreground italic">
-                Geen feitelijk onderbouwde vragen aan andere fracties geformuleerd: de verkiezingsprogramma&apos;s (2026–2030) van de andere partijen bevatten voor dit specifieke onderwerp geen concrete passages waarop zij in het debat aangesproken kunnen worden.
+                Geen feitelijk onderbouwde vragen aan andere fracties geformuleerd: de ingestelde verkiezingsprogramma&apos;s van de andere partijen bevatten voor dit specifieke onderwerp geen concrete passages waarop zij in het debat aangesproken kunnen worden.
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

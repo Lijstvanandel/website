@@ -24,7 +24,9 @@ import {
   AlertTriangle,
   ExternalLink,
   Calendar,
+  Users,
 } from "lucide-react";
+import { OtherPartiesProgramsManager } from "@/components/admin/OtherPartiesProgramsManager";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -87,7 +89,7 @@ interface AdminWijkRow {
   councilTopicCount?: number;
 }
 
-type SectionTab = "branding" | "finance" | "smtp" | "map" | "council";
+type SectionTab = "branding" | "finance" | "smtp" | "map" | "council" | "otherParties";
 
 interface PartySettingsManagerProps {
   token: string;
@@ -672,6 +674,7 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
     { id: "smtp", label: "E-mail & SMTP", icon: <Mail className="w-4 h-4" /> },
     { id: "map", label: "Buurtkaart & Wijken", icon: <MapPin className="w-4 h-4" /> },
     { id: "council", label: "Raadsinformatie (NotuBiz / iBabs)", icon: <Building2 className="w-4 h-4" /> },
+    { id: "otherParties", label: "Raadsfracties & Programma's", icon: <Users className="w-4 h-4" /> },
   ];
 
   return (
@@ -2054,6 +2057,17 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
               </Button>
             </div>
           </div>
+        )}
+
+        {/* ================= 6. RAADSFRACTIES & PROGRAMMA'S ================= */}
+        {activeSection === "otherParties" && (
+          <OtherPartiesProgramsManager
+            token={token}
+            municipalityName={form.municipalityName}
+            onUpdated={() => {
+              void loadSettings();
+            }}
+          />
         )}
 
         {/* Recent audit trail */}

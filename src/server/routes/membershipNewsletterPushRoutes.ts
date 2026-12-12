@@ -209,12 +209,16 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
     const user = db.users.find((u: any) => u.id === req.user.id);
     if (!user) return res.status(404).json({ error: "Gebruiker niet gevonden" });
 
+    const activeParty = getEffectivePartySettings();
+    const activePartyLabel = activeParty.partyShortName
+      ? `${activeParty.partyName} (${activeParty.partyShortName})`
+      : activeParty.partyName;
     const settings = db.membershipSettings || {
       enabled: true,
       amount: 12.00,
       currency: "eur",
-      productName: "Lidmaatschap Onafhankelijk Steenwijkerland (1 jaar)",
-      description: "Jaarlijkse partijcontributie voor leden van Onafhankelijk Steenwijkerland (OSL)",
+      productName: `Lidmaatschap ${activeParty.partyName} (1 jaar)`,
+      description: `Jaarlijkse partijcontributie voor leden van ${activePartyLabel}`,
     };
 
     const stripe = getStripe();
@@ -228,7 +232,7 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
               price_data: {
                 currency: (settings.currency || "eur").toLowerCase(),
                 product_data: {
-                  name: settings.productName || "Lidmaatschap Onafhankelijk Steenwijkerland (1 jaar)",
+                  name: settings.productName || `Lidmaatschap ${activeParty.partyName} (1 jaar)`,
                   description: settings.description || `Jaarlijkse contributie voor ${user.fullName || user.username}`,
                 },
                 unit_amount: Math.round((Number(settings.amount) || 12) * 100),
@@ -771,7 +775,12 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
     const protocol = isLocal ? "http" : "https";
     const baseUrl = `${protocol}://${host}`;
 
-    const previewEmail = req.user.email || req.user.username || "lezer@onafhankelijksteenwijkerland.nl";
+    const party = getEffectivePartySettings();
+    const fallbackDomain =
+      (party.contactEmail && party.contactEmail.includes("@")
+        ? party.contactEmail.split("@")[1].trim()
+        : "") || (isLocal ? "voorbeeld.nl" : String(host).split(":")[0]);
+    const previewEmail = req.user.email || req.user.username || `lezer@${fallbackDomain}`;
     const token = getUnsubscribeToken(previewEmail);
     const html = generateNewsletterHtml(newsletter, previewEmail, baseUrl, token);
     const text = generateNewsletterText(newsletter, previewEmail, baseUrl, token);
@@ -823,8 +832,8 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
       if (!dispatchResult.success) {
         return res.status(500).json({
           error: dispatchResult.simulated
-            ? "SMTP-configuratie ontbreekt op deze server. Voeg SMTP_HOST, SMTP_USER en SMTP_PASS toe aan het .env bestand (/var/www/onafhankelijksteenwijkerland/.env) en herstart de server."
-            : `Fout bij verzenden via SMTP-server (${process.env.SMTP_HOST || 'onbekend'}): ${dispatchResult.error}`
+            ? "SMTP-configuratie ontbreekt op deze server. Stel uw SMTP-gegevens in via Partij-instellingen > E-mail & SMTP (of via .env) en probeer opnieuw."
+            : `Fout bij verzenden via SMTP-server (${getEffectiveSmtpConfig().host || 'onbekend'}): ${dispatchResult.error}`
         });
       }
 
@@ -1002,8 +1011,12 @@ export function createMembershipNewsletterPushRouter(ctx: ServerRouteContext): e
 
   router.post("/api/push/test", requireAuth, async (req: any, res: any) => {
     const db = getDb();
+    const pushParty = getEffectivePartySettings();
+    const pushPartyLabel = pushParty.partyShortName
+      ? `${pushParty.partyName} (${pushParty.partyShortName})`
+      : pushParty.partyName;
     const payload = {
-      title: "🔔 Test Notificatie — Onafhankelijk Steenwijkerland (OSL)",
+      title: `🔔 Test Notificatie — ${pushPartyLabel}`,
       body: `Hallo ${req.user.fullName || req.user.username}! Uw PWA push notificaties voor belafspraken werken perfect.`,
       url: "/dashboard",
       tag: "test-notification"

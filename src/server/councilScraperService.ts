@@ -4,6 +4,10 @@ import { getDbFromSqlite, saveDbToSqlite, initDatabase, persistSqlite } from "./
 import { hydrateTopicsWithContributions } from "./councilContributionVault.js";
 import { notifyDocumentDiffDetected } from "./pushService.js";
 import { enrichTopicWithStandpunten } from "../lib/standpuntMatcher.js";
+import {
+  getStandpuntBrandingContext,
+  getEffectiveOtherPartiesManifestos,
+} from "./partySettingsService.js";
 import { invalidateDossierCache, distributeSteenwijkerlandDossiers } from "./dossierManager.js";
 import {
   validateIbabsHtmlContract,
@@ -694,7 +698,11 @@ export async function scrapeCouncilAgendas(
   const adaptive = calculateAdaptiveInterval(finalList);
 
   // Enrich each topic with party policy standpunten matching
-  const enrichedFinalList = finalList.map((t) => enrichTopicWithStandpunten(t));
+  const enrichOptions = {
+    branding: getStandpuntBrandingContext(),
+    otherPartiesManifestos: getEffectiveOtherPartiesManifestos(),
+  };
+  const enrichedFinalList = finalList.map((t) => enrichTopicWithStandpunten(t, enrichOptions));
 
   // Save in SQLite - preserving all existing topics by id across all municipalities
   const existingTopicsAll: CouncilAgendaTopic[] = Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : [];

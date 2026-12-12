@@ -6,6 +6,10 @@ import { getDbFromSqlite, saveDbToSqlite, persistSqlite } from "./sqliteDatabase
 import { hydrateTopicsWithContributions } from "./councilContributionVault.js";
 import { enrichTopicWithStandpunten } from "../lib/standpuntMatcher.js";
 import {
+  getStandpuntBrandingContext,
+  getEffectiveOtherPartiesManifestos,
+} from "./partySettingsService.js";
+import {
   calculateAdaptiveInterval,
   isProceduralTopic,
   isSectionHeader,
@@ -1134,7 +1138,10 @@ export async function scrapeNotubizCouncilAgendas(options?: {
               (existing?.compiledDossier ? detectedNewDocs.length : 0),
           };
 
-          const enriched = enrichTopicWithStandpunten(baseTopic);
+          const enriched = enrichTopicWithStandpunten(baseTopic, {
+            branding: getStandpuntBrandingContext(),
+            otherPartiesManifestos: getEffectiveOtherPartiesManifestos(),
+          });
           if (existing) {
             existingMap.set(topicId, enriched);
             topicsUpdated++;

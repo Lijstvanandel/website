@@ -47,11 +47,17 @@ import type {
   OtherPartyStanceItem,
 } from "@/types/council";
 import { hoofdstukken } from "@/data/partijprogramma";
-import { matchOtherPartiesForTopic } from "@/lib/standpuntMatcher";
+import {
+  matchOtherPartiesForTopic,
+  applyPartyBrandingToText,
+} from "@/lib/standpuntMatcher";
+import type { OtherPartyManifesto } from "@/data/otherPartiesPrograms";
+import { usePartySettings, isDefaultOslParty } from "@/context/PartySettingsContext";
 
 interface TopicStandpuntenSectionProps {
   topic: CouncilAgendaTopic;
   token?: string | null;
+  otherPartiesManifestos?: OtherPartyManifesto[];
   onTopicUpdated: (updatedTopic: CouncilAgendaTopic) => void;
   onOpenDocumentViewer?: (doc: CouncilDocument) => void;
 }
@@ -59,9 +65,22 @@ interface TopicStandpuntenSectionProps {
 export function TopicStandpuntenSection({
   topic,
   token,
+  otherPartiesManifestos,
   onTopicUpdated,
   onOpenDocumentViewer,
 }: TopicStandpuntenSectionProps) {
+  const { settings: partySettings } = usePartySettings();
+  const isDefaultOsl = isDefaultOslParty(partySettings);
+  const partyName = partySettings.partyName || "Onafhankelijk Steenwijkerland";
+  const brandingCtx = useMemo(
+    () => ({
+      partyName: partySettings.partyName,
+      partyShortName: partySettings.partyShortName,
+      municipalityName: partySettings.municipalityName,
+      isDefaultOsl,
+    }),
+    [partySettings.partyName, partySettings.partyShortName, partySettings.municipalityName, isDefaultOsl]
+  );
   // Collapsible state per topic (defaults to open, persisted per topic preference)
   const [isSectionCollapsed, setIsSectionCollapsed] = useState<boolean>(() => {
     try {
@@ -80,11 +99,26 @@ export function TopicStandpuntenSection({
   const [aiSuccessMessage, setAiSuccessMessage] = useState<string | null>(null);
 
   const otherPartiesStances: OtherPartyStanceItem[] = useMemo(() => {
-    if (Array.isArray(topic.otherPartiesStances) && topic.otherPartiesStances.length === 8) {
+    if (Array.isArray(otherPartiesManifestos)) {
+      if (otherPartiesManifestos.length === 0) {
+        return [];
+      }
+      if (
+        Array.isArray(topic.otherPartiesStances) &&
+        topic.otherPartiesStances.length === otherPartiesManifestos.length &&
+        topic.otherPartiesStances.every(
+          (item, idx) => item.partyId === otherPartiesManifestos[idx]?.partyId
+        )
+      ) {
+        return topic.otherPartiesStances;
+      }
+      return matchOtherPartiesForTopic(topic, otherPartiesManifestos);
+    }
+    if (Array.isArray(topic.otherPartiesStances)) {
       return topic.otherPartiesStances;
     }
-    return matchOtherPartiesForTopic(topic);
-  }, [topic]);
+    return isDefaultOsl ? matchOtherPartiesForTopic(topic) : [];
+  }, [topic, otherPartiesManifestos, isDefaultOsl]);
 
   const toggleSectionCollapse = () => {
     setIsSectionCollapsed((prev) => {
@@ -184,7 +218,7 @@ export function TopicStandpuntenSection({
         stance: newStance,
         explanation:
           customExplanation.trim() ||
-          `Onafhankelijk Steenwijkerland neemt een ${newStance} standpunt in conform ${h?.titel} - Standpunt ${selectedStandpuntNr}.`,
+          `${partyName} neemt een ${newStance} standpunt in conform ${h?.titel} - Standpunt ${selectedStandpuntNr}.`,
         relevanceScore: 100,
         matchedKeywords: ["Handmatig gekoppeld"],
         manuallyAdjusted: true,
@@ -308,7 +342,7 @@ export function TopicStandpuntenSection({
             </h3>
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed">
-            Direct inzicht in welke standpunten van <strong className="font-medium text-foreground">Onafhankelijk Steenwijkerland</strong> positief, negatief of genuanceerd aansluiten op dit onderwerp en de vergaderstukken.
+            Direct inzicht in welke standpunten van <strong className="font-medium text-foreground">{partyName}</strong> positief, negatief of genuanceerd aansluiten op dit onderwerp en de vergaderstukken.
           </p>
         </div>
 
@@ -321,7 +355,7 @@ export function TopicStandpuntenSection({
             onClick={handleRunAiAnalysis}
             disabled={isAiAnalyzing}
             className="h-8 text-xs px-2.5 border-accent/40 text-accent hover:bg-accent/10 rounded-lg gap-1.5"
-            title="Scan alle raadsstukken en koppel alle relevante standpunten van Onafhankelijk Steenwijkerland (meerdere standpunten tegelijk via Gemini)"
+            title={`Scan alle raadsstukken en koppel alle relevante standpunten van ${partyName} (meerdere standpunten tegelijk via Gemini)`}
           >
             {isAiAnalyzing ? (
               <RefreshCw className="w-3 h-3 animate-spin" />
@@ -350,7 +384,7 @@ export function TopicStandpuntenSection({
             asChild
             className="h-8 text-xs px-2.5 text-muted-foreground hover:text-foreground rounded-lg border border-border/50 hover:bg-muted/60 gap-1.5"
           >
-            <Link to="/standpunten" target="_blank" title="Bekijk het volledige verkiezingsprogramma van Onafhankelijk Steenwijkerland">
+            <Link to="/standpunten" target="_blank" title={`Bekijk het volledige verkiezingsprogramma van ${partyName}`}>
               <BookOpen className="w-3.5 h-3.5 text-accent" />
               <span>Standpunten</span>
               <ExternalLink className="w-3 h-3 opacity-60" />
@@ -437,7 +471,7 @@ export function TopicStandpuntenSection({
             <div className="space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="font-bold text-xs uppercase tracking-wider">
-                  Onafhankelijk Steenwijkerland Stellingname:
+                  {partyName} Stellingname:
                 </span>
                 <span
                   className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase ${
@@ -461,13 +495,15 @@ export function TopicStandpuntenSection({
               </div>
 
               <p className="text-xs sm:text-sm font-medium leading-relaxed opacity-90">
-                {summary.summaryText || (
+                {summary.summaryText ? (
+                  applyPartyBrandingToText(summary.summaryText, brandingCtx)
+                ) : (
                   summary.primaryStance === "negatief"
-                    ? `Onafhankelijk Steenwijkerland staat kritisch of afwijzend tegenover dit voorstel op basis van ${summary.negatiefCount} partijstandpunt(en).`
+                    ? `${partyName} staat kritisch of afwijzend tegenover dit voorstel op basis van ${summary.negatiefCount} partijstandpunt(en).`
                     : summary.primaryStance === "positief"
-                    ? `Onafhankelijk Steenwijkerland ondersteunt dit initiatief op basis van ${summary.positiefCount} partijstandpunt(en).`
+                    ? `${partyName} ondersteunt dit initiatief op basis van ${summary.positiefCount} partijstandpunt(en).`
                     : summary.primaryStance === "gemengd"
-                    ? `Onafhankelijk Steenwijkerland herkent zowel positieve elementen (${summary.positiefCount}) als kritische aandachtspunten (${summary.negatiefCount}) in dit voorstel.`
+                    ? `${partyName} herkent zowel positieve elementen (${summary.positiefCount}) als kritische aandachtspunten (${summary.negatiefCount}) in dit voorstel.`
                     : "Er is nog geen directe match met het partijprogramma gevonden. Klik op 'AI Analyse' om de inhoud diep te toetsen."
                 )}
               </p>
@@ -653,11 +689,15 @@ export function TopicStandpuntenSection({
                   </div>
                 </div>
 
-                {/* Explanation: Onafhankelijk Steenwijkerland's direct position on this agenda topic */}
+                {/* Explanation: own party's direct position on this agenda topic */}
                 <div className="text-xs text-foreground/90 font-medium leading-relaxed bg-background/80 p-3 rounded-lg border border-border/70 mb-2">
                   <div className="flex items-start gap-2">
                     <span className="text-accent font-bold shrink-0">Fractielijn:</span>
-                    <span>{m.explanation}</span>
+                    <span>
+                      {m.manuallyAdjusted
+                        ? m.explanation
+                        : applyPartyBrandingToText(m.explanation, brandingCtx)}
+                    </span>
                   </div>
                 </div>
 
@@ -764,7 +804,7 @@ export function TopicStandpuntenSection({
         </div>
       )}
 
-      {/* Uitvouwbaar blok: Hoe staan andere partijen hier mogelijk in? (8 fracties) */}
+      {/* Uitvouwbaar blok: Hoe staan andere partijen hier mogelijk in? */}
       <div className="mt-4 pt-3.5 border-t border-border/70">
         <div
           onClick={() => setIsOtherPartiesOpen((prev) => !prev)}
@@ -776,11 +816,13 @@ export function TopicStandpuntenSection({
               <h4 className="font-display font-bold text-xs sm:text-sm text-foreground flex items-center gap-2 flex-wrap">
                 <span>Hoe staan andere partijen hier mogelijk in?</span>
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-muted text-muted-foreground border border-border">
-                  8 fracties • Verkiezingsprogramma&apos;s 2026–2030
+                  {otherPartiesStances.length} fracties • Verkiezingsprogramma&apos;s
                 </span>
               </h4>
               <p className="text-[11px] text-muted-foreground mt-0.5">
-                Analyse van BGL, CDA, D66, CPB, VVD, CU, STEM en PRO (GroenLinks-PvdA) op basis van letterlijke passages uit hun verkiezingsprogramma&apos;s.
+                {otherPartiesStances.length > 0
+                  ? `Analyse van ${otherPartiesStances.map((p) => p.partyName).join(", ")} op basis van ingestelde passages uit hun verkiezingsprogramma's.`
+                  : "Nog geen andere raadsfracties ingesteld. Configureer lokale fracties en programmapassages in Partij-instellingen."}
               </p>
             </div>
           </div>
@@ -834,6 +876,20 @@ export function TopicStandpuntenSection({
         </div>
 
         {isOtherPartiesOpen && (
+          otherPartiesStances.length === 0 ? (
+            <div className="mt-3 p-4 rounded-xl border border-dashed border-border bg-muted/20 text-xs text-muted-foreground flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <span>
+                Er zijn nog geen andere raadsfracties of lokale verkiezingsprogramma&apos;s geconfigureerd voor deze gemeente.
+              </span>
+              <Link
+                to="/admin"
+                className="inline-flex items-center gap-1.5 text-accent font-semibold hover:underline shrink-0"
+              >
+                <span>Open Partij-instellingen</span>
+                <ExternalLink className="w-3 h-3" />
+              </Link>
+            </div>
+          ) : (
           <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2.5">
             {otherPartiesStances.map((partyItem) => {
               const isPos = partyItem.stance === "positief";
@@ -897,7 +953,7 @@ export function TopicStandpuntenSection({
                       </div>
                     ) : (
                       <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-background/60 border border-dashed border-border text-[11px] text-muted-foreground italic">
-                        Het verkiezingsprogramma 2026–2030 van {partyItem.partyName} zegt niets specifieks over dit onderwerp.
+                        Het verkiezingsprogramma van {partyItem.partyName} zegt niets specifieks over dit onderwerp.
                       </div>
                     )}
                   </div>
@@ -920,6 +976,7 @@ export function TopicStandpuntenSection({
               );
             })}
           </div>
+          )
         )}
       </div>
         </>
@@ -934,7 +991,7 @@ export function TopicStandpuntenSection({
               <span>Standpunt Koppelen aan Agendapunt</span>
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Koppel een officieel standpunt uit het verkiezingsprogramma aan dit raadsvoorstel en geef aan of Onafhankelijk Steenwijkerland positief, negatief of genuanceerd staat.
+              Koppel een officieel standpunt uit het verkiezingsprogramma aan dit raadsvoorstel en geef aan of {partyName} positief, negatief of genuanceerd staat.
             </DialogDescription>
           </DialogHeader>
 

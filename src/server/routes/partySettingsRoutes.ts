@@ -20,6 +20,10 @@ import {
   normalizeAndValidateIban,
   sanitizeSafeUrl,
   resolvePresetMapCenter,
+  getStandpuntBrandingContext,
+  getEffectiveOtherPartiesManifestos,
+  getOtherPartiesManifestosMeta,
+  saveOtherPartiesManifestos,
   type PublicPartySettings,
 } from "../partySettingsService.js";
 import {
@@ -34,6 +38,13 @@ import {
 import { syncNotubizAgendaToDossiers } from "../agendaDossierSyncService.js";
 import { resetDatabaseToCleanPartyStarter } from "../dbStore.js";
 import { clearAllToezeggingenFromDb } from "../toezeggingenService.js";
+import { invalidateVideoThumbnailCache } from "../videoThumbnailService.js";
+import { invalidatePublicSiteSnapshot } from "../siteSnapshotCache.js";
+import { enrichTopicWithStandpunten } from "../../lib/standpuntMatcher.js";
+import {
+  OTHER_PARTIES_MANIFESTOS,
+  HOOGEVEEN_OTHER_PARTIES_MANIFESTOS,
+} from "../../data/otherPartiesPrograms.js";
 import { BUURTKAART_43_WIJKEN } from "../../data/defaultWijken.js";
 import { HOOGEVEEN_LEGACY_SLUG_MAP } from "../../data/hoogeveenMapData.js";
 
@@ -78,6 +89,47 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     limits: { fileSize: 5 * 1024 * 1024 },
   });
 
+  const programPdfUploadDir = path.join(process.cwd(), "public", "uploads", "party-programs");
+  const programPdfStorage = multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      if (!fs.existsSync(programPdfUploadDir)) {
+        fs.mkdirSync(programPdfUploadDir, { recursive: true });
+      }
+      cb(null, programPdfUploadDir);
+    },
+    filename: (_req, file, cb) => {
+      const base = path
+        .basename(file.originalname || "programma.pdf", path.extname(file.originalname || ".pdf"))
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 48) || "programma";
+      cb(null, `${base}-${Date.now()}-${Math.round(Math.random() * 1e5)}.pdf`);
+    },
+  });
+
+  const programPdfUpload = multer({
+    storage: programPdfStorage,
+    limits: { fileSize: 25 * 1024 * 1024 },
+  });
+
+  const refreshCouncilTopicsWithActiveBranding = (db: any, forceRefreshOtherParties = false): number => {
+    if (!db || !Array.isArray(db.councilAgendaTopics) || db.councilAgendaTopics.length === 0) {
+      return 0;
+    }
+    const branding = getStandpuntBrandingContext();
+    const otherPartiesManifestos = getEffectiveOtherPartiesManifestos();
+    db.councilAgendaTopics = db.councilAgendaTopics.map((topic: any) =>
+      enrichTopicWithStandpunten(topic, {
+        branding,
+        otherPartiesManifestos,
+        forceRefreshOtherParties,
+      })
+    );
+    saveDb(db);
+    return db.councilAgendaTopics.length;
+  };
+
   // 1. Public branding & non-secret configuration (safe for all site visitors)
   router.get("/api/party-settings/public", (_req, res) => {
     const settings = getEffectivePartySettings();
@@ -89,11 +141,22 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     });
   });
 
+  // 1b. Authenticated read of configured other council parties & manifesto passages (used by Raadspaneel & Admin)
+  router.get("/api/party-settings/other-parties", requireAuth, (_req, res) => {
+    const manifestos = getEffectiveOtherPartiesManifestos();
+    const meta = getOtherPartiesManifestosMeta();
+    return res.json({
+      manifestos,
+      meta,
+    });
+  });
+
   // 2. Admin full party settings view (returns masked secrets status, NEVER plaintext secrets)
   router.get("/api/admin/party-settings", requireAuth, requireAdmin, (_req, res) => {
     const settings = getEffectivePartySettings();
     const defaults = getDefaultPartySettings();
     const secretsStatus = getMaskedPartySecretsStatus();
+    const otherPartiesMeta = getOtherPartiesManifestosMeta();
     const db = getDb();
     const wijken = Array.isArray(db.wijken) ? db.wijken : [];
     const auditLogs = loadVaultTable("auditLogs")
@@ -105,6 +168,7 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
       settings,
       defaults,
       secrets: secretsStatus,
+      otherPartiesMeta,
       wijkenCount: wijken.length,
       councilTopicsCount: Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics.length : 0,
       recentAudit: auditLogs,
@@ -254,6 +318,17 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     }
 
     const updated = savePublicPartySettings(patch, req.user?.username || "admin");
+    invalidateVideoThumbnailCache();
+    const db = getDb();
+    invalidatePublicSiteSnapshot(db);
+    if (
+      changedFields.includes("partyName") ||
+      changedFields.includes("partyShortName") ||
+      changedFields.includes("municipalityName") ||
+      changedFields.includes("mapPreset")
+    ) {
+      refreshCouncilTopicsWithActiveBranding(db, false);
+    }
     recordPartySettingsAudit({
       actorUsername: req.user?.username || "admin",
       actorId: req.user?.id,
@@ -302,6 +377,8 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
               : { logoUrl: relUrl };
 
       const updated = savePublicPartySettings(patch, req.user?.username || "admin");
+      invalidateVideoThumbnailCache();
+      invalidatePublicSiteSnapshot(getDb());
       recordPartySettingsAudit({
         actorUsername: req.user?.username || "admin",
         actorId: req.user?.id,
@@ -635,6 +712,8 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
       req.user?.username || "admin"
     );
 
+    invalidateVideoThumbnailCache();
+    invalidatePublicSiteSnapshot(db);
     recordPartySettingsAudit({
       actorUsername: req.user?.username || "admin",
       actorId: req.user?.id,
@@ -749,6 +828,8 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
         keepExistingWijken: body.keepExistingWijken !== false,
       });
       clearAllToezeggingenFromDb();
+      invalidateVideoThumbnailCache();
+      invalidatePublicSiteSnapshot(db);
 
       recordPartySettingsAudit({
         actorUsername: req.user?.username || "admin",
@@ -763,6 +844,118 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
         message:
           "Website succesvol opgeschoond voor een nieuwe partij: alle voorbeelddata en afbeeldingen van Steenwijkerland zijn verwijderd. Er staan nu 1 start-raadslid en 1 welkomstbericht klaar.",
         settings: updatedSettings,
+      });
+    }
+  );
+
+  // 13. Admin: Save configured other council parties & manifesto passages (retroactively refreshes council topics)
+  router.put("/api/admin/party-settings/other-parties", requireAuth, requireAdmin, (req: any, res: any) => {
+    const rawManifestos = req.body?.manifestos;
+    if (!Array.isArray(rawManifestos)) {
+      return res.status(400).json({ error: "Ongeldig formaat: 'manifestos' moet een lijst zijn." });
+    }
+
+    const saved = saveOtherPartiesManifestos(rawManifestos, req.user?.username || "admin");
+    const meta = getOtherPartiesManifestosMeta();
+    const db = getDb();
+    const topicsUpdated = refreshCouncilTopicsWithActiveBranding(db, true);
+
+    recordPartySettingsAudit({
+      actorUsername: req.user?.username || "admin",
+      actorId: req.user?.id,
+      action: "update_other_parties_manifestos",
+      changedFields: [`otherParties(${saved.length})`, `passages(${meta.totalPassages})`],
+      ip: getClientIp(req),
+    });
+
+    return res.json({
+      success: true,
+      message: `${saved.length} raadsfracties (${meta.totalPassages} programmapassages) opgeslagen en ${topicsUpdated} raadsonderwerpen direct bijgewerkt.`,
+      manifestos: saved,
+      meta,
+      topicsUpdated,
+    });
+  });
+
+  // 14. Admin: Apply a preset for other council parties ("hoogeveen" | "steenwijkerland" | "empty")
+  router.post("/api/admin/party-settings/other-parties/preset", requireAuth, requireAdmin, (req: any, res: any) => {
+    const preset = String(req.body?.preset || "").trim().toLowerCase();
+    if (preset !== "hoogeveen" && preset !== "steenwijkerland" && preset !== "empty") {
+      return res.status(400).json({ error: "Kies een geldige preset: hoogeveen, steenwijkerland of empty." });
+    }
+
+    const sourceList =
+      preset === "hoogeveen"
+        ? HOOGEVEEN_OTHER_PARTIES_MANIFESTOS
+        : preset === "steenwijkerland"
+          ? OTHER_PARTIES_MANIFESTOS
+          : [];
+
+    const saved = saveOtherPartiesManifestos(sourceList, req.user?.username || "admin");
+    const meta = getOtherPartiesManifestosMeta();
+    const db = getDb();
+    const topicsUpdated = refreshCouncilTopicsWithActiveBranding(db, true);
+
+    recordPartySettingsAudit({
+      actorUsername: req.user?.username || "admin",
+      actorId: req.user?.id,
+      action: `apply_other_parties_preset_${preset}`,
+      changedFields: ["otherPartiesManifestos"],
+      ip: getClientIp(req),
+    });
+
+    const label =
+      preset === "hoogeveen"
+        ? "Gemeente Hoogeveen basislijst"
+        : preset === "steenwijkerland"
+          ? "Gemeente Steenwijkerland (8 raadsfracties)"
+          : "Lege lijst";
+
+    return res.json({
+      success: true,
+      message: `${label} geladen (${saved.length} fracties, ${meta.totalPassages} passages) en ${topicsUpdated} raadsonderwerpen bijgewerkt.`,
+      manifestos: saved,
+      meta,
+      topicsUpdated,
+    });
+  });
+
+  // 15. Admin: Upload election manifesto PDF for another council party (magic-byte validated PDF)
+  router.post(
+    "/api/admin/party-settings/other-parties/upload-pdf",
+    requireAuth,
+    requireAdmin,
+    programPdfUpload.single("file"),
+    (req: any, res: any) => {
+      if (!req.file) {
+        return res.status(400).json({ error: "Geen PDF-bestand ontvangen." });
+      }
+      const ext = path.extname(req.file.originalname || "").toLowerCase();
+      if (ext !== ".pdf") {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore
+        }
+        return res.status(400).json({ error: "Alleen PDF-bestanden zijn toegestaan voor verkiezingsprogramma's." });
+      }
+      const check = validateUploadedFileOnDisk(req.file.path, req.file.originalname, "document");
+      if (!check.valid) {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // ignore
+        }
+        return res.status(400).json({ error: check.reason || "Ongeldig PDF-bestand." });
+      }
+
+      syncFileAcrossUploadDirs(req.file.path);
+      const relUrl = `/uploads/party-programs/${req.file.filename}`;
+      return res.json({
+        success: true,
+        url: relUrl,
+        filename: req.file.originalname,
+        message: "Verkiezingsprogramma (PDF) succesvol geüpload.",
       });
     }
   );

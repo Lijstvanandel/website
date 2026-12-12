@@ -54,6 +54,7 @@ import {
   generateQuestionDossierPdf,
   formatQuestionDossierAsPlainText,
 } from "@/utils/questionDocumentGenerator";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface VragenFormulatorWizardProps {
   token?: string | null;
@@ -75,12 +76,13 @@ const LEGACY_STORAGE_KEY = "lva_written_question_active_dossier";
 
 const createDefaultDossier = (
   topic?: { id: string; title: string; meetingDate?: string } | null,
-  user?: { id: string; username: string; fullName?: string } | null
+  user?: { id: string; username: string; fullName?: string } | null,
+  partyName = "Fractie"
 ): WrittenQuestionDossier => ({
   id: `osl-sq-${Date.now()}`,
   title: topic ? `Schriftelijke vragen inzake: ${topic.title}` : "",
   authorId: user?.id || user?.username || "fractielid",
-  authorName: user?.fullName || user?.username || "Fractielid Onafhankelijk Steenwijkerland",
+  authorName: user?.fullName || user?.username || `Fractielid ${partyName}`,
   topicId: topic?.id,
   topicTitle: topic?.title,
   createdAt: new Date().toISOString(),
@@ -134,6 +136,10 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
   currentUser,
   initialTopic,
 }) => {
+  const { settings: partySettings } = usePartySettings();
+  const partyName = partySettings.partyName || "Onafhankelijk Steenwijkerland";
+  const municipalityName = partySettings.municipalityName || "Steenwijkerland";
+  const griffieEmail = `griffie@${municipalityName.toLowerCase().replace(/[^a-z0-9]+/g, "") || "gemeente"}.nl`;
   const [searchParams] = useSearchParams();
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4 | 5>(1);
   const [dossier, setDossier] = useState<WrittenQuestionDossier>(() => {
@@ -148,7 +154,7 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === "object") {
           return {
-            ...createDefaultDossier(initialTopic, currentUser),
+            ...createDefaultDossier(initialTopic, currentUser, partyName),
             ...parsed,
           };
         }
@@ -157,7 +163,7 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
       console.error("Failed to load saved draft", e);
     }
 
-    const base = createDefaultDossier(initialTopic, currentUser);
+    const base = createDefaultDossier(initialTopic, currentUser, partyName);
     if (qTopicTitle || qPromisedQuote) {
       base.title = qTopicTitle ? `Schriftelijke vragen inzake: ${qTopicTitle}` : base.title;
       base.topicTitle = qTopicTitle || base.topicTitle;
@@ -496,7 +502,7 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
     try {
       const blob = await generateQuestionDossierDocx(
         dossier,
-        currentUser?.fullName || currentUser?.username || "Fractie Onafhankelijk Steenwijkerland"
+        currentUser?.fullName || currentUser?.username || `Fractie ${partyName}`
       );
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -521,7 +527,7 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
     try {
       const pdfBytes = await generateQuestionDossierPdf(
         dossier,
-        currentUser?.fullName || currentUser?.username || "Fractie Onafhankelijk Steenwijkerland"
+        currentUser?.fullName || currentUser?.username || `Fractie ${partyName}`
       );
       const blob = new Blob([pdfBytes], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);
@@ -544,10 +550,10 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
   const handleCopyEmailText = () => {
     const text = formatQuestionDossierAsPlainText(
       dossier,
-      currentUser?.fullName || currentUser?.username || "Fractie Onafhankelijk Steenwijkerland"
+      currentUser?.fullName || currentUser?.username || `Fractie ${partyName}`
     );
     navigator.clipboard.writeText(text);
-    toast.success("Officiële tekst gekopieerd! Plak direct in e-mail naar griffie@steenwijkerland.nl.");
+    toast.success(`Officiële tekst gekopieerd! Plak direct in e-mail naar ${griffieEmail}.`);
   };
 
   return (
@@ -666,7 +672,7 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
             type="text"
             value={dossier.title}
             onChange={(e) => setDossier((prev) => ({ ...prev, title: e.target.value }))}
-            placeholder="bijv. Schriftelijke vragen inzake budgetoverschrijding en geheimhouding Huis van Steenwijkerland"
+            placeholder={`bijv. Schriftelijke vragen inzake budgetoverschrijding en geheimhouding gemeentehuis ${municipalityName}`}
             className="w-full px-4 py-2.5 rounded-2xl bg-background border border-border/80 text-sm font-medium text-foreground focus:outline-hidden focus:ring-2 focus:ring-amber-500/40"
           />
         </div>
@@ -779,7 +785,7 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
             {/* Check A: Lokaal beleid? */}
             <div className="p-5 rounded-2xl bg-muted/30 border border-border/70 space-y-3">
               <label className="block text-sm font-bold text-foreground">
-                1. Gaat dit onderwerp over lokaal gemeentelijk beleid (Steenwijkerland)? <span className="text-rose-500">*</span>
+                1. Gaat dit onderwerp over lokaal gemeentelijk beleid ({municipalityName})? <span className="text-rose-500">*</span>
               </label>
               <p className="text-xs text-muted-foreground">
                 Valt dit binnen de wettelijke bevoegdheden van het college van B&W of de gemeenteraad (Gemeentewet art. 155/169)?
@@ -817,10 +823,10 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
                         🛑 STOP: Proces direct afgebroken!
                       </h5>
                       <p className="text-xs leading-relaxed mt-1 text-rose-900 dark:text-rose-200">
-                        Schriftelijke vragen op grond van artikel 41 van het Reglement van Orde kunnen uitsluitend worden gesteld over aangelegenheden die tot de bevoegdheid van het gemeentebestuur van Steenwijkerland behoren.
+                        Schriftelijke vragen op grond van het Reglement van Orde kunnen uitsluitend worden gesteld over aangelegenheden die tot de bevoegdheid van het gemeentebestuur van {municipalityName} behoren.
                       </p>
                       <p className="text-xs leading-relaxed mt-1.5 font-medium text-rose-900 dark:text-rose-300">
-                        Onderwerpen die onder de Provincie Overijssel, het Rijk, het Waterschap of het particuliere recht vallen, worden door de griffie per direct geweigerd. Verwijs de burger door naar het bevoegde bestuursorgaan.
+                        Onderwerpen die onder de provincie, het Rijk, het waterschap of het particuliere recht vallen, worden door de griffie per direct geweigerd. Verwijs de burger door naar het bevoegde bestuursorgaan.
                       </p>
                     </div>
                   </div>
@@ -987,7 +993,7 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
                     {dossier.scaleScore === 2 && "2 = Een wijk of kleine buurt"}
                     {dossier.scaleScore === 3 && "3 = Een heel dorp of meerdere buurten"}
                     {dossier.scaleScore === 4 && "4 = Grote doelgroep (bijv. alle ondernemers/ouderen)"}
-                    {dossier.scaleScore === 5 && "5 = De gehele gemeente Steenwijkerland"}
+                    {dossier.scaleScore === 5 && `5 = De gehele gemeente ${municipalityName}`}
                   </div>
                 </div>
               </div>
@@ -1460,7 +1466,7 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
               onChange={(e) =>
                 setDossier((prev) => ({ ...prev, journalistPitch: e.target.value }))
               }
-              placeholder="bijv. Steenwijkerland steekt € 480k extra in het project zonder raadsbesluit, terwijl de wethouder bezwoer dat er geen cent bij zou komen. De oppositie eist opheldering."
+              placeholder={`bijv. ${municipalityName} steekt € 480k extra in het project zonder raadsbesluit, terwijl de wethouder bezwoer dat er geen cent bij zou komen. De fractie eist opheldering.`}
               className="w-full p-4 rounded-2xl bg-background border border-border text-sm font-medium leading-relaxed text-foreground focus:outline-hidden focus:ring-2 focus:ring-amber-500/40"
             />
 
@@ -1537,7 +1543,7 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
                   rows={8}
                   value={dossier.considerans}
                   onChange={(e) => setDossier((prev) => ({ ...prev, considerans: e.target.value }))}
-                  placeholder={`De ondergetekende, lid van de raad der gemeente Steenwijkerland namens de fractie Onafhankelijk Steenwijkerland;\n\nOverwegende dat:\n- Het college in het verleden heeft toegezegd dat...\n- De huidige feitelijke realiteit daarmee in directe tegenspraak is...\n\nStelt de volgende vragen aan het College van B&W:`}
+                  placeholder={`De ondergetekende, lid van de raad der gemeente ${municipalityName} namens de fractie ${partyName};\n\nOverwegende dat:\n- Het college in het verleden heeft toegezegd dat...\n- De huidige feitelijke realiteit daarmee in directe tegenspraak is...\n\nStelt de volgende vragen aan het College van B&W:`}
                   className="w-full p-4 rounded-2xl bg-background border border-border text-xs leading-relaxed font-sans text-foreground focus:outline-hidden focus:ring-2 focus:ring-amber-500/40 font-mono"
                 />
                 <p className="text-[11px] text-muted-foreground">
@@ -1857,7 +1863,7 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
               <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-3 text-xs text-emerald-900 dark:text-emerald-200">
                 <Unlock className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                 <div>
-                  <strong>Document Generator ontgrendeld!</strong> U kunt nu de officiële fractiedocumenten downloaden in de huisstijl van Onafhankelijk Steenwijkerland.
+                  <strong>Document Generator ontgrendeld!</strong> U kunt nu de officiële fractiedocumenten downloaden in de huisstijl van {partyName}.
                 </div>
               </div>
             )}
@@ -1868,10 +1874,10 @@ export const VragenFormulatorWizard: React.FC<VragenFormulatorWizardProps> = ({
             <div className="flex items-center justify-between">
               <h4 className="text-sm font-bold text-foreground flex items-center gap-2">
                 <Download className="w-4 h-4 text-amber-500" />
-                Functie 5.2: Officiële Document Generator (Onafhankelijk Steenwijkerland Huisstijl)
+                Functie 5.2: Officiële Document Generator ({partyName} Huisstijl)
               </h4>
               <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold">
-                Klaar voor griffie@steenwijkerland.nl
+                Klaar voor {griffieEmail}
               </span>
             </div>
 

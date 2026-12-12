@@ -2,6 +2,7 @@ import express from "express";
 import crypto from "crypto";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { verifyAntiSpamSubmission, getClientIp } from "../antiSpamService.js";
+import { getEffectivePartySettings } from "../partySettingsService.js";
 
 export interface DonationRouterDeps {
   getDb: () => any;
@@ -107,9 +108,12 @@ export function createDonationRouter(deps: DonationRouterDeps): express.Router {
               price_data: {
                 currency: "eur",
                 product_data: {
-                  name: "Vrijwillige Gift aan Onafhankelijk Steenwijkerland",
-                  description:
-                    "Steun aan politieke partij Onafhankelijk Steenwijkerland (OSL) (Giftenreglement conform)",
+                  name: `Vrijwillige Gift aan ${getEffectivePartySettings().partyName}`,
+                  description: (() => {
+                    const p = getEffectivePartySettings();
+                    const lbl = p.partyShortName ? `${p.partyName} (${p.partyShortName})` : p.partyName;
+                    return `Steun aan politieke partij ${lbl} (Giftenreglement conform)`;
+                  })(),
                 },
                 unit_amount: Math.round(numAmount * 100),
               },

@@ -36,7 +36,12 @@ import {
   getTopicMunicipality,
   resolveRequestMunicipality,
 } from "./councilSharedHelpers.js";
-import { getEffectivePartySettings } from "../../partySettingsService.js";
+import {
+  getEffectivePartySettings,
+  getStandpuntBrandingContext,
+  getEffectiveOtherPartiesManifestos,
+  getOtherPartiesManifestosMeta,
+} from "../../partySettingsService.js";
 import { scrapeNotubizCouncilAgendas } from "../../notubizCouncilAdapter.js";
 import { redistributeCouncilTopicsToWijken } from "../../wijkDistributionService.js";
 import { syncNotubizAgendaToDossiers } from "../../agendaDossierSyncService.js";
@@ -96,6 +101,14 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
     return docUrl;
   };
 
+  const getEnrichOptions = () => {
+    const partySettings = getEffectivePartySettings();
+    return {
+      branding: getStandpuntBrandingContext(partySettings),
+      otherPartiesManifestos: getEffectiveOtherPartiesManifestos(),
+    };
+  };
+
   router.get("/api/council/topics", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
     const db = getDb();
     const partySettings = getEffectivePartySettings();
@@ -112,16 +125,22 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
     // Filter agenda topics strictly by active council provider (prevents Steenwijkerland iBabs leaking into Hoogeveen NotuBiz and vice-versa)
     const scopedRawTopics = hydratedTopics.filter((t: any) => isTopicMatchingProvider(t, activeProvider));
 
-    const cacheKey = `${activeProvider}_${partySettings.notubizOrganisationId || "ibabs"}_${scopedRawTopics.length}_${(db.users || []).length}_${db.councilScrapeSummary?.lastScrapedAt || ""}`;
+    const otherMeta = getOtherPartiesManifestosMeta();
+    const cacheKey = `${activeProvider}_${partySettings.notubizOrganisationId || "ibabs"}_${partySettings.partyName}_${partySettings.updatedAt || ""}_${otherMeta.count}_${otherMeta.updatedAt || ""}_${scopedRawTopics.length}_${(db.users || []).length}_${db.councilScrapeSummary?.lastScrapedAt || ""}`;
     const cached = topicsResponseCache.get(cacheKey);
     const now = Date.now();
     if (cached && now - cached.timestamp < 30000) {
       return res.json(cached.data);
     }
 
+    const enrichOptions = {
+      branding: getStandpuntBrandingContext(partySettings),
+      otherPartiesManifestos: getEffectiveOtherPartiesManifestos(),
+    };
+
     const topics = scopedRawTopics.map((t: any) => {
       const withMember = enrichTopicWithMemberData(t, db);
-      const enriched = enrichTopicWithStandpunten(withMember);
+      const enriched = enrichTopicWithStandpunten(withMember, enrichOptions);
 
       const lightDocs = (enriched.documents || []).map((d: any) => ({
         id: String(d.id),
@@ -264,7 +283,10 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
     const partySettings = getEffectivePartySettings();
     const activeProvider = partySettings.councilProvider === "notubiz" ? "notubiz" : "ibabs";
     const withMember = enrichTopicWithMemberData(topic, db);
-    const enriched = enrichTopicWithStandpunten(withMember);
+    const enriched = enrichTopicWithStandpunten(withMember, {
+      branding: getStandpuntBrandingContext(partySettings),
+      otherPartiesManifestos: getEffectiveOtherPartiesManifestos(),
+    });
     if (Array.isArray(enriched.documents)) {
       enriched.documents = enriched.documents.map((d: any) => ({
         ...d,
@@ -429,7 +451,7 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
     }
     topicsResponseCache.clear();
     const db = getDb();
-    const enriched = enrichTopicWithStandpunten(enrichTopicWithMemberData(updated, db));
+    const enriched = enrichTopicWithStandpunten(enrichTopicWithMemberData(updated, db), getEnrichOptions());
     return res.json({ success: true, topic: enriched });
   });
 
@@ -443,9 +465,10 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
     const db = getDb();
     const rawTopics = Array.isArray(db.councilAgendaTopics) ? db.councilAgendaTopics : [];
     const scopedTopics = rawTopics.filter((t: any) => isTopicMatchingProvider(t, activeProvider));
+    const enrichOptions = getEnrichOptions();
     const topics = scopedTopics.map((t: any) => {
       const withMember = enrichTopicWithMemberData(t, db);
-      return enrichTopicWithStandpunten(withMember);
+      return enrichTopicWithStandpunten(withMember, enrichOptions);
     });
     return res.json({ success: true, updatedCount: count, topics });
   });
@@ -577,8 +600,9 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
 
     saveDb(db);
     recordCouncilContribution(topic);
+    topicsResponseCache.clear();
 
-    const enriched = enrichTopicWithStandpunten(enrichTopicWithMemberData(topic, db));
+    const enriched = enrichTopicWithStandpunten(enrichTopicWithMemberData(topic, db), getEnrichOptions());
     return res.json({
       success: true,
       topic: enriched,
@@ -623,8 +647,9 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
 
     saveDb(db);
     recordCouncilContribution(topic);
+    topicsResponseCache.clear();
 
-    const enriched = enrichTopicWithStandpunten(enrichTopicWithMemberData(topic, db));
+    const enriched = enrichTopicWithStandpunten(enrichTopicWithMemberData(topic, db), getEnrichOptions());
     return res.json({
       success: true,
       topic: enriched,
@@ -1185,17 +1210,19 @@ export function createCouncilTopicsRouter(ctx: ServerRouteContext): express.Rout
         adjustedAt: new Date().toISOString(),
       }));
     }
+    const enrichOptions = getEnrichOptions();
     if (standpuntSummary) {
       topic.standpuntSummary = standpuntSummary;
     } else {
-      const enriched = enrichTopicWithStandpunten(topic);
+      const enriched = enrichTopicWithStandpunten(topic, enrichOptions);
       topic.standpuntSummary = enriched.standpuntSummary;
     }
 
     saveDb(db);
+    topicsResponseCache.clear();
     return res.json({
       success: true,
-      topic: enrichTopicWithStandpunten(enrichTopicWithMemberData(topic, db)),
+      topic: enrichTopicWithStandpunten(enrichTopicWithMemberData(topic, db), enrichOptions),
       message: "Standpunten succesvol opgeslagen."
     });
   });

@@ -159,15 +159,19 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
       suppliedBootstrapSecret.length > 0 &&
       timingSafeStringEqual(configuredBootstrapSecret, suppliedBootstrapSecret);
 
-    const assignedMunicipality = "steenwijkerland";
+    const activeParty = getEffectivePartySettings();
+    const activePartyLabel = activeParty.partyShortName
+      ? `${activeParty.partyName} (${activeParty.partyShortName})`
+      : activeParty.partyName;
+    const assignedMunicipality = (activeParty.municipalityName || "gemeente").toLowerCase().trim();
 
     const settings = db.membershipSettings || {
       enabled: true,
       amount: 12.00,
       currency: "eur",
       interval: "year",
-      productName: "Lidmaatschap Onafhankelijk Steenwijkerland (1 jaar)",
-      description: "Jaarlijkse partijcontributie voor leden van Onafhankelijk Steenwijkerland (OSL)",
+      productName: `Lidmaatschap ${activeParty.partyName} (1 jaar)`,
+      description: `Jaarlijkse partijcontributie voor leden van ${activePartyLabel}`,
       requirePaymentAtRegistration: true,
     };
 
@@ -216,7 +220,7 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
                 price_data: {
                   currency: (settings.currency || "eur").toLowerCase(),
                   product_data: {
-                    name: settings.productName || "Lidmaatschap Onafhankelijk Steenwijkerland (1 jaar)",
+                    name: settings.productName || `Lidmaatschap ${activeParty.partyName} (1 jaar)`,
                     description: settings.description || `Jaarlijkse lidmaatschapscontributie voor ${fullName || username}`,
                   },
                   unit_amount: Math.round((Number(settings.amount) || 12) * 100),
@@ -491,11 +495,45 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
       const partyPortalSubtitle = party.portalSubtitle;
       const partyPrimaryColor = party.primaryColor || "#143627";
       const partyAccentColor = party.accentColor || "#EAB308";
-      const partyDomain = (process.env.PRIMARY_DOMAIN || origin.replace(/^https?:\/\//i, "") || "onafhankelijksteenwijkerland.nl")
+      const isOsl =
+        partyName.toLowerCase().includes("steenwijkerland") ||
+        (party.municipalityName || "").toLowerCase().includes("steenwijkerland");
+
+      let originHost = "";
+      try {
+        const parsedOrigin = new URL(origin);
+        if (parsedOrigin.hostname && !["localhost", "127.0.0.1", "0.0.0.0"].includes(parsedOrigin.hostname)) {
+          originHost = parsedOrigin.hostname.toLowerCase();
+        }
+      } catch {
+        // ignore invalid origin
+      }
+      const envDomain = (process.env.PRIMARY_DOMAIN || "")
         .trim()
         .replace(/^https?:\/\//i, "")
-        .replace(/\/+$/, "");
-      const partyContactEmail = (party.contactEmail || process.env.SMTP_USER || `info@${partyDomain}`).trim();
+        .replace(/\/+$/, "")
+        .toLowerCase();
+      const safeEnvDomain = envDomain && (isOsl || !envDomain.includes("onafhankelijksteenwijkerland")) ? envDomain : "";
+      const emailDomain = (party.contactEmail || "").includes("@")
+        ? party.contactEmail.split("@")[1].trim().toLowerCase()
+        : "";
+      const partyDomain =
+        originHost ||
+        safeEnvDomain ||
+        emailDomain ||
+        (isOsl ? "onafhankelijksteenwijkerland.nl" : origin.replace(/^https?:\/\//i, "").replace(/\/+$/, ""));
+      const partyContactEmail = (
+        party.contactEmail ||
+        (isOsl ? process.env.SMTP_USER : "") ||
+        `info@${partyDomain}`
+      ).trim();
+
+      const rawLogoUrl = (party.logoUrl || party.logoDarkUrl || "").trim();
+      const resolvedLogoUrl = rawLogoUrl
+        ? rawLogoUrl.startsWith("http://") || rawLogoUrl.startsWith("https://")
+          ? rawLogoUrl
+          : `${origin}${rawLogoUrl.startsWith("/") ? rawLogoUrl : `/${rawLogoUrl}`}`
+        : "";
 
       const emailSubject = `Wachtwoord opnieuw instellen - ${partyLabel}`;
       const emailHtml = `
@@ -509,12 +547,13 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
             .header { text-align: center; margin-bottom: 24px; }
             .header h1 { color: ${partyPrimaryColor}; font-size: 24px; margin: 0 0 8px 0; }
             .btn { display: inline-block; background-color: ${partyPrimaryColor}; border-bottom: 3px solid ${partyAccentColor}; color: #ffffff !important; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 15px; margin: 20px 0; }
-            .footer { margin-top: 32px; pt-4; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; line-height: 1.5; }
+            .footer { margin-top: 32px; padding-top: 16px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; line-height: 1.5; }
           </style>
         </head>
         <body>
           <div class="container">
             <div class="header">
+              ${resolvedLogoUrl ? `<img src="${escapeHtmlBasic(resolvedLogoUrl)}" alt="${escapeHtmlBasic(partyName)}" style="max-height: 48px; max-width: 200px; width: auto; display: block; margin: 0 auto 12px auto;" />` : ""}
               <h1>${escapeHtmlBasic(partyName)}</h1>
               <p style="color: #64748b; font-size: 14px; margin: 0;">${escapeHtmlBasic(partyPortalSubtitle)}</p>
             </div>
@@ -539,7 +578,7 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
         </body>
         </html>
       `;
-      const emailText = `Beste ${user.name || user.username},\n\nEr is een aanvraag gedaan om het wachtwoord van uw ledenaccount bij ${partyLabel} opnieuw in te stellen.\n\nOpen deze link om een nieuw wachtwoord in te stellen:\n${resetUrl}\n\nDeze link is 1 uur geldig.\n\nMet vriendelijke groet,\n${partyLabel}`;
+      const emailText = `Beste ${user.fullName || user.name || user.username},\n\nEr is een aanvraag gedaan om het wachtwoord van uw ledenaccount bij ${partyLabel} opnieuw in te stellen.\n\nOpen deze link om een nieuw wachtwoord in te stellen:\n${resetUrl}\n\nDeze link is 1 uur geldig.\n\nMet vriendelijke groet,\n${partyLabel}`;
 
       try {
         const mailRes = await sendTransactionalEmail(user.email || normalizedEmail, emailSubject, emailHtml, emailText);
@@ -835,13 +874,23 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
       return isSubscribed && u.isActive !== false && !u.processingRestricted;
     });
 
+    const exportParty = getEffectivePartySettings();
+    const muniSlug = (exportParty.municipalityName || "leden")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "leden";
+    const fallbackMemberDomain =
+      (exportParty.contactEmail && exportParty.contactEmail.includes("@")
+        ? exportParty.contactEmail.split("@")[1].trim().toLowerCase()
+        : "") || `${muniSlug}.nl`;
+
     if (format === "txt") {
       const emails = subscribers
-        .map((u: any) => (u.email && u.email.trim()) || (u.username?.includes("@") ? u.username : `${u.username}@leden.onafhankelijksteenwijkerland.nl`))
+        .map((u: any) => (u.email && u.email.trim()) || (u.username?.includes("@") ? u.username : `${u.username}@leden.${fallbackMemberDomain}`))
         .filter(Boolean);
 
       res.setHeader("Content-Type", "text/plain; charset=utf-8");
-      res.setHeader("Content-Disposition", "attachment; filename=\"nieuwsbrief-leden-steenwijkerland.txt\"");
+      res.setHeader("Content-Disposition", `attachment; filename="nieuwsbrief-leden-${muniSlug}.txt"`);
       return res.send(emails.join("\n"));
     }
 
@@ -850,7 +899,7 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     const escapeCsv = (str: any) => `"${String(str || "").replace(/"/g, '""')}"`;
     
     const csvRows = subscribers.map((u: any) => {
-      const email = (u.email && u.email.trim()) || (u.username?.includes("@") ? u.username : `${u.username}@leden.onafhankelijksteenwijkerland.nl`);
+      const email = (u.email && u.email.trim()) || (u.username?.includes("@") ? u.username : `${u.username}@leden.${fallbackMemberDomain}`);
       return [
         escapeCsv(u.fullName || ""),
         escapeCsv(u.salutation || ""),
@@ -865,7 +914,7 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
     }).join("\r\n");
 
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
-    res.setHeader("Content-Disposition", "attachment; filename=\"nieuwsbrief-leden-steenwijkerland.csv\"");
+    res.setHeader("Content-Disposition", `attachment; filename="nieuwsbrief-leden-${muniSlug}.csv"`);
     return res.send("\uFEFF" + csvHeader + csvRows);
   });
 
@@ -884,8 +933,8 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
         id: String(item.id || `benefit-${idx + 1}`),
         text: String(item.text || ""),
         icon: String(item.icon || "CheckCircle2"),
-        imageUrl: String(item.imageUrl || "/assets/markt-steenwijk.jpg"),
-        imageAlt: String(item.imageAlt || item.text || "Voordeel Onafhankelijk Steenwijkerland"),
+        imageUrl: String(item.imageUrl || getEffectivePartySettings().heroBackgroundUrl || "/assets/markt-steenwijk.jpg"),
+        imageAlt: String(item.imageAlt || item.text || `Voordeel ${getEffectivePartySettings().partyName}`),
         order: idx + 1,
       }));
 
@@ -1025,8 +1074,8 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
           id: String(b.id || `benefit-${Date.now()}-${index}`),
           text: String(b.text || "").trim(),
           icon: String(b.icon || "CheckCircle2").trim(),
-          imageUrl: String(b.imageUrl || "/assets/markt-steenwijk.jpg").trim(),
-          imageAlt: String(b.imageAlt || b.text || "Voordeel Onafhankelijk Steenwijkerland").trim(),
+          imageUrl: String(b.imageUrl || getEffectivePartySettings().heroBackgroundUrl || "/assets/markt-steenwijk.jpg").trim(),
+          imageAlt: String(b.imageAlt || b.text || `Voordeel ${getEffectivePartySettings().partyName}`).trim(),
           order: typeof b.order === "number" ? b.order : index + 1,
         }));
         db.loginBenefits.sort((a: any, b: any) => (Number(a.order) || 0) - (Number(b.order) || 0));

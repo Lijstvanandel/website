@@ -3,6 +3,12 @@ import crypto from "crypto";
 import { getKvValue, setKvValue } from "./sqliteDatabase.js";
 import { loadVaultKv, saveVaultKv, saveVaultItem } from "./vaultDatabase.js";
 import { isTwoFactorActiveForUser, decryptTotpSecret, verifyTotpCode } from "./twoFactorService.js";
+import {
+  OTHER_PARTIES_MANIFESTOS,
+  type OtherPartyManifesto,
+  type PartyManifestoPassage,
+} from "../data/otherPartiesPrograms.js";
+import type { StandpuntBrandingContext } from "../lib/standpuntMatcher.js";
 
 export type MapPresetId = "steenwijkerland" | "hoogeveen" | "custom";
 export type CouncilProviderId = "ibabs" | "notubiz";
@@ -107,6 +113,8 @@ export interface MaskedPartySecretsStatus {
 
 const PARTY_SETTINGS_KV_KEY = "partySettings";
 const PARTY_SECRETS_VAULT_KEY = "partySecrets";
+const OTHER_PARTIES_KV_KEY = "otherPartiesManifestos";
+const OTHER_PARTIES_META_KV_KEY = "otherPartiesManifestosMeta";
 
 export const DEFAULT_HEX_PRIMARY = "#143627";
 export const DEFAULT_HEX_ACCENT = "#EAB308";
@@ -542,6 +550,47 @@ export function savePartyVaultSecrets(
   return next;
 }
 
+function formatSmtpFromAddress(
+  rawFrom: string,
+  fallbackEmail: string,
+  settings: PublicPartySettings,
+  isEnvSource: boolean
+): string {
+  const cleanPartyName = (settings.partyName || "Lokale Partij").replace(/["\r\n<>]/g, "").trim();
+  const isOsl =
+    settings.partyName.toLowerCase().includes("steenwijkerland") ||
+    settings.municipalityName.toLowerCase().includes("steenwijkerland");
+  const trimmed = (rawFrom || "").trim();
+
+  if (!trimmed) {
+    return `"${cleanPartyName}" <${fallbackEmail}>`;
+  }
+
+  const angleMatch = trimmed.match(/^(.*?)<([^<>@\s]+@[^<>@\s]+)>$/);
+  if (angleMatch) {
+    const existingDisplay = angleMatch[1].replace(/^["'\s]+|["'\s]+$/g, "").trim();
+    const emailAddr = angleMatch[2].trim();
+    const displayLower = existingDisplay.toLowerCase();
+    const leaksOsl =
+      !isOsl &&
+      (displayLower.includes("onafhankelijk steenwijkerland") ||
+        displayLower === "osl" ||
+        displayLower.includes("(osl)") ||
+        isEnvSource);
+    if (!existingDisplay || leaksOsl) {
+      return `"${cleanPartyName}" <${emailAddr}>`;
+    }
+    return trimmed;
+  }
+
+  // Bare email address without display name -> wrap with configured party name
+  if (trimmed.includes("@") && !trimmed.includes("<")) {
+    return `"${cleanPartyName}" <${trimmed}>`;
+  }
+
+  return `"${cleanPartyName}" <${fallbackEmail}>`;
+}
+
 export function getEffectiveSmtpConfig(): EffectiveSmtpConfig {
   const vault = loadPartyVaultSecrets();
   const settings = getEffectivePartySettings();
@@ -553,9 +602,7 @@ export function getEffectiveSmtpConfig(): EffectiveSmtpConfig {
   if (vaultHost && vaultUser && vaultPass) {
     const port = parseInt(String(vault.smtpPort || "465"), 10) || 465;
     const secure = typeof vault.smtpSecure === "boolean" ? vault.smtpSecure : port === 465;
-    const from =
-      (vault.smtpFrom || "").trim() ||
-      `"${settings.partyName.replace(/"/g, "")}" <${vaultUser}>`;
+    const from = formatSmtpFromAddress(vault.smtpFrom || "", vaultUser, settings, false);
     return {
       host: vaultHost,
       port,
@@ -576,9 +623,7 @@ export function getEffectiveSmtpConfig(): EffectiveSmtpConfig {
       process.env.SMTP_SECURE === "true" ||
       process.env.SMTP_SECURE === "ssl" ||
       port === 465;
-    const from =
-      (process.env.SMTP_FROM || "").trim() ||
-      `"${settings.partyName.replace(/"/g, "")}" <${envUser}>`;
+    const from = formatSmtpFromAddress(process.env.SMTP_FROM || "", envUser, settings, true);
     return {
       host: envHost,
       port,
@@ -596,9 +641,12 @@ export function getEffectiveSmtpConfig(): EffectiveSmtpConfig {
     secure: true,
     user: vaultUser || envUser,
     pass: "",
-    from:
-      (vault.smtpFrom || process.env.SMTP_FROM || "").trim() ||
-      `"${settings.partyName.replace(/"/g, "")}" <${settings.contactEmail}>`,
+    from: formatSmtpFromAddress(
+      (vault.smtpFrom || process.env.SMTP_FROM || "").trim(),
+      settings.contactEmail,
+      settings,
+      !vault.smtpFrom
+    ),
     source: "none",
   };
 }
@@ -733,3 +781,179 @@ export function recordPartySettingsAudit(entry: {
     console.warn("[PARTY SETTINGS AUDIT WARN]", err);
   }
 }
+
+export function getStandpuntBrandingContext(settings?: PublicPartySettings): StandpuntBrandingContext {
+  const s = settings || getEffectivePartySettings();
+  return {
+    partyName: s.partyName,
+    partyShortName: s.partyShortName,
+    municipalityName: s.municipalityName,
+    isDefaultOsl: isDefaultOslParty(s),
+  };
+}
+
+export interface OtherPartiesManifestosMeta {
+  source: "custom" | "default_osl" | "empty";
+  updatedAt?: string;
+  updatedBy?: string;
+  count: number;
+  totalPassages: number;
+}
+
+const VALID_OTHER_STANCES = new Set(["positief", "negatief", "genuanceerd"]);
+
+export function sanitizeOtherPartiesManifestos(raw: unknown): OtherPartyManifesto[] {
+  if (!Array.isArray(raw)) return [];
+  const usedPartyIds = new Set<string>();
+  const result: OtherPartyManifesto[] = [];
+
+  for (const item of raw.slice(0, 25)) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const partyName = String(obj.partyName || "").trim().slice(0, 80);
+    const partyFullName = String(obj.partyFullName || partyName).trim().slice(0, 140);
+    const rawId = String(obj.partyId || partyName)
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, "")
+      .slice(0, 20);
+    if (!partyName && !rawId) continue;
+
+    let partyId = rawId || `PARTIJ_${result.length + 1}`;
+    let suffix = 2;
+    while (usedPartyIds.has(partyId)) {
+      partyId = `${rawId.slice(0, 16)}_${suffix++}`;
+    }
+    usedPartyIds.add(partyId);
+
+    const programTitle = String(obj.programTitle || `Verkiezingsprogramma ${partyName || partyId}`).trim().slice(0, 180);
+    const programPdfUrl = sanitizeSafeUrl(obj.programPdfUrl, true);
+    const generalProfile = String(obj.generalProfile || "").trim().slice(0, 600);
+
+    const usedPassageIds = new Set<string>();
+    const rawPassages = Array.isArray(obj.passages) ? obj.passages : [];
+    const passages: PartyManifestoPassage[] = [];
+
+    for (const pItem of rawPassages.slice(0, 40)) {
+      if (!pItem || typeof pItem !== "object") continue;
+      const pObj = pItem as Record<string, unknown>;
+      const domain = String(pObj.domain || "overig")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "")
+        .slice(0, 40) || "overig";
+      const chapterOrSection = String(pObj.chapterOrSection || "Algemeen").trim().slice(0, 160);
+      const stanceSummary = String(pObj.stanceSummary || "").trim().slice(0, 1000);
+      const verbatimQuote = String(pObj.verbatimQuote || "").trim().slice(0, 2000);
+      const controlQuestionTemplate = String(pObj.controlQuestionTemplate || "").trim().slice(0, 600);
+
+      const rawKeywords = Array.isArray(pObj.keywords)
+        ? pObj.keywords.map((k) => String(k || "").trim())
+        : typeof pObj.keywords === "string"
+          ? pObj.keywords.split(/[,;\n]+/).map((k) => k.trim())
+          : [];
+      const keywords = Array.from(
+        new Set(rawKeywords.map((k) => k.toLowerCase().slice(0, 60)).filter((k) => k.length >= 2))
+      ).slice(0, 50);
+
+      const rawStance = String(pObj.defaultStance || "genuanceerd").trim().toLowerCase();
+      const defaultStance = (VALID_OTHER_STANCES.has(rawStance) ? rawStance : "genuanceerd") as
+        | "positief"
+        | "negatief"
+        | "genuanceerd";
+
+      if (!stanceSummary && !verbatimQuote && keywords.length === 0) continue;
+
+      const rawPid = String(pObj.id || `${partyId.toLowerCase()}_${domain}_${passages.length + 1}`)
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "_")
+        .slice(0, 60);
+      let pid = rawPid || `${partyId.toLowerCase()}_p_${passages.length + 1}`;
+      let pSuffix = 2;
+      while (usedPassageIds.has(pid)) {
+        pid = `${rawPid.slice(0, 52)}_${pSuffix++}`;
+      }
+      usedPassageIds.add(pid);
+
+      passages.push({
+        id: pid,
+        domain,
+        chapterOrSection,
+        keywords,
+        defaultStance,
+        stanceSummary,
+        verbatimQuote,
+        ...(controlQuestionTemplate ? { controlQuestionTemplate } : {}),
+      });
+    }
+
+    result.push({
+      partyId,
+      partyName: partyName || partyId,
+      partyFullName: partyFullName || partyName || partyId,
+      programTitle,
+      programPdfUrl,
+      generalProfile,
+      passages,
+    });
+  }
+
+  return result;
+}
+
+export function getEffectiveOtherPartiesManifestos(): OtherPartyManifesto[] {
+  try {
+    const stored = getKvValue<OtherPartyManifesto[]>(OTHER_PARTIES_KV_KEY);
+    if (Array.isArray(stored)) {
+      return stored;
+    }
+  } catch {
+    // ignore before sqlite init
+  }
+  const settings = getEffectivePartySettings();
+  if (isDefaultOslParty(settings)) {
+    return OTHER_PARTIES_MANIFESTOS;
+  }
+  return [];
+}
+
+export function getOtherPartiesManifestosMeta(): OtherPartiesManifestosMeta {
+  let stored: OtherPartyManifesto[] | null = null;
+  let storedMeta: { updatedAt?: string; updatedBy?: string } | null = null;
+  try {
+    stored = getKvValue<OtherPartyManifesto[]>(OTHER_PARTIES_KV_KEY);
+    storedMeta = getKvValue<{ updatedAt?: string; updatedBy?: string }>(OTHER_PARTIES_META_KV_KEY);
+  } catch {
+    stored = null;
+  }
+
+  if (Array.isArray(stored)) {
+    return {
+      source: "custom",
+      updatedAt: storedMeta?.updatedAt,
+      updatedBy: storedMeta?.updatedBy,
+      count: stored.length,
+      totalPassages: stored.reduce((acc, p) => acc + (Array.isArray(p.passages) ? p.passages.length : 0), 0),
+    };
+  }
+
+  const effective = getEffectiveOtherPartiesManifestos();
+  return {
+    source: effective.length > 0 ? "default_osl" : "empty",
+    count: effective.length,
+    totalPassages: effective.reduce((acc, p) => acc + (Array.isArray(p.passages) ? p.passages.length : 0), 0),
+  };
+}
+
+export function saveOtherPartiesManifestos(
+  raw: unknown,
+  updatedBy = "admin"
+): OtherPartyManifesto[] {
+  const sanitized = sanitizeOtherPartiesManifestos(raw);
+  const nowIso = new Date().toISOString();
+  setKvValue(OTHER_PARTIES_KV_KEY, sanitized);
+  setKvValue(OTHER_PARTIES_META_KV_KEY, { updatedAt: nowIso, updatedBy });
+  return sanitized;
+}
+

@@ -18,7 +18,13 @@ import {
   matchOtherPartiesForDocument,
   matchStandpuntenForDocument,
   matchStandpuntenForTopic,
+  formatBrandingPartyLabel,
 } from "../lib/standpuntMatcher.js";
+import {
+  getEffectivePartySettings,
+  getStandpuntBrandingContext,
+  getEffectiveOtherPartiesManifestos,
+} from "./partySettingsService.js";
 import { resolveCouncilDocumentUrlByName } from "./supportDossierService.js";
 import {
   isAllowedOfficialUrl,
@@ -509,7 +515,8 @@ function computeStandpuntenForSupportDoc(
     documents: [{ id: supportDoc.id, title: supportDoc.title, url: supportDoc.url }],
     matchedStandpunten: undefined,
   };
-  const standalone = matchStandpuntenForTopic(standaloneTopic).matched;
+  const branding = getStandpuntBrandingContext();
+  const standalone = matchStandpuntenForTopic(standaloneTopic, branding).matched;
 
   const combined: DocumentMatchedStandpunt[] = [...fromTopic];
   for (const st of standalone) {
@@ -526,17 +533,20 @@ function computeStandpuntenForSupportDoc(
   return combined;
 }
 
-function formatGroupedDocStandpuntenLines(standpunten: DocumentMatchedStandpunt[]): string[] {
+function formatGroupedDocStandpuntenLines(
+  standpunten: DocumentMatchedStandpunt[],
+  partyShortLabel = "Fractie"
+): string[] {
   const voor = standpunten.filter((s) => s.stance === "positief");
   const tegen = standpunten.filter((s) => s.stance === "negatief");
   const genuanceerd = standpunten.filter((s) => s.stance === "genuanceerd");
 
   const lines: string[] = [
-    `   OSL Standpunten telling: VOOR: ${voor.length} | TEGEN: ${tegen.length} | GENUANCEERD: ${genuanceerd.length} (Totaal: ${standpunten.length})`,
+    `   ${partyShortLabel} Standpunten telling: VOOR: ${voor.length} | TEGEN: ${tegen.length} | GENUANCEERD: ${genuanceerd.length} (Totaal: ${standpunten.length})`,
   ];
 
   if (standpunten.length === 0) {
-    lines.push("   -> Geen specifieke OSL-partijstandpunten aan dit losse document gekoppeld.");
+    lines.push(`   -> Geen specifieke ${partyShortLabel}-partijstandpunten aan dit losse document gekoppeld.`);
     return lines;
   }
 
@@ -563,20 +573,25 @@ function formatGroupedDocStandpuntenLines(standpunten: DocumentMatchedStandpunt[
 }
 
 function formatOtherPartiesLines(parties: OtherPartyStanceItem[], indent = "   "): string[] {
+  if (!parties || parties.length === 0) {
+    return [
+      `${indent}Overige raadsfracties: Nog niet geconfigureerd in Partij-instellingen.`,
+    ];
+  }
   const voor = parties.filter((p) => p.stance === "positief");
   const tegen = parties.filter((p) => p.stance === "negatief");
   const genuanceerd = parties.filter((p) => p.stance === "genuanceerd");
   const geen = parties.filter((p) => p.stance === "geen_standpunt");
 
   const lines: string[] = [
-    `${indent}Overige 8 raadsfracties (verkiezingsprogramma's 2026-2030): VOOR: ${voor.length} | TEGEN: ${tegen.length} | GENUANCEERD: ${genuanceerd.length} | GEEN STANDPUNT: ${geen.length}`,
+    `${indent}Overige ${parties.length} raadsfracties (verkiezingsprogramma's): VOOR: ${voor.length} | TEGEN: ${tegen.length} | GENUANCEERD: ${genuanceerd.length} | GEEN STANDPUNT: ${geen.length}`,
   ];
 
   const withStance = [...voor, ...tegen, ...genuanceerd];
   for (const p of withStance) {
     lines.push(`${indent}  - ${p.partyName}: [${formatOtherPartyStanceShort(p.stance)}] ${p.explanation}`);
     if (p.verbatimQuote) {
-      lines.push(`${indent}    Programmacitaat (${p.chapterOrSection || "2026-2030"}): "${p.verbatimQuote}"`);
+      lines.push(`${indent}    Programmacitaat (${p.chapterOrSection || "verkiezingsprogramma"}): "${p.verbatimQuote}"`);
     }
   }
   if (geen.length > 0) {
@@ -597,6 +612,12 @@ function buildStandpuntenOverviewReport(
     standpunten: DocumentMatchedStandpunt[];
   }[]
 ): string {
+  const partySettings = getEffectivePartySettings();
+  const branding = getStandpuntBrandingContext();
+  const activeOtherParties = getEffectiveOtherPartiesManifestos();
+  const partyLabel = formatBrandingPartyLabel(branding);
+  const partyShort = partySettings.partyShortName || partySettings.partyName || "Fractie";
+
   const topicStandpunten: MatchedStandpunt[] = topic.matchedStandpunten || [];
   const topicVoor = topicStandpunten.filter((s) => s.stance === "positief");
   const topicTegen = topicStandpunten.filter((s) => s.stance === "negatief");
@@ -604,7 +625,7 @@ function buildStandpuntenOverviewReport(
 
   const lines: string[] = [];
   lines.push("=========================================================================");
-  lines.push("ONAFHANKELIJK STEENWIJKERLAND (OSL) — STANDPUNTENOVERZICHT PER DOCUMENT");
+  lines.push(`${partyLabel.toUpperCase()} — STANDPUNTENOVERZICHT PER DOCUMENT`);
   lines.push("=========================================================================");
   lines.push(`Agendapunt:     ${topic.title}`);
   lines.push(`Vergadering:    ${topic.meetingTitle} (${topic.meetingDateDisplay || topic.meetingDate})`);
@@ -615,7 +636,7 @@ function buildStandpuntenOverviewReport(
 
   // DEEL 1: Totaaloverzicht agendapunt
   lines.push("-------------------------------------------------------------------------");
-  lines.push("DEEL 1: TOTAALOVERZICHT AGENDAPUNT (OSL PARTIJPROGRAMMA & FRACTIES)");
+  lines.push(`DEEL 1: TOTAALOVERZICHT AGENDAPUNT (${partyShort.toUpperCase()} PARTIJPROGRAMMA & FRACTIES)`);
   lines.push("-------------------------------------------------------------------------");
   lines.push(
     `Primaire stellingname: ${formatOslStanceLabel(topic.standpuntSummary?.primaryStance || "neutraal")}`
@@ -624,7 +645,7 @@ function buildStandpuntenOverviewReport(
     `Samenvatting:          ${topic.standpuntSummary?.summaryText || "Geen samenvatting beschikbaar."}`
   );
   lines.push(
-    `Telling OSL:           VOOR: ${topicVoor.length} | TEGEN: ${topicTegen.length} | GENUANCEERD: ${topicGenuanceerd.length} | Totaal: ${topicStandpunten.length}`
+    `Telling ${partyShort}:`.padEnd(23) + `VOOR: ${topicVoor.length} | TEGEN: ${topicTegen.length} | GENUANCEERD: ${topicGenuanceerd.length} | Totaal: ${topicStandpunten.length}`
   );
   lines.push("");
 
@@ -666,7 +687,7 @@ function buildStandpuntenOverviewReport(
   pushTopicGroup("GENUANCEERD", topicGenuanceerd);
 
   if (Array.isArray(topic.otherPartiesStances) && topic.otherPartiesStances.length > 0) {
-    lines.push("VERWACHTE POSITIES OVERIGE 8 RAADSFRACTIES (AGENDAPUNTBREED):");
+    lines.push(`VERWACHTE POSITIES OVERIGE ${topic.otherPartiesStances.length} RAADSFRACTIES (AGENDAPUNTBREED):`);
     lines.push(...formatOtherPartiesLines(topic.otherPartiesStances, "  "));
     lines.push("");
   }
@@ -685,13 +706,13 @@ function buildStandpuntenOverviewReport(
           ? doc.matchedStandpunten
           : matchStandpuntenForDocument(doc, topicStandpunten);
       const docOtherParties: OtherPartyStanceItem[] =
-        Array.isArray(doc.otherPartiesStances) && doc.otherPartiesStances.length === 8
+        Array.isArray(doc.otherPartiesStances) && doc.otherPartiesStances.length === activeOtherParties.length
           ? doc.otherPartiesStances
-          : matchOtherPartiesForDocument(doc, topic);
+          : matchOtherPartiesForDocument(doc, topic, activeOtherParties);
 
       lines.push(`${idx + 1}. ${doc.title}`);
       lines.push(`   Bestand in ZIP: ${zipPath}${downloaded ? "" : " (downloadlink-fallback)"}`);
-      lines.push(...formatGroupedDocStandpuntenLines(docStandpunten));
+      lines.push(...formatGroupedDocStandpuntenLines(docStandpunten, partyShort));
       lines.push(...formatOtherPartiesLines(docOtherParties, "   "));
       lines.push("");
     });
@@ -713,7 +734,7 @@ function buildStandpuntenOverviewReport(
       lines.push(`${idx + 1}. ${doc.title}`);
       lines.push(`   Bestand in ZIP: ${zipPath}${downloaded ? "" : " (downloadlink-fallback)"}`);
       lines.push(`   Archiefdossier: ${doc.dossier}${doc.matchedTags.length > 0 ? ` | Tags: ${doc.matchedTags.join(", ")}` : ""}`);
-      lines.push(...formatGroupedDocStandpuntenLines(standpunten));
+      lines.push(...formatGroupedDocStandpuntenLines(standpunten, partyShort));
 
       // Include any evidence findings citing this support document
       const normTitle = normalizeDocKey(doc.title);
@@ -777,14 +798,16 @@ function buildSupportDossierSummaryText(
   const dossier = topic.compiledDossier;
   if (!dossier) return "";
 
+  const partySettings = getEffectivePartySettings();
+  const partyLabel = formatBrandingPartyLabel(getStandpuntBrandingContext(partySettings));
   const fractieVragen =
     Array.isArray(dossier.fractieVragen) && dossier.fractieVragen.length > 0
       ? dossier.fractieVragen
-      : buildFactionControlQuestionsForTopic(topic);
+      : buildFactionControlQuestionsForTopic(topic, getEffectiveOtherPartiesManifestos());
 
   const lines: string[] = [];
   lines.push("=========================================================================");
-  lines.push("ONAFHANKELIJK STEENWIJKERLAND (OSL) — STEUNDOSSIER ANALYSE & BEWIJSLAST");
+  lines.push(`${partyLabel.toUpperCase()} — STEUNDOSSIER ANALYSE & BEWIJSLAST`);
   lines.push("=========================================================================");
   lines.push(`Agendapunt:       ${topic.title}`);
   lines.push(`Gecompileerd op:  ${dossier.compiledAt ? new Date(dossier.compiledAt).toLocaleString("nl-NL") : "Onbekend"}`);
@@ -852,7 +875,14 @@ export async function buildCouncilTopicExportZip(
   rawTopic: CouncilAgendaTopic,
   db: any
 ): Promise<ExportResult> {
-  const topic = enrichTopicWithStandpunten(rawTopic);
+  const partySettings = getEffectivePartySettings();
+  const partyBranding = getStandpuntBrandingContext(partySettings);
+  const partyLabel = formatBrandingPartyLabel(partyBranding);
+  const partyShort = partySettings.partyShortName || partySettings.partyName;
+  const topic = enrichTopicWithStandpunten(rawTopic, {
+    branding: partyBranding,
+    otherPartiesManifestos: getEffectiveOtherPartiesManifestos(),
+  });
   const agendaDocs = (Array.isArray(topic.documents) ? topic.documents : []).slice(0, MAX_ZIP_DOCS_PER_SECTION);
   const supportDocs = collectSupportDossierDocuments(topic, db).slice(0, MAX_ZIP_DOCS_PER_SECTION);
 
@@ -968,7 +998,7 @@ export async function buildCouncilTopicExportZip(
 
   const summaryContent = [
     `=============================================================`,
-    `ONAFHANKELIJK STEENWIJKERLAND (OSL) - RAADSSTUKKEN DOSSIER EXPORT`,
+    `${partyLabel.toUpperCase()} - RAADSSTUKKEN DOSSIER EXPORT`,
     `=============================================================`,
     ``,
     `Agendapunt:   ${topic.title}`,
@@ -978,7 +1008,7 @@ export async function buildCouncilTopicExportZip(
     `Fractielid:   ${topic.assignedName || "Nog niet toegewezen"}`,
     `Bronpagina:   ${topic.sourceUrl || "Niet beschikbaar"}`,
     ``,
-    `STANDPUNTEN SAMENVATTING (OSL):`,
+    `STANDPUNTEN SAMENVATTING (${partyShort.toUpperCase()}):`,
     `  Stellingname: ${formatOslStanceLabel(topic.standpuntSummary?.primaryStance || "neutraal")}`,
     `  Verdeling:    VOOR: ${posCount} | TEGEN: ${negCount} | GENUANCEERD: ${genCount}`,
     `  Zie bestand:  01_Standpunten_Overzicht_Per_Document.txt`,

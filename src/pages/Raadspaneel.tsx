@@ -88,6 +88,8 @@ import { ToezeggingenManager } from "@/components/council/ToezeggingenManager";
 import { MemberDocument } from "@/types/document";
 import { CouncilResearchManager } from "@/components/council/CouncilResearchManager";
 import { matchOtherPartiesForDocument } from "@/lib/standpuntMatcher";
+import type { OtherPartyManifesto } from "@/data/otherPartiesPrograms";
+import { isDefaultOslParty } from "@/context/PartySettingsContext";
 
 
 const PROCEDURAL_KEYWORDS = [
@@ -511,6 +513,27 @@ export default function Raadspaneel() {
   const [isIframeLoading, setIsIframeLoading] = useState(true);
   const [iframeLoadError, setIframeLoadError] = useState(false);
   const [expandedDocParties, setExpandedDocParties] = useState<Record<string, boolean>>({});
+  const [configuredOtherParties, setConfiguredOtherParties] = useState<OtherPartyManifesto[] | undefined>(undefined);
+  const isDefaultOsl = isDefaultOslParty(party);
+
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    fetch("/api/party-settings/other-parties", {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data || !Array.isArray(data.manifestos)) return;
+        setConfiguredOtherParties(data.manifestos);
+      })
+      .catch(() => {
+        // Fallback to topic.otherPartiesStances from API
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, party.partyName, party.municipalityName, party.updatedAt]);
 
   useEffect(() => {
     if (activeDoc) {
@@ -3133,6 +3156,7 @@ export default function Raadspaneel() {
                 <TopicStandpuntenSection
                   topic={selectedTopic}
                   token={token}
+                  otherPartiesManifestos={configuredOtherParties}
                   onTopicUpdated={updateTopic}
                   onOpenDocumentViewer={(doc) => {
                     setActiveDoc({ doc, topic: selectedTopic });
@@ -3143,6 +3167,7 @@ export default function Raadspaneel() {
                 <SupportDossierPanel
                   topic={selectedTopic}
                   token={token}
+                  otherPartiesManifestos={configuredOtherParties}
                   onDossierUpdated={updateTopic}
                   onOpenDocumentViewer={(doc, page) => {
                     setSecureViewerDoc(doc);
@@ -3290,12 +3315,28 @@ export default function Raadspaneel() {
                       {(selectedTopic.documents || []).map((doc) => {
                         const isViewedByMe = doc.viewedBy?.some((v) => v.username === user?.username);
                         const otherViewers = (doc.viewedBy || []).filter((v) => v.username !== user?.username);
-                        const docOtherParties =
-                          Array.isArray(doc.otherPartiesStances) && doc.otherPartiesStances.length === 8
-                            ? doc.otherPartiesStances
-                            : matchOtherPartiesForDocument(doc, selectedTopic);
+                        const docOtherParties = (() => {
+                          if (Array.isArray(configuredOtherParties)) {
+                            if (configuredOtherParties.length === 0) return [];
+                            if (
+                              Array.isArray(doc.otherPartiesStances) &&
+                              doc.otherPartiesStances.length === configuredOtherParties.length &&
+                              doc.otherPartiesStances.every(
+                                (item, idx) => item.partyId === configuredOtherParties[idx]?.partyId
+                              )
+                            ) {
+                              return doc.otherPartiesStances;
+                            }
+                            return matchOtherPartiesForDocument(doc, selectedTopic, configuredOtherParties);
+                          }
+                          if (Array.isArray(doc.otherPartiesStances)) {
+                            return doc.otherPartiesStances;
+                          }
+                          return isDefaultOsl ? matchOtherPartiesForDocument(doc, selectedTopic) : [];
+                        })();
                         const isDocPartiesExpanded = Boolean(expandedDocParties[doc.id]);
                         const docMatchedPartiesCount = docOtherParties.filter((p) => p.stance !== "geen_standpunt").length;
+                        const docTotalPartiesCount = docOtherParties.length;
 
                         return (
                           <div
@@ -3401,7 +3442,9 @@ export default function Raadspaneel() {
                                   >
                                     <Users className="w-3 h-3 text-accent shrink-0" />
                                     <span>
-                                      Posities andere partijen bij dit stuk ({docMatchedPartiesCount}/8 met programmapassage)
+                                      {docTotalPartiesCount > 0
+                                        ? `Posities andere partijen bij dit stuk (${docMatchedPartiesCount}/${docTotalPartiesCount} met programmapassage)`
+                                        : "Posities andere partijen bij dit stuk (nog niet ingesteld)"}
                                     </span>
                                     {isDocPartiesExpanded ? (
                                       <ChevronUp className="w-3 h-3 text-muted-foreground" />
@@ -3463,16 +3506,31 @@ export default function Raadspaneel() {
                             </div>
                             </div>
 
-                            {/* Uitvouwbaar overzicht van de 8 andere partijen voor dit specifieke vergaderstuk */}
+                            {/* Uitvouwbaar overzicht van andere partijen voor dit specifieke vergaderstuk */}
                             {isDocPartiesExpanded && (
                               <div className="pt-3 border-t border-border/60 space-y-2.5">
+                                {docOtherParties.length === 0 ? (
+                                  <div className="p-3 rounded-lg border border-dashed border-border bg-muted/20 text-xs text-muted-foreground flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                    <span>
+                                      Er zijn nog geen andere raadsfracties ingesteld voor deze gemeente. Configureer ze in Partij-instellingen → Raadsfracties &amp; Programma&apos;s.
+                                    </span>
+                                    <Link
+                                      to="/admin"
+                                      className="inline-flex items-center gap-1 text-accent font-semibold hover:underline shrink-0"
+                                    >
+                                      <span>Naar Partij-instellingen</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </Link>
+                                  </div>
+                                ) : (
+                                  <>
                                 <div className="flex items-center justify-between flex-wrap gap-2">
                                   <span className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
                                     <Scale className="w-3.5 h-3.5 text-accent" />
-                                    Hoe benaderen andere partijen &ldquo;{doc.title}&rdquo; o.b.v. hun verkiezingsprogramma 2026–2030?
+                                    Hoe benaderen andere partijen &ldquo;{doc.title}&rdquo; o.b.v. hun verkiezingsprogramma?
                                   </span>
                                   <span className="text-[10px] text-muted-foreground">
-                                    BGL • CDA • D66 • CPB • VVD • CU • STEM • PRO (GroenLinks-PvdA)
+                                    {docOtherParties.map((p) => p.partyName).join(" • ")}
                                   </span>
                                 </div>
 
@@ -3556,6 +3614,8 @@ export default function Raadspaneel() {
                                     );
                                   })}
                                 </div>
+                                  </>
+                                )}
                               </div>
                             )}
                           </div>
