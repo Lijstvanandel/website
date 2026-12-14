@@ -25,8 +25,11 @@ import {
   ExternalLink,
   Calendar,
   Users,
+  Square,
+  Terminal,
 } from "lucide-react";
 import { OtherPartiesProgramsManager } from "@/components/admin/OtherPartiesProgramsManager";
+import { NotubizSpeakersConfigurator } from "@/components/admin/NotubizSpeakersConfigurator";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -88,6 +91,32 @@ interface AdminWijkRow {
   gemeente?: string;
   keywords?: string[];
   councilTopicCount?: number;
+}
+
+interface ProvinceSyncStatusSnapshot {
+  isRunning: boolean;
+  isPaused?: boolean;
+  provider?: string;
+  provinceName?: string;
+  municipalityName?: string;
+  currentYear: number | null;
+  totalYears: number[];
+  totalMeetingsFound: number;
+  processedMeetings: number;
+  totalDocumentsFound: number;
+  scannedDocuments: number;
+  savedDocuments: number;
+  excludedDocuments: number;
+  localCount?: number;
+  steenwijkerlandCount: number;
+  provinciebreedCount: number;
+  externCount: number;
+  wijkLinksCreated?: number;
+  currentAction: string;
+  logs: Array<{ timestamp: string; message: string; level: "info" | "success" | "warn" | "error" }>;
+  startedAt: string | null;
+  completedAt: string | null;
+  error: string | null;
 }
 
 type SectionTab = "branding" | "finance" | "smtp" | "map" | "council" | "otherParties";
@@ -164,6 +193,7 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
   // Provincial scraper test & sync state
   const [testingProvince, setTestingProvince] = useState(false);
   const [startingProvinceSync, setStartingProvinceSync] = useState(false);
+  const [cancellingProvinceSync, setCancellingProvinceSync] = useState(false);
   const [redistributingProvince, setRedistributingProvince] = useState(false);
   const [provinceOrgansText, setProvinceOrgansText] = useState("");
   const [provinceIncludeText, setProvinceIncludeText] = useState("");
@@ -173,6 +203,9 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
     message: string;
     sampleMeetings?: Array<{ title: string; date: string; url: string }>;
   } | null>(null);
+  const [provinceSyncStatus, setProvinceSyncStatus] = useState<ProvinceSyncStatusSnapshot | null>(null);
+  const [provinceArchiveTotal, setProvinceArchiveTotal] = useState<number | null>(null);
+  const [refreshingProvinceStatus, setRefreshingProvinceStatus] = useState(false);
 
   // Step-up auth modal for sensitive updates & clean starter reset
   const [stepUpOpen, setStepUpOpen] = useState(false);
@@ -215,6 +248,52 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       // non-fatal
     }
   }, []);
+
+  const fetchProvinceSyncStatus = useCallback(
+    async (withDocumentsCount = false) => {
+      try {
+        const res = await fetch("/api/council/province/sync-status", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const data = await safeJson<any>(res, {});
+          if (data?.status) {
+            setProvinceSyncStatus(data.status as ProvinceSyncStatusSnapshot);
+          }
+        }
+        if (withDocumentsCount) {
+          const docRes = await fetch("/api/council/province/documents", {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (docRes.ok) {
+            const docData = await safeJson<any>(docRes, {});
+            if (typeof docData?.total === "number") {
+              setProvinceArchiveTotal(docData.total);
+            } else if (Array.isArray(docData?.documents)) {
+              setProvinceArchiveTotal(docData.documents.length);
+            }
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    },
+    [token]
+  );
+
+  useEffect(() => {
+    if (activeSection !== "council" || !form || form.provinceProvider === "disabled") return;
+    void fetchProvinceSyncStatus(true);
+  }, [activeSection, form?.provinceProvider, fetchProvinceSyncStatus]);
+
+  useEffect(() => {
+    if (activeSection !== "council") return;
+    if (!provinceSyncStatus?.isRunning && !startingProvinceSync) return;
+    const timer = window.setInterval(() => {
+      void fetchProvinceSyncStatus(true);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [activeSection, provinceSyncStatus?.isRunning, startingProvinceSync, fetchProvinceSyncStatus]);
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
@@ -714,10 +793,29 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       const data = await safeJson<any>(res, {});
       if (!res.ok) throw new Error(data?.error || "Kon provinciale sync niet starten.");
       toast.success(data.message || `Synchronisatie Provincie ${form.provinceName} gestart!`);
+      await fetchProvinceSyncStatus(true);
     } catch (err: any) {
       toast.error(err?.message || "Fout bij starten provinciale sync.");
     } finally {
       setStartingProvinceSync(false);
+    }
+  };
+
+  const handleCancelProvinceSync = async () => {
+    setCancellingProvinceSync(true);
+    try {
+      const res = await fetch("/api/council/province/cancel-sync", {
+        method: "POST",
+        headers: authHeaders,
+      });
+      const data = await safeJson<any>(res, {});
+      if (!res.ok) throw new Error(data?.error || "Kon provinciale sync niet stoppen.");
+      toast.info(data.message || "Provinciale synchronisatie wordt gestopt...");
+      await fetchProvinceSyncStatus(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Fout bij stoppen provinciale sync.");
+    } finally {
+      setCancellingProvinceSync(false);
     }
   };
 
@@ -731,7 +829,7 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
       const data = await safeJson<any>(res, {});
       if (!res.ok) throw new Error(data?.error || "Kon provinciale stukken niet verdelen.");
       toast.success(data.message || "Provinciale stukken opnieuw verdeeld over wijken & kernen.");
-      await fetchWijkenList();
+      await Promise.all([fetchWijkenList(), fetchProvinceSyncStatus(true)]);
     } catch (err: any) {
       toast.error(err?.message || "Fout bij verdelen over wijken.");
     } finally {
@@ -2140,6 +2238,15 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                     {syncingNotubiz ? "Ophalen & verdelen over wijken..." : "Nu raadsstukken ophalen & verdelen over wijken"}
                   </Button>
                 </div>
+
+                {/* NotuBiz Fraction Speakers & Automatic Video/CC Clipper */}
+                <NotubizSpeakersConfigurator
+                  token={token}
+                  form={form}
+                  setForm={setForm}
+                  onSaveSettings={handleSaveBranding}
+                  saving={savingBranding}
+                />
               </div>
             )}
 
@@ -2391,15 +2498,34 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                     <Button
                       type="button"
                       size="sm"
-                      disabled={startingProvinceSync}
+                      disabled={startingProvinceSync || Boolean(provinceSyncStatus?.isRunning)}
                       onClick={() => void handleStartProvinceSync()}
                       className="h-9 text-xs gap-2"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${startingProvinceSync ? "animate-spin" : ""}`} />
-                      {startingProvinceSync
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          startingProvinceSync || provinceSyncStatus?.isRunning ? "animate-spin" : ""
+                        }`}
+                      />
+                      {provinceSyncStatus?.isRunning
+                        ? `Sync Provincie ${form.provinceName} bezig...`
+                        : startingProvinceSync
                         ? "Provinciale sync starten..."
                         : `Haal Provincie ${form.provinceName} stukken op & verdeel`}
                     </Button>
+                    {provinceSyncStatus?.isRunning && (
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="sm"
+                        disabled={cancellingProvinceSync}
+                        onClick={() => void handleCancelProvinceSync()}
+                        className="h-9 text-xs gap-1.5"
+                      >
+                        <Square className="w-3 h-3" />
+                        Stop sync
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="outline"
@@ -2411,6 +2537,223 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                       <MapPin className={`w-3.5 h-3.5 ${redistributingProvince ? "animate-spin" : ""}`} />
                       Herverdeel over wijken
                     </Button>
+                  </div>
+
+                  {/* Live voortgangs- en statuspaneel Provincie-sync */}
+                  <div className="rounded-xl border border-border bg-background/80 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-foreground">
+                          Live status Provincie {form.provinceName} synchronisatie
+                        </span>
+                        {provinceSyncStatus?.isRunning ? (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            Actief bezig
+                          </span>
+                        ) : provinceSyncStatus?.error ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-destructive/15 text-destructive border border-destructive/30">
+                            <AlertCircle className="w-3 h-3" />
+                            Fout
+                          </span>
+                        ) : provinceSyncStatus?.completedAt ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Voltooid
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-muted text-muted-foreground">
+                            Gereed
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={refreshingProvinceStatus}
+                          onClick={async () => {
+                            setRefreshingProvinceStatus(true);
+                            await fetchProvinceSyncStatus(true);
+                            setRefreshingProvinceStatus(false);
+                          }}
+                          className="h-7 px-2 text-[11px] gap-1"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${refreshingProvinceStatus ? "animate-spin" : ""}`} />
+                          Vernieuw
+                        </Button>
+                        <a
+                          href="/raadspaneel"
+                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-border text-[11px] font-medium text-foreground hover:bg-muted transition-colors"
+                        >
+                          Open archief in Raadspaneel
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    </div>
+
+                    {provinceSyncStatus?.currentAction && (
+                      <div className="text-xs text-muted-foreground flex items-center gap-2">
+                        {provinceSyncStatus.isRunning && <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />}
+                        <span className="truncate">{provinceSyncStatus.currentAction}</span>
+                        {provinceSyncStatus.currentYear && (
+                          <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-muted text-foreground shrink-0">
+                            Jaar {provinceSyncStatus.currentYear}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {provinceSyncStatus && provinceSyncStatus.totalMeetingsFound > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px] text-muted-foreground font-mono">
+                          <span>
+                            Vergaderingen verwerkt: {provinceSyncStatus.processedMeetings} /{" "}
+                            {provinceSyncStatus.totalMeetingsFound}
+                          </span>
+                          <span>
+                            {Math.min(
+                              100,
+                              Math.round(
+                                (provinceSyncStatus.processedMeetings /
+                                  Math.max(1, provinceSyncStatus.totalMeetingsFound)) *
+                                  100
+                              )
+                            )}
+                            %
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                          <div
+                            className="h-full bg-accent transition-all duration-300"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.round(
+                                  (provinceSyncStatus.processedMeetings /
+                                    Math.max(1, provinceSyncStatus.totalMeetingsFound)) *
+                                    100
+                                )
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                      <div className="rounded-lg border border-border/70 bg-muted/20 px-2.5 py-2">
+                        <div className="text-[10px] uppercase tracking-wide text-muted-foreground">In archief</div>
+                        <div className="text-sm font-bold text-foreground font-mono">
+                          {provinceArchiveTotal !== null
+                            ? provinceArchiveTotal
+                            : provinceSyncStatus?.savedDocuments ?? 0}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-border/70 bg-muted/20 px-2.5 py-2">
+                        <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                          Opgeslagen (run)
+                        </div>
+                        <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400 font-mono">
+                          {provinceSyncStatus?.savedDocuments ?? 0}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-border/70 bg-muted/20 px-2.5 py-2">
+                        <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                          Lokaal / Generiek
+                        </div>
+                        <div className="text-sm font-bold text-foreground font-mono">
+                          {provinceSyncStatus?.localCount ?? provinceSyncStatus?.steenwijkerlandCount ?? 0}
+                          <span className="text-muted-foreground font-normal"> / </span>
+                          {provinceSyncStatus?.provinciebreedCount ?? 0}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-border/70 bg-muted/20 px-2.5 py-2">
+                        <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                          Uitgesloten
+                        </div>
+                        <div className="text-sm font-bold text-muted-foreground font-mono">
+                          {provinceSyncStatus?.excludedDocuments ?? 0}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-border/70 bg-muted/20 px-2.5 py-2">
+                        <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+                          Wijkkoppelingen
+                        </div>
+                        <div className="text-sm font-bold text-accent font-mono">
+                          {provinceSyncStatus?.wijkLinksCreated ?? 0}
+                        </div>
+                      </div>
+                    </div>
+
+                    {provinceSyncStatus?.error && (
+                      <div className="p-2.5 rounded-lg border border-destructive/35 bg-destructive/10 text-destructive text-xs flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{provinceSyncStatus.error}</span>
+                      </div>
+                    )}
+
+                    {(provinceSyncStatus?.startedAt || provinceSyncStatus?.completedAt) && (
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+                        {provinceSyncStatus.startedAt && (
+                          <span>
+                            Gestart:{" "}
+                            {new Date(provinceSyncStatus.startedAt).toLocaleString("nl-NL", {
+                              day: "2-digit",
+                              month: "2-digit",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              second: "2-digit",
+                            })}
+                          </span>
+                        )}
+                        {provinceSyncStatus.completedAt && (
+                          <span>
+                            Afgerond:{" "}
+                            {new Date(provinceSyncStatus.completedAt).toLocaleString("nl-NL", {
+                              day: "2-digit",
+                              month: "2-digit",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              second: "2-digit",
+                            })}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {Array.isArray(provinceSyncStatus?.logs) && provinceSyncStatus.logs.length > 0 && (
+                      <div className="rounded-lg border border-border/80 bg-zinc-950/90 text-zinc-100 p-2.5 space-y-1 max-h-40 overflow-y-auto font-mono text-[11px]">
+                        <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-zinc-400 pb-1 border-b border-zinc-800">
+                          <Terminal className="w-3 h-3" />
+                          Laatste sync-meldingen
+                        </div>
+                        {provinceSyncStatus.logs.slice(-10).map((entry, idx) => (
+                          <div
+                            key={`${entry.timestamp}-${idx}`}
+                            className={
+                              entry.level === "error"
+                                ? "text-red-400"
+                                : entry.level === "warn"
+                                ? "text-amber-300"
+                                : entry.level === "success"
+                                ? "text-emerald-400"
+                                : "text-zinc-300"
+                            }
+                          >
+                            <span className="text-zinc-500 mr-1.5">
+                              {new Date(entry.timestamp).toLocaleTimeString("nl-NL", {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                                second: "2-digit",
+                              })}
+                            </span>
+                            {entry.message}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

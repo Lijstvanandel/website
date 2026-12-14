@@ -33,6 +33,7 @@ import { ShareDialog } from "@/components/ShareDialog";
 import { BelafspraakDialog } from "@/components/BelafspraakDialog";
 import { toast } from "sonner";
 import { createEphemeralVisitToken, createVideoEngagementController } from "@/lib/contentTracker";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface VideoItem {
   id: string;
@@ -41,6 +42,7 @@ interface VideoItem {
   category?: string;
   date?: string;
   videoUrl?: string;
+  subtitleUrl?: string;
   thumbnailUrl?: string;
   description?: string;
   fractieledenIds?: string[];
@@ -53,6 +55,7 @@ interface VideoItem {
 
 export default function VideoDetail() {
   const { id } = useParams<{ id: string }>();
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const initialSnapshot = useMemo(() => getInitialPublicSnapshot(), []);
   const initialVideos: VideoItem[] = Array.isArray(initialSnapshot?.videos) ? initialSnapshot.videos : [];
   const initialTarget = useMemo(
@@ -161,20 +164,20 @@ export default function VideoDetail() {
       currentVideo.fractieledenIds && currentVideo.fractieledenIds.length > 0
         ? fractieleden.find((m) => String(m.id).toLowerCase() === String(currentVideo.fractieledenIds![0]).toLowerCase())
         : null;
-    const spName = matchedSpeaker?.name || "Onafhankelijk Steenwijkerland";
+    const spName = matchedSpeaker?.name || party.partyName;
     let cleanTitle = (currentVideo.burgerraadslidTitle || currentVideo.title || "").trim();
     cleanTitle = cleanTitle.replace(new RegExp(`^${spName}\\s+over\\s+`, "i"), "");
     cleanTitle = cleanTitle.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
     cleanTitle = cleanTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
     const formatted = `${spName} over ‘${cleanTitle}’`;
 
-    document.title = `${formatted} | Onafhankelijk Steenwijkerland`;
+    document.title = `${formatted} | ${party.partyName}`;
 
     const fullDesc = (currentVideo.description || "").trim();
     const shortDesc =
       fullDesc.length > 160
         ? `${fullDesc.slice(0, 157)}...`
-        : fullDesc || `Bekijk hoe ${spName} spreekt over ‘${cleanTitle}’ in de gemeenteraad van Steenwijkerland.`;
+        : fullDesc || `Bekijk hoe ${spName} spreekt over ‘${cleanTitle}’ in de gemeenteraad van ${party.municipalityName}.`;
 
     const metaDescEl = document.querySelector('meta[name="description"]');
     if (metaDescEl) {
@@ -201,6 +204,9 @@ export default function VideoDetail() {
       scriptEl.type = "application/ld+json";
       document.head.appendChild(scriptEl);
     }
+    const partyAltNames = isDefaultOsl
+      ? ["OSL", "Onafhankelijk Steenwijkerland", "voorheen Lijst van Andel"]
+      : [party.partyShortName, party.partyName].filter(Boolean);
     scriptEl.textContent = JSON.stringify({
       "@context": "https://schema.org",
       "@type": "VideoObject",
@@ -215,19 +221,19 @@ export default function VideoDetail() {
         "name": spName,
         "affiliation": {
           "@type": "PoliticalParty",
-          "name": "Onafhankelijk Steenwijkerland",
-          "alternateName": ["OSL", "Onafhankelijk Steenwijkerland", "voorheen Lijst van Andel"],
+          "name": party.partyName,
+          "alternateName": partyAltNames,
         },
       },
       "publisher": {
         "@type": "PoliticalParty",
-        "name": "Onafhankelijk Steenwijkerland",
-        "alternateName": ["OSL", "Onafhankelijk Steenwijkerland", "voorheen Lijst van Andel"],
+        "name": party.partyName,
+        "alternateName": partyAltNames,
         "url": origin,
       },
       "contentLocation": {
         "@type": "AdministrativeArea",
-        "name": currentVideo.wijkSlug ? `${currentVideo.wijkSlug}, Steenwijkerland` : "Steenwijkerland",
+        "name": currentVideo.wijkSlug ? `${currentVideo.wijkSlug}, ${party.municipalityName}` : party.municipalityName,
       },
     });
 
@@ -235,7 +241,7 @@ export default function VideoDetail() {
       const existing = document.getElementById(jsonLdId);
       if (existing) existing.remove();
     };
-  }, [currentVideo, fractieleden]);
+  }, [currentVideo, fractieleden, party, isDefaultOsl]);
 
   // Gekoppelde spreker (raadslid / burgerraadslid)
   const speaker = useMemo(() => {
@@ -467,6 +473,7 @@ export default function VideoDetail() {
                 url={currentVideo.videoUrl}
                 title={displayTitle}
                 poster={effectivePoster}
+                subtitleUrl={currentVideo.subtitleUrl}
                 videoId={currentVideo.id}
                 memberId={effectiveSpeakerId}
                 visitToken={videoVisitToken}

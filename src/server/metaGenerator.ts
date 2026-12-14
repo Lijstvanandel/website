@@ -29,10 +29,28 @@ export interface PageMetadata {
   robots?: string;
 }
 
-const DEFAULT_IMAGE_PATH = "/8842e9c9-2918-4e36-affe-c6a849fb0f0e.webp";
-const DEFAULT_IMAGE = "https://onafhankelijksteenwijkerland.nl/8842e9c9-2918-4e36-affe-c6a849fb0f0e.webp";
-const DEFAULT_TITLE = "Onafhankelijk Steenwijkerland (OSL) | Lokale Politiek Steenwijkerland";
-const DEFAULT_DESC = "Officiële website en ledenportaal van politieke partij Onafhankelijk Steenwijkerland (OSL) in Steenwijkerland met nieuws, fractieleden, agenda, standpunten en wijkpagina's.";
+const DEFAULT_OSL_IMAGE_PATH = "/8842e9c9-2918-4e36-affe-c6a849fb0f0e.webp";
+const DEFAULT_OSL_IMAGE = "https://onafhankelijksteenwijkerland.nl/8842e9c9-2918-4e36-affe-c6a849fb0f0e.webp";
+const DEFAULT_OSL_TITLE = "Onafhankelijk Steenwijkerland (OSL) | Lokale Politiek Steenwijkerland";
+const DEFAULT_OSL_DESC =
+  "Officiële website en ledenportaal van politieke partij Onafhankelijk Steenwijkerland (OSL) in Steenwijkerland met nieuws, fractieleden, agenda, standpunten en wijkpagina's.";
+
+function getProvinceIsoRegion(provinceName?: string, provider?: string): string {
+  const norm = String(provinceName || "").trim().toLowerCase();
+  if (norm.includes("drenthe") || provider === "drenthe_go") return "NL-DR";
+  if (norm.includes("overijssel") || provider === "overijssel_notubiz") return "NL-OV";
+  if (norm.includes("fries") || norm.includes("frysl")) return "NL-FR";
+  if (norm.includes("groning")) return "NL-GR";
+  if (norm.includes("gelderland")) return "NL-GE";
+  if (norm.includes("flevoland")) return "NL-FL";
+  if (norm.includes("utrecht")) return "NL-UT";
+  if (norm.includes("noord-holland")) return "NL-NH";
+  if (norm.includes("zuid-holland")) return "NL-ZH";
+  if (norm.includes("zeeland")) return "NL-ZE";
+  if (norm.includes("brabant")) return "NL-NB";
+  if (norm.includes("limburg")) return "NL-LI";
+  return "NL-OV";
+}
 
 function slugifySeo(text?: string): string {
   if (!text || typeof text !== "string") return "";
@@ -68,15 +86,16 @@ function truncate(text: string, maxLen = 150): string {
   return (lastSpace > 0 ? cut.substring(0, lastSpace) : cut) + "...";
 }
 
-function resolveImageUrl(baseUrl: string, imgPath?: string): string {
+function resolveImageUrl(baseUrl: string, imgPath?: string, fallbackUrl?: string): string {
   const isLocalOnly =
     baseUrl.includes("localhost") ||
     baseUrl.includes("127.0.0.1") ||
     baseUrl.includes("0.0.0.0");
   const effectiveBase = isLocalOnly ? "https://onafhankelijksteenwijkerland.nl" : baseUrl;
+  const resolvedFallback = fallbackUrl || `${effectiveBase}${DEFAULT_OSL_IMAGE_PATH}`;
 
   if (!imgPath) {
-    return `${effectiveBase}${DEFAULT_IMAGE_PATH}`;
+    return resolvedFallback;
   }
 
   if (imgPath.startsWith("http://") || imgPath.startsWith("https://")) {
@@ -91,8 +110,8 @@ function resolveImageUrl(baseUrl: string, imgPath?: string): string {
   }
 
   let cleanPath = imgPath.startsWith("/") ? imgPath : `/${imgPath}`;
-  if (cleanPath === DEFAULT_IMAGE_PATH) {
-    return `${effectiveBase}${DEFAULT_IMAGE_PATH}`;
+  if (cleanPath === DEFAULT_OSL_IMAGE_PATH) {
+    return `${effectiveBase}${DEFAULT_OSL_IMAGE_PATH}`;
   }
   // WhatsApp & certain crawlers do not unfurl arbitrary .webp thumbnails. Convert to corresponding .jpg or .png if present
   if (cleanPath.endsWith(".webp")) {
@@ -108,26 +127,20 @@ function resolveImageUrl(baseUrl: string, imgPath?: string): string {
       fs.existsSync(path.join(process.cwd(), "dist", pngCandidate))
     ) {
       cleanPath = pngCandidate;
-    } else {
-      // Fallback: If no local jpg or png candidate exists, use guaranteed public default image
-      return `${effectiveBase}${DEFAULT_IMAGE_PATH}`;
+    } else if (!cleanPath.startsWith("/uploads/")) {
+      return resolvedFallback;
     }
   }
 
   return `${effectiveBase}${cleanPath}`;
 }
 
-function extractYouTubeThumb(videoUrl?: string): string | null {
-  if (!videoUrl || typeof videoUrl !== "string") return null;
-  const ytRegex = /(?:youtube\.com\/(?:[^/\n\s]+\/\S+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i;
-  const match = videoUrl.trim().match(ytRegex);
-  return match && match[1] ? `https://img.youtube.com/vi/${match[1]}/hqdefault.jpg` : null;
-}
-
 function extractVideoEmbedUrl(videoUrl?: string): string | null {
   if (!videoUrl || typeof videoUrl !== "string") return null;
   const trimmed = videoUrl.trim();
-  const ytMatch = trimmed.match(/(?:youtube\.com\/(?:[^/\n\s]+\/\S+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i);
+  const ytMatch = trimmed.match(
+    /(?:youtube\.com\/(?:[^/\n\s]+\/\S+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i
+  );
   if (ytMatch && ytMatch[1]) {
     return `https://www.youtube.com/embed/${ytMatch[1]}`;
   }
@@ -148,6 +161,25 @@ function toIsoDateString(rawDate?: string): string {
 }
 
 export function getPageMetadata(urlPath: string, host: string, db: Record<string, any>): PageMetadata {
+  const party = getEffectivePartySettings();
+  const isOsl = isDefaultOslParty(party);
+  const partyName = String(party.partyName || "").trim() || "Onafhankelijk Steenwijkerland";
+  const partyShort = String(party.partyShortName || "").trim() || (isOsl ? "OSL" : partyName);
+  const partyLabel =
+    partyShort && partyShort.toLowerCase() !== partyName.toLowerCase()
+      ? `${partyName} (${partyShort})`
+      : partyName;
+  const municipality = String(party.municipalityName || "").trim() || "Steenwijkerland";
+  const provinceName =
+    String(party.provinceName || "").trim() ||
+    (party.provinceProvider === "drenthe_go" ? "Drenthe" : "Overijssel");
+  const slogan =
+    String(party.slogan || "").trim() ||
+    (isOsl ? "Voor de inwoners van Steenwijkerland" : `Voor alle inwoners van ${municipality}`);
+  const contactEmail =
+    String(party.contactEmail || "").trim() ||
+    (isOsl ? "fractie@onafhankelijksteenwijkerland.nl" : "");
+
   const cleanHost = (host || "").split(",")[0].trim().split(":")[0].toLowerCase();
   const primaryDomain = (process.env.PRIMARY_DOMAIN || "onafhankelijksteenwijkerland.nl")
     .replace(/^https?:\/\//i, "")
@@ -160,11 +192,11 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
     cleanHost.includes("lovable.app") ||
     cleanHost.includes("run.app");
   const isAliasDomain =
-    cleanHost === `www.${primaryDomain}` ||
-    cleanHost.includes("scientiarum.nl") ||
-    cleanHost.includes("lijstvanandel.nl");
-  // Zorg dat zoekmachines en social crawlers altijd onafhankelijksteenwijkerland.nl als leidend canoniek domein zien
-  const effectiveHost = (isLocal || isPreview || isAliasDomain || !cleanHost) ? primaryDomain : cleanHost;
+    isOsl &&
+    (cleanHost === `www.${primaryDomain}` ||
+      cleanHost.includes("scientiarum.nl") ||
+      cleanHost.includes("lijstvanandel.nl"));
+  const effectiveHost = isLocal || isPreview || isAliasDomain || !cleanHost ? primaryDomain : cleanHost;
   const baseUrl = `https://${effectiveHost}`;
   const pathParts = urlPath.split("?");
   const rawPath = pathParts[0].split("#")[0];
@@ -173,19 +205,71 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
   const queryParams = new URLSearchParams(queryString);
   const canonicalUrl = `${baseUrl}${cleanPath === "/" ? "" : cleanPath}`;
 
+  const partyFallbackOg = isOsl
+    ? DEFAULT_OSL_IMAGE
+    : resolveImageUrl(
+        baseUrl,
+        party.heroBackgroundUrl || party.logoUrl || party.logoDarkUrl || "/pwa-512x512.png",
+        `${baseUrl}/pwa-512x512.png`
+      );
+  const partyLogoUrl = isOsl
+    ? `${baseUrl}/assets/osl-logo.webp`
+    : resolveImageUrl(baseUrl, party.logoUrl || party.logoDarkUrl || "/pwa-512x512.png", `${baseUrl}/pwa-512x512.png`);
+  const partyLogoPngUrl = isOsl ? `${baseUrl}/assets/osl-logo.png` : partyLogoUrl;
+
+  const defaultTitle = isOsl ? DEFAULT_OSL_TITLE : `${partyLabel} | Lokale Politiek ${municipality}`;
+  const defaultDesc = isOsl
+    ? DEFAULT_OSL_DESC
+    : `Officiële website en ledenportaal van politieke partij ${partyLabel} in ${municipality} met nieuws, fractieleden, agenda, standpunten en wijkpagina's.`;
+
+  const activeFractieleden =
+    Array.isArray(db?.fractieleden) && db.fractieleden.length > 0
+      ? db.fractieleden
+      : isOsl
+      ? DEFAULT_FRACTIELEDEN
+      : [];
+
   // 1. Home
   if (cleanPath === "/" || cleanPath === "") {
+    const homeTitle = isOsl
+      ? "Onafhankelijk Steenwijkerland (OSL) | Voor de inwoners van Steenwijkerland"
+      : `${partyLabel} | ${slogan}`;
+    const homeDesc = isOsl
+      ? "Onafhankelijk Steenwijkerland (OSL) zet zich in voor nuchtere politiek, betaalbare woningbouw voor inwoners en behoud van dorpen en wijken in Steenwijkerland."
+      : `${partyLabel} zet zich in voor betrokken lokale politiek, sterke dorpen en wijken en een direct aanspreekbare fractie in ${municipality}.`;
+    const homeOgTitle = isOsl
+      ? "Onafhankelijk Steenwijkerland (OSL) - Onafhankelijke Lokale Politiek"
+      : `${partyLabel} - Lokale Politiek ${municipality}`;
+    const homeOgDesc = isOsl
+      ? "Voorrang voor lokale woningzoekenden, behoud van voorzieningen in onze dorpen en een direct aanspreekbare fractie."
+      : homeDesc;
+    const sameAsLinks = [party.facebookUrl, party.instagramUrl]
+      .map((u) => String(u || "").trim())
+      .filter((u) => u.startsWith("http://") || u.startsWith("https://"));
+
+    const memberList = activeFractieleden.slice(0, 8).map((m: any) => ({
+      "@type": "Person",
+      name: m.name,
+      jobTitle: m.role || m.type || "Gemeenteraadslid",
+    }));
+
     return {
-      title: "Onafhankelijk Steenwijkerland (OSL) | Voor de inwoners van Steenwijkerland",
-      description: "Onafhankelijk Steenwijkerland (OSL) zet zich in voor nuchtere politiek, betaalbare woningbouw voor inwoners en behoud van dorpen en wijken in Steenwijkerland.",
-      ogTitle: "Onafhankelijk Steenwijkerland (OSL) - Onafhankelijke Lokale Politiek",
-      ogDescription: "Voorrang voor lokale woningzoekenden, behoud van voorzieningen in onze dorpen en een direct aanspreekbare fractie.",
-      ogImage: DEFAULT_IMAGE,
-      ogImageType: "image/webp",
-      ogImageWidth: 1024,
-      ogImageHeight: 1024,
-      ogImageAlt: "Onafhankelijk Steenwijkerland (OSL)",
-      preloadImage: "/assets/steenwijk-aerial.webp",
+      title: homeTitle,
+      description: homeDesc,
+      ogTitle: homeOgTitle,
+      ogDescription: homeOgDesc,
+      ogImage: partyFallbackOg,
+      ogImageType: partyFallbackOg.toLowerCase().endsWith(".webp")
+        ? "image/webp"
+        : partyFallbackOg.toLowerCase().endsWith(".png")
+        ? "image/png"
+        : "image/jpeg",
+      ogImageWidth: isOsl ? 1024 : 1200,
+      ogImageHeight: isOsl ? 1024 : 630,
+      ogImageAlt: partyLabel,
+      preloadImage: isOsl
+        ? "/assets/steenwijk-aerial.webp"
+        : party.heroBackgroundUrl?.trim() || undefined,
       ogType: "website",
       canonicalUrl,
       structuredData: {
@@ -194,61 +278,53 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
           {
             "@type": "PoliticalParty",
             "@id": `${baseUrl}/#party`,
-            "name": "Onafhankelijk Steenwijkerland",
-            "alternateName": ["OSL", "Onafhankelijk Steenwijkerland (OSL)", "voorheen Lijst van Andel", "LvA"],
-            "url": baseUrl,
-            "logo": `${baseUrl}/assets/osl-logo.webp`,
-            "image": DEFAULT_IMAGE,
-            "description": "Onafhankelijke lokale politieke partij in de gemeenteraad van Steenwijkerland, opkomend voor lokale inwoners, betaalbare starterswoningen en leefbare kernen.",
-            "address": {
+            name: partyName,
+            alternateName: isOsl
+              ? ["OSL", "Onafhankelijk Steenwijkerland (OSL)", "voorheen Lijst van Andel", "LvA"]
+              : Array.from(new Set([partyShort, partyLabel].filter(Boolean))),
+            url: baseUrl,
+            logo: partyLogoUrl,
+            image: partyFallbackOg,
+            description: homeDesc,
+            address: {
               "@type": "PostalAddress",
-              "streetAddress": "Vendelweg 1",
-              "addressLocality": "Steenwijk",
-              "addressRegion": "Overijssel",
-              "postalCode": "8331 XE",
-              "addressCountry": "NL"
+              streetAddress: isOsl ? "Vendelweg 1" : party.postalAddress || "",
+              addressLocality: isOsl ? "Steenwijk" : party.mapCenterName || municipality,
+              addressRegion: provinceName,
+              ...(isOsl ? { postalCode: "8331 XE" } : {}),
+              addressCountry: "NL",
             },
-            "areaServed": {
+            areaServed: {
               "@type": "AdministrativeArea",
-              "name": "Steenwijkerland",
-              "sameAs": "https://nl.wikipedia.org/wiki/Steenwijkerland"
+              name: municipality,
+              ...(isOsl ? { sameAs: "https://nl.wikipedia.org/wiki/Steenwijkerland" } : {}),
             },
-            "contactPoint": {
-              "@type": "ContactPoint",
-              "contactType": "fractiesecretariaat",
-              "email": "fractie@onafhankelijksteenwijkerland.nl",
-              "availableLanguage": ["Dutch", "Nederlands"]
-            },
-            "member": [
-              {
-                "@type": "Person",
-                "name": "Sammy van Andel",
-                "jobTitle": "Fractievoorzitter en Gemeenteraadslid"
-              },
-              {
-                "@type": "Person",
-                "name": "Lisa Mars",
-                "jobTitle": "Gemeenteraadslid"
-              }
-            ],
-            "sameAs": [
-              "https://www.facebook.com/onafhankelijksteenwijkerland",
-              "https://www.instagram.com/onafhankelijksteenwijkerland"
-            ]
+            ...(contactEmail
+              ? {
+                  contactPoint: {
+                    "@type": "ContactPoint",
+                    contactType: "fractiesecretariaat",
+                    email: contactEmail,
+                    availableLanguage: ["Dutch", "Nederlands"],
+                  },
+                }
+              : {}),
+            ...(memberList.length > 0 ? { member: memberList } : {}),
+            ...(sameAsLinks.length > 0 ? { sameAs: sameAsLinks } : {}),
           },
           {
             "@type": "WebSite",
             "@id": `${baseUrl}/#website`,
-            "url": baseUrl,
-            "name": "Onafhankelijk Steenwijkerland (OSL)",
-            "description": DEFAULT_DESC,
-            "publisher": {
-              "@id": `${baseUrl}/#party`
+            url: baseUrl,
+            name: partyLabel,
+            description: defaultDesc,
+            publisher: {
+              "@id": `${baseUrl}/#party`,
             },
-            "inLanguage": "nl-NL"
-          }
-        ]
-      }
+            inLanguage: "nl-NL",
+          },
+        ],
+      },
     };
   }
 
@@ -261,24 +337,23 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
     } catch {
       // keep raw
     }
-    const article = (db?.news || []).find((n: any) =>
-      String(n.id).toLowerCase() === articleId ||
-      (n.slug && String(n.slug).toLowerCase() === articleId) ||
-      (n.title && slugifySeo(n.title) === articleId)
+    const article = (db?.news || []).find(
+      (n: any) =>
+        String(n.id).toLowerCase() === articleId ||
+        (n.slug && String(n.slug).toLowerCase() === articleId) ||
+        (n.title && slugifySeo(n.title) === articleId)
     );
 
     if (article) {
       const cleanDesc =
         truncate(stripHtml(article.excerpt || article.description || article.content || ""), 160) ||
-        `${article.title} — Nieuws en onderzoek van Onafhankelijk Steenwijkerland (OSL).`;
+        `${article.title} — Nieuws en onderzoek van ${partyLabel}.`;
       const rawImage = article.thumbnailUrl || article.headerUrl || article.image || article.imageUrl;
-      const articleImage = resolveImageUrl(baseUrl, rawImage);
-      const title = `${article.title} | Onafhankelijk Steenwijkerland`;
+      const articleImage = resolveImageUrl(baseUrl, rawImage, partyFallbackOg);
+      const title = `${article.title} | ${partyName}`;
       const rawAuthor = String(article.authorName || article.author || "").trim();
       const safeAuthor =
-        !rawAuthor || rawAuthor.toLowerCase().startsWith("tempadmin")
-          ? "Onafhankelijk Steenwijkerland"
-          : rawAuthor;
+        !rawAuthor || rawAuthor.toLowerCase().startsWith("tempadmin") ? partyName : rawAuthor;
 
       return {
         title,
@@ -300,55 +375,55 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
           "@graph": [
             {
               "@type": "NewsArticle",
-              "headline": article.title,
-              "description": cleanDesc,
-              "image": [articleImage],
-              "datePublished": article.createdAt || article.date,
-              "dateModified": article.updatedAt || article.createdAt || article.date,
-              "inLanguage": "nl-NL",
-              "author": {
+              headline: article.title,
+              description: cleanDesc,
+              image: [articleImage],
+              datePublished: article.createdAt || article.date,
+              dateModified: article.updatedAt || article.createdAt || article.date,
+              inLanguage: "nl-NL",
+              author: {
                 "@type": "Organization",
-                "name": article.author || "Onafhankelijk Steenwijkerland",
-                "url": baseUrl
+                name: safeAuthor,
+                url: baseUrl,
               },
-              "publisher": {
+              publisher: {
                 "@type": "PoliticalParty",
-                "name": "Onafhankelijk Steenwijkerland",
-                "logo": {
+                name: partyName,
+                logo: {
                   "@type": "ImageObject",
-                  "url": `${baseUrl}/assets/osl-logo.png`
-                }
+                  url: partyLogoPngUrl,
+                },
               },
-              "mainEntityOfPage": {
+              mainEntityOfPage: {
                 "@type": "WebPage",
-                "@id": canonicalUrl
-              }
+                "@id": canonicalUrl,
+              },
             },
             {
               "@type": "BreadcrumbList",
-              "itemListElement": [
+              itemListElement: [
                 {
                   "@type": "ListItem",
-                  "position": 1,
-                  "name": "Home",
-                  "item": baseUrl
+                  position: 1,
+                  name: "Home",
+                  item: baseUrl,
                 },
                 {
                   "@type": "ListItem",
-                  "position": 2,
-                  "name": "Nieuws",
-                  "item": `${baseUrl}/nieuws`
+                  position: 2,
+                  name: "Nieuws",
+                  item: `${baseUrl}/nieuws`,
                 },
                 {
                   "@type": "ListItem",
-                  "position": 3,
-                  "name": article.title,
-                  "item": canonicalUrl
-                }
-              ]
-            }
-          ]
-        }
+                  position: 3,
+                  name: article.title,
+                  item: canonicalUrl,
+                },
+              ],
+            },
+          ],
+        },
       };
     }
   }
@@ -356,13 +431,15 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
   // 3. Nieuwsoverzicht: /nieuws
   if (cleanPath === "/nieuws") {
     return {
-      title: "Laatste Nieuws & Persberichten | Onafhankelijk Steenwijkerland",
-      description: "Blijf op de hoogte van moties, raadsvergaderingen, opinie en actueel politiek nieuws uit Steenwijk en alle omliggende kernen.",
-      ogTitle: "Nieuws & Actualiteiten | Onafhankelijk Steenwijkerland (OSL)",
-      ogDescription: "Actueel nieuws over lokale politiek, woningbouw, zorg en voorzieningen in de gemeente Steenwijkerland.",
-      ogImage: DEFAULT_IMAGE,
+      title: `Laatste Nieuws & Persberichten | ${partyName}`,
+      description: isOsl
+        ? "Blijf op de hoogte van moties, raadsvergaderingen, opinie en actueel politiek nieuws uit Steenwijk en alle omliggende kernen."
+        : `Blijf op de hoogte van moties, raadsvergaderingen, opinie en actueel politiek nieuws uit ${municipality}.`,
+      ogTitle: `Nieuws & Actualiteiten | ${partyLabel}`,
+      ogDescription: `Actueel nieuws over lokale politiek, woningbouw, zorg en voorzieningen in de gemeente ${municipality}.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
-      canonicalUrl
+      canonicalUrl,
     };
   }
 
@@ -370,26 +447,36 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
   const wijkMatch = cleanPath.match(/^\/wijken-en[-/]kernen\/([a-zA-Z0-9_-]+)$/);
   if (wijkMatch) {
     let slug = wijkMatch[1];
-    if (LEGACY_SLUG_MAP && LEGACY_SLUG_MAP[slug]) {
+    if (isOsl && LEGACY_SLUG_MAP && LEGACY_SLUG_MAP[slug]) {
       slug = LEGACY_SLUG_MAP[slug];
     }
-    const allWijken = db?.wijken?.length ? db.wijken : BUURTKAART_43_WIJKEN;
+    const allWijken = db?.wijken?.length ? db.wijken : isOsl ? BUURTKAART_43_WIJKEN : [];
     const wijk = allWijken.find((w: any) => w.slug === slug);
 
     if (wijk) {
-      const cleanDesc = truncate(stripHtml(wijk.beschrijving || `Informatie, speerpunten en nieuws voor ${wijk.naam} in de gemeente Steenwijkerland.`), 160);
-      const rawWijkImg = (
-        (wijk.bannerUrl && wijk.bannerUrl.trim() && wijk.bannerUrl !== "/assets/hero-banner.webp" ? wijk.bannerUrl.trim() : null) ||
-        (wijk.heroBannerUrl && wijk.heroBannerUrl.trim() && wijk.heroBannerUrl !== "/assets/steenwijk-aerial.webp" ? wijk.heroBannerUrl.trim() : null) ||
+      const cleanDesc = truncate(
+        stripHtml(
+          wijk.beschrijving ||
+            `Informatie, speerpunten en nieuws voor ${wijk.naam} in de gemeente ${municipality}.`
+        ),
+        160
+      );
+      const rawWijkImg =
+        (wijk.bannerUrl && wijk.bannerUrl.trim() && wijk.bannerUrl !== "/assets/hero-banner.webp"
+          ? wijk.bannerUrl.trim()
+          : null) ||
+        (wijk.heroBannerUrl && wijk.heroBannerUrl.trim() && wijk.heroBannerUrl !== "/assets/steenwijk-aerial.webp"
+          ? wijk.heroBannerUrl.trim()
+          : null) ||
         wijk.bannerUrl?.trim() ||
         wijk.heroBannerUrl?.trim() ||
-        "/assets/steenwijk-aerial.webp"
-      );
-      const wijkImage = resolveImageUrl(baseUrl, rawWijkImg);
-      const preloadWijkBanner = (rawWijkImg.startsWith("/assets/") && !rawWijkImg.includes("/uploads/"))
-        ? rawWijkImg.replace(/\.(jpg|jpeg|png)$/i, ".webp")
-        : rawWijkImg;
-      const title = `${wijk.naam} (${wijk.type || 'Wijk/Kern'}) | Onafhankelijk Steenwijkerland`;
+        (isOsl ? "/assets/steenwijk-aerial.webp" : party.heroBackgroundUrl?.trim() || "");
+      const wijkImage = resolveImageUrl(baseUrl, rawWijkImg || undefined, partyFallbackOg);
+      const preloadWijkBanner =
+        rawWijkImg && rawWijkImg.startsWith("/assets/") && !rawWijkImg.includes("/uploads/")
+          ? rawWijkImg.replace(/\.(jpg|jpeg|png)$/i, ".webp")
+          : rawWijkImg || undefined;
+      const title = `${wijk.naam} (${wijk.type || "Wijk/Kern"}) | ${partyName}`;
 
       return {
         title,
@@ -405,46 +492,46 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
           "@graph": [
             {
               "@type": "Place",
-              "name": wijk.naam,
-              "description": cleanDesc,
-              "image": wijkImage,
-              "address": {
+              name: wijk.naam,
+              description: cleanDesc,
+              image: wijkImage,
+              address: {
                 "@type": "PostalAddress",
-                "addressLocality": wijk.gemeente || "Steenwijkerland",
-                "addressRegion": "Overijssel",
-                "addressCountry": "NL"
+                addressLocality: wijk.gemeente || municipality,
+                addressRegion: provinceName,
+                addressCountry: "NL",
               },
-              "containedInPlace": {
+              containedInPlace: {
                 "@type": "AdministrativeArea",
-                "name": "Gemeente Steenwijkerland",
-                "sameAs": "https://nl.wikipedia.org/wiki/Steenwijkerland"
-              }
+                name: `Gemeente ${municipality}`,
+                ...(isOsl ? { sameAs: "https://nl.wikipedia.org/wiki/Steenwijkerland" } : {}),
+              },
             },
             {
               "@type": "BreadcrumbList",
-              "itemListElement": [
+              itemListElement: [
                 {
                   "@type": "ListItem",
-                  "position": 1,
-                  "name": "Home",
-                  "item": baseUrl
+                  position: 1,
+                  name: "Home",
+                  item: baseUrl,
                 },
                 {
                   "@type": "ListItem",
-                  "position": 2,
-                  "name": "Wijken en Kernen",
-                  "item": `${baseUrl}/wijken-en-kernen`
+                  position: 2,
+                  name: "Wijken en Kernen",
+                  item: `${baseUrl}/wijken-en-kernen`,
                 },
                 {
                   "@type": "ListItem",
-                  "position": 3,
-                  "name": wijk.naam,
-                  "item": canonicalUrl
-                }
-              ]
-            }
-          ]
-        }
+                  position: 3,
+                  name: wijk.naam,
+                  item: canonicalUrl,
+                },
+              ],
+            },
+          ],
+        },
       };
     }
   }
@@ -452,31 +539,35 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
   // 5. Wijken overzicht: /wijken-en-kernen of /wijken-en/kernen
   if (cleanPath === "/wijken-en-kernen" || cleanPath === "/wijken-en/kernen") {
     return {
-      title: "Wijken en Kernen in Steenwijkerland | Onafhankelijk Steenwijkerland",
-      description: "Ontdek wat Onafhankelijk Steenwijkerland (OSL) doet in jouw dorp, wijk of kern. Van Steenwijk en Tuk tot Oldemarkt, Blokzijl, Giethoorn en Vollenhove.",
-      ogTitle: "Wijken & Kernen van Steenwijkerland | Onafhankelijk Steenwijkerland",
-      ogDescription: "Lokale speerpunten en dossiers voor alle 42 kernen en wijken in onze gemeente.",
-      ogImage: DEFAULT_IMAGE,
+      title: `Wijken en Kernen in ${municipality} | ${partyName}`,
+      description: isOsl
+        ? "Ontdek wat Onafhankelijk Steenwijkerland (OSL) doet in jouw dorp, wijk of kern. Van Steenwijk en Tuk tot Oldemarkt, Blokzijl, Giethoorn en Vollenhove."
+        : `Ontdek wat ${partyLabel} doet in jouw dorp, wijk of kern in de gemeente ${municipality}.`,
+      ogTitle: `Wijken & Kernen van ${municipality} | ${partyName}`,
+      ogDescription: isOsl
+        ? "Lokale speerpunten en dossiers voor alle 42 kernen en wijken in onze gemeente."
+        : `Lokale speerpunten en dossiers voor de wijken en kernen in de gemeente ${municipality}.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
       canonicalUrl,
       structuredData: {
         "@context": "https://schema.org",
         "@type": "BreadcrumbList",
-        "itemListElement": [
+        itemListElement: [
           {
             "@type": "ListItem",
-            "position": 1,
-            "name": "Home",
-            "item": baseUrl
+            position: 1,
+            name: "Home",
+            item: baseUrl,
           },
           {
             "@type": "ListItem",
-            "position": 2,
-            "name": "Wijken en Kernen",
-            "item": canonicalUrl
-          }
-        ]
-      }
+            position: 2,
+            name: "Wijken en Kernen",
+            item: canonicalUrl,
+          },
+        ],
+      },
     };
   }
 
@@ -484,9 +575,9 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
   const agendaMatch = cleanPath.match(/^\/agenda\/([a-zA-Z0-9_.-]+)$/);
   if (agendaMatch) {
     const eventId = agendaMatch[1].toLowerCase();
-    const event = (db?.events || []).find((e: any) =>
-      String(e.id).toLowerCase() === eventId ||
-      (e.slug && e.slug.toLowerCase() === eventId)
+    const event = (db?.events || []).find(
+      (e: any) =>
+        String(e.id).toLowerCase() === eventId || (e.slug && e.slug.toLowerCase() === eventId)
     );
 
     if (event) {
@@ -499,10 +590,10 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
         event.imageUrl ||
         event.bannerUrl ||
         event.fotoUrl ||
-        "/assets/markt-steenwijk.jpg";
+        (isOsl ? "/assets/markt-steenwijk.jpg" : party.heroBackgroundUrl || "");
       const eventImage = `${baseUrl}/api/events/${encodeURIComponent(String(event.id))}/og-image.jpg`;
-      const resolvedFallbackImage = resolveImageUrl(baseUrl, rawImage);
-      const title = `${event.title} | Agenda Onafhankelijk Steenwijkerland`;
+      const resolvedFallbackImage = resolveImageUrl(baseUrl, rawImage || undefined, partyFallbackOg);
+      const title = `${event.title} | Agenda ${partyName}`;
 
       return {
         title,
@@ -521,62 +612,64 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
           "@graph": [
             {
               "@type": "Event",
-              "name": event.title,
-              "description": cleanDesc,
-              "startDate": event.date ? `${event.date}T${event.startTime || "19:30"}:00` : undefined,
-              "endDate": event.date && event.endTime ? `${event.date}T${event.endTime}:00` : undefined,
-              "eventStatus": event.isCancelled ? "https://schema.org/EventCancelled" : "https://schema.org/EventScheduled",
-              "eventAttendanceMode": "https://schema.org/OfflineEventAttendanceMode",
-              "isAccessibleForFree": true,
-              "offers": {
+              name: event.title,
+              description: cleanDesc,
+              startDate: event.date ? `${event.date}T${event.startTime || "19:30"}:00` : undefined,
+              endDate: event.date && event.endTime ? `${event.date}T${event.endTime}:00` : undefined,
+              eventStatus: event.isCancelled
+                ? "https://schema.org/EventCancelled"
+                : "https://schema.org/EventScheduled",
+              eventAttendanceMode: "https://schema.org/OfflineEventAttendanceMode",
+              isAccessibleForFree: true,
+              offers: {
                 "@type": "Offer",
-                "price": "0",
-                "priceCurrency": "EUR",
-                "availability": "https://schema.org/InStock",
-                "url": canonicalUrl
+                price: "0",
+                priceCurrency: "EUR",
+                availability: "https://schema.org/InStock",
+                url: canonicalUrl,
               },
-              "location": {
+              location: {
                 "@type": "Place",
-                "name": event.address || "Steenwijk",
-                "address": {
+                name: event.address || party.mapCenterName || municipality,
+                address: {
                   "@type": "PostalAddress",
-                  "streetAddress": event.address || "",
-                  "addressLocality": "Steenwijkerland",
-                  "addressCountry": "NL"
-                }
+                  streetAddress: event.address || "",
+                  addressLocality: municipality,
+                  addressCountry: "NL",
+                },
               },
-              "image": [eventImage, resolvedFallbackImage],
-              "organizer": {
+              image: [eventImage, resolvedFallbackImage],
+              organizer: {
                 "@type": "PoliticalParty",
-                "name": "Onafhankelijk Steenwijkerland",
-                "url": baseUrl
-              }
+                name: partyName,
+                url: baseUrl,
+              },
             },
             {
               "@type": "BreadcrumbList",
-              "itemListElement": [
+              itemListElement: [
                 {
                   "@type": "ListItem",
-                  "position": 1,
-                  "name": "Home",
-                  "item": baseUrl
+                  position: 1,
+                  name: "Home",
+                  item: baseUrl,
                 },
                 {
                   "@type": "ListItem",
-                  "position": 2,
-                  "name": "Agenda",
-                  "item": `${baseUrl}/agenda`
+                  position: 2,
+                  name: "Agenda",
+                  item: `${baseUrl}/agenda`,
                 },
                 {
                   "@type": "ListItem",
-                  "position": 3,
-                  "name": event.title,
-                  "item": canonicalUrl
-                }
-              ]
-            }
-          ]
-        }
+                  position: 3,
+                  name: event.title,
+                  item: canonicalUrl,
+                },
+              ],
+            },
+          ],
+        },
       };
     }
   }
@@ -584,42 +677,60 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
   // 7. Agenda overzicht: /agenda
   if (cleanPath === "/agenda") {
     return {
-      title: "Agenda & Inloopavonden | Onafhankelijk Steenwijkerland",
-      description: "Bekijk aankomende bijeenkomsten, openbare fractievergaderingen, ideeëncafés en inloopavonden van Onafhankelijk Steenwijkerland (OSL) in Steenwijkerland.",
-      ogTitle: "Agenda van Onafhankelijk Steenwijkerland | Kom in gesprek",
+      title: `Agenda & Inloopavonden | ${partyName}`,
+      description: `Bekijk aankomende bijeenkomsten, openbare fractievergaderingen, ideeëncafés en inloopavonden van ${partyLabel} in ${municipality}.`,
+      ogTitle: `Agenda van ${partyName} | Kom in gesprek`,
       ogDescription: "Data en locaties van openbare fractievergaderingen, inloopavonden en thema-bijeenkomsten.",
-      ogImage: DEFAULT_IMAGE,
+      ogImage: partyFallbackOg,
       ogType: "website",
       canonicalUrl,
       structuredData: {
         "@context": "https://schema.org",
         "@type": "BreadcrumbList",
-        "itemListElement": [
+        itemListElement: [
           {
             "@type": "ListItem",
-            "position": 1,
-            "name": "Home",
-            "item": baseUrl
+            position: 1,
+            name: "Home",
+            item: baseUrl,
           },
           {
             "@type": "ListItem",
-            "position": 2,
-            "name": "Agenda",
-            "item": canonicalUrl
-          }
-        ]
-      }
+            position: 2,
+            name: "Agenda",
+            item: canonicalUrl,
+          },
+        ],
+      },
     };
   }
 
   // 8. Fractie / Raadsleden / Bestuur / Steunfractie
   if (cleanPath === "/fractie" || cleanPath === "/raadsleden") {
+    const fractieItems =
+      activeFractieleden.length > 0
+        ? activeFractieleden.map((m: any) => ({
+            "@type": "Person",
+            name: m.name,
+            jobTitle: m.role || m.type || "Gemeenteraadslid",
+            worksFor: {
+              "@type": "GovernmentOrganization",
+              name: `Gemeenteraad ${municipality}`,
+            },
+            memberOf: {
+              "@type": "PoliticalParty",
+              name: partyName,
+            },
+            ...(m.bio ? { description: truncate(stripHtml(m.bio), 200) } : {}),
+          }))
+        : [];
+
     return {
-      title: "Onze Fractie & Raadsleden | Onafhankelijk Steenwijkerland",
-      description: "Maak kennis met onze fractieleden in de gemeenteraad van Steenwijkerland. Bekijk hun achtergrond, speerpunten en plan direct een belafspraak.",
-      ogTitle: "Fractie & Raadsleden | Onafhankelijk Steenwijkerland (OSL)",
+      title: `Onze Fractie & Raadsleden | ${partyName}`,
+      description: `Maak kennis met onze fractieleden in de gemeenteraad van ${municipality}. Bekijk hun achtergrond, speerpunten en plan direct een belafspraak.`,
+      ogTitle: `Fractie & Raadsleden | ${partyLabel}`,
       ogDescription: "Direct aanspreekbare volksvertegenwoordigers met een nuchtere blik en hart voor de inwoners.",
-      ogImage: DEFAULT_IMAGE,
+      ogImage: partyFallbackOg,
       ogType: "website",
       canonicalUrl,
       structuredData: {
@@ -627,172 +738,151 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
         "@graph": [
           {
             "@type": "ItemList",
-            "name": "Fractie Onafhankelijk Steenwijkerland - Gemeenteraad Steenwijkerland",
-            "itemListElement": [
-              {
-                "@type": "Person",
-                "name": "Sammy van Andel",
-                "jobTitle": "Fractievoorzitter en Gemeenteraadslid",
-                "worksFor": {
-                  "@type": "GovernmentOrganization",
-                  "name": "Gemeenteraad Steenwijkerland"
-                },
-                "memberOf": {
-                  "@type": "PoliticalParty",
-                  "name": "Onafhankelijk Steenwijkerland"
-                },
-                "description": "Fractievoorzitter van Onafhankelijk Steenwijkerland (OSL) in Steenwijkerland. Strijdt voor lokale woningzoekenden, behoud van de dorpen en een nuchter, transparant gemeentebestuur."
-              },
-              {
-                "@type": "Person",
-                "name": "Lisa Mars",
-                "jobTitle": "Gemeenteraadslid",
-                "worksFor": {
-                  "@type": "GovernmentOrganization",
-                  "name": "Gemeenteraad Steenwijkerland"
-                },
-                "memberOf": {
-                  "@type": "PoliticalParty",
-                  "name": "Onafhankelijk Steenwijkerland"
-                },
-                "description": "Gemeenteraadslid voor Onafhankelijk Steenwijkerland (OSL) in Steenwijkerland, met focus op sociaal beleid, leefbaarheid en jeugd."
-              }
-            ]
+            name: `Fractie ${partyName} - Gemeenteraad ${municipality}`,
+            itemListElement: fractieItems,
           },
           {
             "@type": "BreadcrumbList",
-            "itemListElement": [
+            itemListElement: [
               {
                 "@type": "ListItem",
-                "position": 1,
-                "name": "Home",
-                "item": baseUrl
+                position: 1,
+                name: "Home",
+                item: baseUrl,
               },
               {
                 "@type": "ListItem",
-                "position": 2,
-                "name": "Fractie",
-                "item": canonicalUrl
-              }
-            ]
-          }
-        ]
-      }
+                position: 2,
+                name: "Fractie",
+                item: canonicalUrl,
+              },
+            ],
+          },
+        ],
+      },
     };
   }
 
   if (cleanPath === "/bestuur") {
     return {
-      title: "Het Partijbestuur | Onafhankelijk Steenwijkerland",
-      description: "Het bestuur van Onafhankelijk Steenwijkerland (OSL) bewaakt de koers van de vereniging en ondersteunt de fractie in Steenwijkerland.",
-      ogTitle: "Partijbestuur | Onafhankelijk Steenwijkerland",
-      ogDescription: "Informatie over de bestuursleden en de organisatie achter Onafhankelijk Steenwijkerland.",
-      ogImage: DEFAULT_IMAGE,
+      title: `Het Partijbestuur | ${partyName}`,
+      description: `Het bestuur van ${partyLabel} bewaakt de koers van de vereniging en ondersteunt de fractie in ${municipality}.`,
+      ogTitle: `Partijbestuur | ${partyName}`,
+      ogDescription: `Informatie over de bestuursleden en de organisatie achter ${partyName}.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
-      canonicalUrl
+      canonicalUrl,
     };
   }
 
   if (cleanPath === "/steunfractie") {
     return {
-      title: "Steunfractie & Vrijwilligers | Onafhankelijk Steenwijkerland",
-      description: "Onze steunfractieleden verdiepen zich in dossiers, bereiden raadsvoorstellen voor en zijn de oren en ogen in de wijken.",
-      ogTitle: "Steunfractie | Onafhankelijk Steenwijkerland",
-      ogDescription: "Meedenken en meedoen met onze lokale beweging in Steenwijkerland.",
-      ogImage: DEFAULT_IMAGE,
+      title: `Steunfractie & Vrijwilligers | ${partyName}`,
+      description: `Onze steunfractieleden verdiepen zich in dossiers, bereiden raadsvoorstellen voor en zijn de oren en ogen in de wijken van ${municipality}.`,
+      ogTitle: `Steunfractie | ${partyName}`,
+      ogDescription: `Meedenken en meedoen met onze lokale beweging in ${municipality}.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
-      canonicalUrl
+      canonicalUrl,
     };
   }
 
-  // 9. Standpunten & Programma met FAQPage Schema voor Google Rich Snippets
+  // 9. Standpunten & Programma
   if (cleanPath === "/standpunten") {
+    const breadcrumbGraph = {
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        {
+          "@type": "ListItem",
+          position: 1,
+          name: "Home",
+          item: baseUrl,
+        },
+        {
+          "@type": "ListItem",
+          position: 2,
+          name: "Standpunten",
+          item: canonicalUrl,
+        },
+      ],
+    };
+
+    const oslFaq = isOsl
+      ? [
+          {
+            "@type": "FAQPage",
+            mainEntity: [
+              {
+                "@type": "Question",
+                name: "Wat is het standpunt van Onafhankelijk Steenwijkerland (OSL) over woningbouw in Steenwijkerland?",
+                acceptedAnswer: {
+                  "@type": "Answer",
+                  text: "Onafhankelijk Steenwijkerland (OSL) pleit voor maximale voorrang voor eigen lokale inwoners en starters op de woningmarkt in Steenwijkerland. Nieuwbouw moet aansluiten op de lokale behoefte met betaalbare koop- en huurwoningen, zonder dat jongeren worden weggepest naar andere gemeenten.",
+                },
+              },
+              {
+                "@type": "Question",
+                name: "Wat wil Onafhankelijk Steenwijkerland voor de dorpen en kernen in Steenwijkerland?",
+                acceptedAnswer: {
+                  "@type": "Answer",
+                  text: "Onafhankelijk Steenwijkerland staat voor behoud van leefbaarheid en voorzieningen in alle 42 kernen en wijken: dorpshuizen, basisscholen, sportclubs en bereikbaarheid met openbaar vervoer en veilige fietspaden moeten gegarandeerd blijven.",
+                },
+              },
+              {
+                "@type": "Question",
+                name: "Hoe denkt Onafhankelijk Steenwijkerland over de bescherming van de Weerribben-Wieden?",
+                acceptedAnswer: {
+                  "@type": "Answer",
+                  text: "Nationaal Park Weerribben-Wieden is het unieke visitekaartje van onze gemeente. Wij zetten in op krachtige natuurbescherming in harmonieuze balans met leefbaarheid, agrarische familiebedrijven en respectvolle recreatie.",
+                },
+              },
+              {
+                "@type": "Question",
+                name: "Wat is de koers rond lokale lasten, OZB en gemeentelijke belastingen?",
+                acceptedAnswer: {
+                  "@type": "Answer",
+                  text: "Onafhankelijk Steenwijkerland streeft naar lage lokale lasten voor inwoners en lokale ondernemers. De gemeente moet eerst kritisch naar haar eigen uitgaven en overhead kijken voordat belastingen zoals de OZB worden verhoogd.",
+                },
+              },
+              {
+                "@type": "Question",
+                name: "Hoe kunnen inwoners van Steenwijkerland direct contact opnemen met raadsleden?",
+                acceptedAnswer: {
+                  "@type": "Answer",
+                  text: "Via de website van Onafhankelijk Steenwijkerland (OSL) kunnen inwoners direct een persoonlijke belafspraak van 30 minuten inplannen met fractievoorzitter Sammy van Andel of raadslid Lisa Mars op woensdag, donderdag of vrijdag tussen 19:00 en 21:00 uur.",
+                },
+              },
+            ],
+          },
+        ]
+      : [];
+
     return {
-      title: "Standpunten & Verkiezingsprogramma | Onafhankelijk Steenwijkerland (OSL)",
-      description: "Bekijk de standpunten van Onafhankelijk Steenwijkerland (OSL): voorrang voor eigen inwoners bij woningtoewijzing, behoud van voorzieningen in de dorpen, lage lokale lasten en bescherming van de Weerribben-Wieden.",
-      ogTitle: "Onze Standpunten | Onafhankelijk Steenwijkerland (OSL)",
-      ogDescription: "Duidelijke taal en gezond verstand: ontdek de visie van Onafhankelijk Steenwijkerland op Steenwijkerland.",
-      ogImage: DEFAULT_IMAGE,
+      title: `Standpunten & Verkiezingsprogramma | ${partyLabel}`,
+      description: isOsl
+        ? "Bekijk de standpunten van Onafhankelijk Steenwijkerland (OSL): voorrang voor eigen inwoners bij woningtoewijzing, behoud van voorzieningen in de dorpen, lage lokale lasten en bescherming van de Weerribben-Wieden."
+        : `Bekijk de standpunten en het verkiezingsprogramma van ${partyLabel} voor de gemeente ${municipality}.`,
+      ogTitle: `Onze Standpunten | ${partyLabel}`,
+      ogDescription: `Duidelijke taal en gezond verstand: ontdek de visie van ${partyName} op ${municipality}.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
       canonicalUrl,
       structuredData: {
         "@context": "https://schema.org",
-        "@graph": [
-          {
-            "@type": "FAQPage",
-            "mainEntity": [
-              {
-                "@type": "Question",
-                "name": "Wat is het standpunt van Onafhankelijk Steenwijkerland (OSL) over woningbouw in Steenwijkerland?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "Onafhankelijk Steenwijkerland (OSL) pleit voor maximale voorrang voor eigen lokale inwoners en starters op de woningmarkt in Steenwijkerland. Nieuwbouw moet aansluiten op de lokale behoefte met betaalbare koop- en huurwoningen, zonder dat jongeren worden weggepest naar andere gemeenten."
-                }
-              },
-              {
-                "@type": "Question",
-                "name": "Wat wil Onafhankelijk Steenwijkerland voor de dorpen en kernen in Steenwijkerland?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "Onafhankelijk Steenwijkerland staat voor behoud van leefbaarheid en voorzieningen in alle 42 kernen en wijken: dorpshuizen, basisscholen, sportclubs en bereikbaarheid met openbaar vervoer en veilige fietspaden moeten gegarandeerd blijven."
-                }
-              },
-              {
-                "@type": "Question",
-                "name": "Hoe denkt Onafhankelijk Steenwijkerland over de bescherming van de Weerribben-Wieden?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "Nationaal Park Weerribben-Wieden is het unieke visitekaartje van onze gemeente. Wij zetten in op krachtige natuurbescherming in harmonieuze balans met leefbaarheid, agrarische familiebedrijven en respectvolle recreatie."
-                }
-              },
-              {
-                "@type": "Question",
-                "name": "Wat is de koers rond lokale lasten, OZB en gemeentelijke belastingen?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "Onafhankelijk Steenwijkerland streeft naar lage lokale lasten voor inwoners en lokale ondernemers. De gemeente moet eerst kritisch naar haar eigen uitgaven en overhead kijken voordat belastingen zoals de OZB worden verhoogd."
-                }
-              },
-              {
-                "@type": "Question",
-                "name": "Hoe kunnen inwoners van Steenwijkerland direct contact opnemen met raadsleden?",
-                "acceptedAnswer": {
-                  "@type": "Answer",
-                  "text": "Via de website van Onafhankelijk Steenwijkerland (OSL) kunnen inwoners direct een persoonlijke belafspraak van 30 minuten inplannen met fractievoorzitter Sammy van Andel of raadslid Lisa Mars op woensdag, donderdag of vrijdag tussen 19:00 en 21:00 uur."
-                }
-              }
-            ]
-          },
-          {
-            "@type": "BreadcrumbList",
-            "itemListElement": [
-              {
-                "@type": "ListItem",
-                "position": 1,
-                "name": "Home",
-                "item": baseUrl
-              },
-              {
-                "@type": "ListItem",
-                "position": 2,
-                "name": "Standpunten",
-                "item": canonicalUrl
-              }
-            ]
-          }
-        ]
-      }
+        "@graph": [...oslFaq, breadcrumbGraph],
+      },
     };
   }
 
   // 10. Contact
   if (cleanPath === "/contact") {
     return {
-      title: "Contact & Belafspraak | Onafhankelijk Steenwijkerland",
-      description: "Heeft u een vraag of signaal voor de gemeenteraad? Neem contact met ons op of plan een 1-op-1 telefonische afspraak in met een fractielid.",
-      ogTitle: "Neem Contact op met Onafhankelijk Steenwijkerland (OSL)",
+      title: `Contact & Belafspraak | ${partyName}`,
+      description:
+        "Heeft u een vraag of signaal voor de gemeenteraad? Neem contact met ons op of plan een 1-op-1 telefonische afspraak in met een fractielid.",
+      ogTitle: `Neem Contact op met ${partyLabel}`,
       ogDescription: "Direct bereikbaar voor inwoners via contactformulier, telefoon of een persoonlijke belafspraak.",
-      ogImage: DEFAULT_IMAGE,
+      ogImage: partyFallbackOg,
       ogType: "website",
       canonicalUrl,
       structuredData: {
@@ -800,42 +890,42 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
         "@graph": [
           {
             "@type": "ContactPage",
-            "name": "Contact met Onafhankelijk Steenwijkerland",
-            "description": "Neem contact op met de raadsfractie van Onafhankelijk Steenwijkerland (OSL) in Steenwijkerland.",
-            "url": canonicalUrl,
-            "mainEntity": {
+            name: `Contact met ${partyName}`,
+            description: `Neem contact op met de raadsfractie van ${partyLabel} in ${municipality}.`,
+            url: canonicalUrl,
+            mainEntity: {
               "@type": "PoliticalParty",
-              "name": "Onafhankelijk Steenwijkerland",
-              "address": {
+              name: partyName,
+              address: {
                 "@type": "PostalAddress",
-                "streetAddress": "Vendelweg 1",
-                "addressLocality": "Steenwijk",
-                "addressRegion": "Overijssel",
-                "postalCode": "8331 XE",
-                "addressCountry": "NL"
+                streetAddress: isOsl ? "Vendelweg 1" : party.postalAddress || "",
+                addressLocality: isOsl ? "Steenwijk" : party.mapCenterName || municipality,
+                addressRegion: provinceName,
+                ...(isOsl ? { postalCode: "8331 XE" } : {}),
+                addressCountry: "NL",
               },
-              "email": "fractie@onafhankelijksteenwijkerland.nl"
-            }
+              ...(contactEmail ? { email: contactEmail } : {}),
+            },
           },
           {
             "@type": "BreadcrumbList",
-            "itemListElement": [
+            itemListElement: [
               {
                 "@type": "ListItem",
-                "position": 1,
-                "name": "Home",
-                "item": baseUrl
+                position: 1,
+                name: "Home",
+                item: baseUrl,
               },
               {
                 "@type": "ListItem",
-                "position": 2,
-                "name": "Contact",
-                "item": canonicalUrl
-              }
-            ]
-          }
-        ]
-      }
+                position: 2,
+                name: "Contact",
+                item: canonicalUrl,
+              },
+            ],
+          },
+        ],
+      },
     };
   }
 
@@ -843,27 +933,21 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
   const videoMemberMatch = cleanPath.match(/^\/(?:fractie|raadsleden)\/([a-zA-Z0-9_-]+)(?:\/videos)?$/);
   if (videoMemberMatch && videoMemberMatch[1] !== "videos") {
     const memberId = videoMemberMatch[1].toLowerCase();
-    const defaultMembers = [
-      { id: "1", name: "Sammy van Andel", role: "Fractievoorzitter", type: "Raadslid", imgUrl: "/assets/sammy.webp" },
-      { id: "2", name: "Lisa Mars", role: "Raadslid", type: "Raadslid", imgUrl: "/assets/lisa.webp" },
-      { id: "3", name: "Nathan ten Wolde", role: "Burgerraadslid", type: "Burgerraadslid", imgUrl: "/assets/nathan.webp" },
-      { id: "4", name: "Chris van Andel", role: "Burgerraadslid", type: "Burgerraadslid", imgUrl: "/assets/chris.webp" },
-    ];
-    const member = (db?.fractieleden || []).find((m: any) =>
-      String(m.id).toLowerCase() === memberId ||
-      m.name?.toLowerCase().includes(memberId) ||
-      (m.slug && m.slug.toLowerCase() === memberId)
-    ) || defaultMembers.find((m: any) =>
-      String(m.id).toLowerCase() === memberId ||
-      m.name.toLowerCase().includes(memberId)
+    const member = activeFractieleden.find(
+      (m: any) =>
+        String(m.id).toLowerCase() === memberId ||
+        m.name?.toLowerCase().includes(memberId) ||
+        (m.slug && m.slug.toLowerCase() === memberId)
     );
     if (member) {
-      // Zoek gekoppelde video's
       const memberVideos = (db?.videos || [])
-        .filter((v: any) => v.fractieledenIds?.map((fid: any) => String(fid).toLowerCase()).includes(String(member.id).toLowerCase()))
+        .filter((v: any) =>
+          v.fractieledenIds
+            ?.map((fid: any) => String(fid).toLowerCase())
+            .includes(String(member.id).toLowerCase())
+        )
         .sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
-      // Check of er specifiek een video is opgevraagd via ?v= of ?video=
       const requestedVideoId = (queryParams.get("v") || queryParams.get("video") || "").toLowerCase();
       const targetVideo = requestedVideoId
         ? memberVideos.find((v: any) => String(v.id).toLowerCase() === requestedVideoId) ||
@@ -871,33 +955,44 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
         : null;
 
       if (targetVideo) {
-        // Specifieke video opgevraagd: '%naam%' over '%titel van de video%'
         let rawVTitle = (targetVideo.burgerraadslidTitle || targetVideo.title || "").trim();
         if (rawVTitle) {
           const nameOverRegex = new RegExp(`^${member.name}\\s+over\\s+`, "i");
           rawVTitle = rawVTitle.replace(nameOverRegex, "");
           const tussenkomstRegex = new RegExp(`^tussenkomst(?:\\s+van)?(?:\\s+${member.name})?\\s+over\\s+`, "i");
           rawVTitle = rawVTitle.replace(tussenkomstRegex, "");
-          rawVTitle = rawVTitle.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
+          rawVTitle = rawVTitle.replace(
+            /^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i,
+            ""
+          );
           rawVTitle = rawVTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim();
         }
         let cleanVTitle = rawVTitle;
-        if (!cleanVTitle || cleanVTitle.toLowerCase() === "videobijdrage" || cleanVTitle.toLowerCase() === "video bijdrage" || cleanVTitle.toLowerCase() === "bijdrage") {
+        if (
+          !cleanVTitle ||
+          cleanVTitle.toLowerCase() === "videobijdrage" ||
+          cleanVTitle.toLowerCase() === "video bijdrage" ||
+          cleanVTitle.toLowerCase() === "bijdrage"
+        ) {
           cleanVTitle = "het raadsvoorstel";
         }
         const formattedHeadline = `${member.name} over ‘${cleanVTitle}’`;
         const cleanDesc = targetVideo.description
           ? truncate(stripHtml(targetVideo.description), 160)
-          : `Bekijk de toelichting van ${member.name} over ‘${cleanVTitle}’ in de gemeenteraad van Steenwijkerland.`;
-        
+          : `Bekijk de toelichting van ${member.name} over ‘${cleanVTitle}’ in de gemeenteraad van ${municipality}.`;
+
         let videoImage = "";
-        if (targetVideo.thumbnailUrl && !targetVideo.thumbnailUrl.includes("ytimg") && !targetVideo.thumbnailUrl.includes("hqdefault")) {
-          videoImage = resolveImageUrl(baseUrl, targetVideo.thumbnailUrl);
+        if (
+          targetVideo.thumbnailUrl &&
+          !targetVideo.thumbnailUrl.includes("ytimg") &&
+          !targetVideo.thumbnailUrl.includes("hqdefault")
+        ) {
+          videoImage = resolveImageUrl(baseUrl, targetVideo.thumbnailUrl, partyFallbackOg);
         } else {
           videoImage = `${baseUrl}/api/videos/${targetVideo.id}/thumbnail.jpg`;
         }
 
-        const title = `${formattedHeadline} | Onafhankelijk Steenwijkerland`;
+        const title = `${formattedHeadline} | ${partyName}`;
         const specificCanonical = `${baseUrl}${cleanPath}?v=${targetVideo.id}`;
 
         return {
@@ -911,17 +1006,20 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
           ogImageHeight: 630,
           ogImageAlt: formattedHeadline,
           ogType: "video.other",
-          canonicalUrl: specificCanonical
+          canonicalUrl: specificCanonical,
         };
       }
 
-      // Geen specifieke video parameter opgegeven: neem overzicht of de meest recente video
       let selectedImage = "";
       let videoCustomDesc = "";
       if (memberVideos.length > 0) {
         const topVideo = memberVideos[0];
-        if (topVideo.thumbnailUrl && !topVideo.thumbnailUrl.includes("ytimg") && !topVideo.thumbnailUrl.includes("hqdefault")) {
-          selectedImage = resolveImageUrl(baseUrl, topVideo.thumbnailUrl);
+        if (
+          topVideo.thumbnailUrl &&
+          !topVideo.thumbnailUrl.includes("ytimg") &&
+          !topVideo.thumbnailUrl.includes("hqdefault")
+        ) {
+          selectedImage = resolveImageUrl(baseUrl, topVideo.thumbnailUrl, partyFallbackOg);
         } else {
           selectedImage = `${baseUrl}/api/videos/${topVideo.id}/thumbnail.jpg`;
         }
@@ -932,12 +1030,18 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
       }
 
       if (!selectedImage) {
-        selectedImage = resolveImageUrl(baseUrl, member.imgUrl);
+        selectedImage = resolveImageUrl(baseUrl, member.imgUrl, partyFallbackOg);
       }
 
-      const isBurger = member.type?.toLowerCase() === "burgerraadslid" || member.role?.toLowerCase().includes("burgerraadslid");
-      const title = `Video's & Bijdragen van ${member.name} (${isBurger ? "Burgerraadslid" : (member.role || "Raadslid")}) | Onafhankelijk Steenwijkerland`;
-      const desc = videoCustomDesc || `Bekijk alle videobijdragen, raadsdebatten en toelichtingen van ${member.name} in de gemeenteraad van Steenwijkerland.`;
+      const isBurger =
+        member.type?.toLowerCase() === "burgerraadslid" ||
+        member.role?.toLowerCase().includes("burgerraadslid");
+      const title = `Video's & Bijdragen van ${member.name} (${
+        isBurger ? "Burgerraadslid" : member.role || "Raadslid"
+      }) | ${partyName}`;
+      const desc =
+        videoCustomDesc ||
+        `Bekijk alle videobijdragen, raadsdebatten en toelichtingen van ${member.name} in de gemeenteraad van ${municipality}.`;
 
       return {
         title,
@@ -950,7 +1054,7 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
         ogImageHeight: 630,
         ogImageAlt: title,
         ogType: "video.other",
-        canonicalUrl
+        canonicalUrl,
       };
     }
   }
@@ -961,17 +1065,11 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
     const videoId = directVideoMatch[1].toLowerCase();
     const video = (db?.videos || []).find((v: any) => String(v.id).toLowerCase() === videoId);
     if (video) {
-      const membersList =
-        Array.isArray(db?.fractieleden) && db.fractieleden.length > 0
-          ? db.fractieleden
-          : DEFAULT_FRACTIELEDEN;
-
-      // Zoek gekoppeld fractielid voor extra context
       let speaker: any = null;
       if (video.fractieledenIds && video.fractieledenIds.length > 0) {
         const firstFid = String(video.fractieledenIds[0]).toLowerCase();
         speaker =
-          membersList.find(
+          activeFractieleden.find(
             (m: any) =>
               String(m.id).toLowerCase() === firstFid ||
               (m.name && m.name.toLowerCase().includes(firstFid))
@@ -979,28 +1077,35 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
       }
       if (!speaker && video.title) {
         speaker =
-          membersList.find(
+          activeFractieleden.find(
             (m: any) => m.name && video.title.toLowerCase().includes(m.name.toLowerCase())
           ) || null;
       }
-      const speakerName = speaker?.name || "Onafhankelijk Steenwijkerland";
+      const speakerName = speaker?.name || partyName;
       const isBurger =
         speaker?.type?.toLowerCase() === "burgerraadslid" ||
         speaker?.role?.toLowerCase().includes("burgerraadslid");
-      const speakerRole = isBurger ? "Burgerraadslid" : (speaker?.role || "Gemeenteraadslid");
+      const speakerRole = isBurger ? "Burgerraadslid" : speaker?.role || "Gemeenteraadslid";
 
-      // Format: '%naam%' over '%titel van de video%'
       let rawVTitle = (video.burgerraadslidTitle || video.title || "").trim();
       if (rawVTitle) {
         const nameOverRegex = new RegExp(`^${speakerName}\\s+over\\s+`, "i");
         rawVTitle = rawVTitle.replace(nameOverRegex, "");
         const tussenkomstRegex = new RegExp(`^tussenkomst(?:\\s+van)?(?:\\s+${speakerName})?\\s+over\\s+`, "i");
         rawVTitle = rawVTitle.replace(tussenkomstRegex, "");
-        rawVTitle = rawVTitle.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
+        rawVTitle = rawVTitle.replace(
+          /^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i,
+          ""
+        );
         rawVTitle = rawVTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim();
       }
       let cleanVTitle = rawVTitle;
-      if (!cleanVTitle || cleanVTitle.toLowerCase() === "videobijdrage" || cleanVTitle.toLowerCase() === "video bijdrage" || cleanVTitle.toLowerCase() === "bijdrage") {
+      if (
+        !cleanVTitle ||
+        cleanVTitle.toLowerCase() === "videobijdrage" ||
+        cleanVTitle.toLowerCase() === "video bijdrage" ||
+        cleanVTitle.toLowerCase() === "bijdrage"
+      ) {
         cleanVTitle = "het raadsvoorstel";
       }
       const formattedHeadline = `${speakerName} over ‘${cleanVTitle}’`;
@@ -1008,27 +1113,30 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
       const fullContextDesc = stripHtml(video.description || "");
       const cleanDesc = fullContextDesc
         ? truncate(fullContextDesc, 160)
-        : `Bekijk hoe ${speakerName} spreekt over ‘${cleanVTitle}’ in de gemeenteraad van Steenwijkerland.`;
+        : `Bekijk hoe ${speakerName} spreekt over ‘${cleanVTitle}’ in de gemeenteraad van ${municipality}.`;
 
       let videoImage = "";
-      if (video.thumbnailUrl && !video.thumbnailUrl.includes("ytimg") && !video.thumbnailUrl.includes("hqdefault")) {
-        videoImage = resolveImageUrl(baseUrl, video.thumbnailUrl);
+      if (
+        video.thumbnailUrl &&
+        !video.thumbnailUrl.includes("ytimg") &&
+        !video.thumbnailUrl.includes("hqdefault")
+      ) {
+        videoImage = resolveImageUrl(baseUrl, video.thumbnailUrl, partyFallbackOg);
       } else {
         videoImage = `${baseUrl}/api/videos/${video.id}/thumbnail.jpg`;
       }
 
-      // Gekoppelde wijk/kern
-      const allWijken = db?.wijken?.length ? db.wijken : BUURTKAART_43_WIJKEN;
+      const allWijken = db?.wijken?.length ? db.wijken : isOsl ? BUURTKAART_43_WIJKEN : [];
       const linkedWijk = video.wijkSlug
         ? allWijken.find((w: any) => String(w.slug).toLowerCase() === String(video.wijkSlug).toLowerCase())
         : null;
 
-      // Gekoppeld standpunt uit het partijprogramma
-      const defSp = DEFAULT_VIDEO_STANDPUNTEN[String(video.id)];
+      const defSp = isOsl ? DEFAULT_VIDEO_STANDPUNTEN[String(video.id)] : undefined;
       const hNr = Number(video.hoofdstukNr ?? defSp?.hoofdstukNr);
       const sNr = Number(video.standpuntNr ?? defSp?.standpuntNr);
-      const linkedHoofdstuk = hNr ? hoofdstukken.find((h) => h.nr === hNr) : undefined;
-      const linkedStandpunt = linkedHoofdstuk && sNr ? linkedHoofdstuk.standpunten.find((s) => s.nr === sNr) : undefined;
+      const linkedHoofdstuk = isOsl && hNr ? hoofdstukken.find((h) => h.nr === hNr) : undefined;
+      const linkedStandpunt =
+        linkedHoofdstuk && sNr ? linkedHoofdstuk.standpunten.find((s) => s.nr === sNr) : undefined;
 
       const videoCanonicalUrl = `${baseUrl}/video/${video.id}`;
       const uploadDateIso = toIsoDateString(video.date || video.createdAt);
@@ -1038,61 +1146,65 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
         typeof video.videoUrl === "string" &&
         !embedUrl &&
         /\.(mp4|webm|mov|m4v)(\?|$)/i.test(video.videoUrl);
-      const contentUrl = isDirectVideoFile ? resolveImageUrl(baseUrl, video.videoUrl) : undefined;
+      const contentUrl = isDirectVideoFile ? resolveImageUrl(baseUrl, video.videoUrl, partyFallbackOg) : undefined;
 
       const aboutTopics: any[] = [
-        { "@type": "Thing", "name": cleanVTitle },
-        { "@type": "AdministrativeArea", "name": "Gemeente Steenwijkerland", "sameAs": "https://nl.wikipedia.org/wiki/Steenwijkerland" },
+        { "@type": "Thing", name: cleanVTitle },
+        {
+          "@type": "AdministrativeArea",
+          name: `Gemeente ${municipality}`,
+          ...(isOsl ? { sameAs: "https://nl.wikipedia.org/wiki/Steenwijkerland" } : {}),
+        },
       ];
       if (video.category) {
-        aboutTopics.push({ "@type": "Thing", "name": video.category });
+        aboutTopics.push({ "@type": "Thing", name: video.category });
       }
       if (linkedWijk) {
         aboutTopics.push({
           "@type": "Place",
-          "name": `${linkedWijk.naam}, Steenwijkerland`,
-          "url": `${baseUrl}/wijken-en-kernen/${linkedWijk.slug}`,
+          name: `${linkedWijk.naam}, ${municipality}`,
+          url: `${baseUrl}/wijken-en-kernen/${linkedWijk.slug}`,
         });
       }
       if (linkedHoofdstuk && linkedStandpunt) {
         aboutTopics.push({
           "@type": "Thing",
-          "name": `Standpunt H${linkedHoofdstuk.nr}.${linkedStandpunt.nr}: ${linkedStandpunt.titel}`,
-          "description": linkedStandpunt.standpunt,
-          "url": `${baseUrl}/standpunten?hoofdstuk=${linkedHoofdstuk.nr}&standpunt=${linkedStandpunt.nr}`,
+          name: `Standpunt H${linkedHoofdstuk.nr}.${linkedStandpunt.nr}: ${linkedStandpunt.titel}`,
+          description: linkedStandpunt.standpunt,
+          url: `${baseUrl}/standpunten?hoofdstuk=${linkedHoofdstuk.nr}&standpunt=${linkedStandpunt.nr}`,
         });
       }
 
       const keywordsList = [
         cleanVTitle,
         speakerName,
-        "Onafhankelijk Steenwijkerland",
-        "OSL",
-        "voorheen Lijst van Andel",
-        "Steenwijkerland",
-        "gemeenteraad Steenwijkerland",
+        partyName,
+        partyShort,
+        ...(isOsl ? ["voorheen Lijst van Andel"] : []),
+        municipality,
+        `gemeenteraad ${municipality}`,
         video.category,
         linkedWijk?.naam,
         linkedStandpunt?.titel,
       ].filter(Boolean);
 
       const breadcrumbItems: any[] = [
-        { "@type": "ListItem", "position": 1, "name": "Home", "item": baseUrl },
-        { "@type": "ListItem", "position": 2, "name": "Fractie", "item": `${baseUrl}/fractie` },
+        { "@type": "ListItem", position: 1, name: "Home", item: baseUrl },
+        { "@type": "ListItem", position: 2, name: "Fractie", item: `${baseUrl}/fractie` },
       ];
       if (speaker) {
         breadcrumbItems.push({
           "@type": "ListItem",
-          "position": 3,
-          "name": speaker.name,
-          "item": `${baseUrl}/raadsleden/${speaker.id}`,
+          position: 3,
+          name: speaker.name,
+          item: `${baseUrl}/raadsleden/${speaker.id}`,
         });
       }
       breadcrumbItems.push({
         "@type": "ListItem",
-        "position": breadcrumbItems.length + 1,
-        "name": formattedHeadline,
-        "item": videoCanonicalUrl,
+        position: breadcrumbItems.length + 1,
+        name: formattedHeadline,
+        item: videoCanonicalUrl,
       });
 
       const structuredData = {
@@ -1101,64 +1213,64 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
           {
             "@type": "VideoObject",
             "@id": `${videoCanonicalUrl}#video`,
-            "name": formattedHeadline,
-            "headline": formattedHeadline,
-            "description": fullContextDesc || cleanDesc,
-            "abstract": cleanDesc,
-            "thumbnailUrl": [videoImage],
-            "uploadDate": uploadDateIso,
-            "datePublished": uploadDateIso,
-            "dateModified": toIsoDateString(video.updatedAt || video.date || video.createdAt),
-            "inLanguage": "nl-NL",
-            "url": videoCanonicalUrl,
-            ...(embedUrl ? { "embedUrl": embedUrl } : {}),
-            ...(contentUrl ? { "contentUrl": contentUrl } : {}),
-            "author": {
+            name: formattedHeadline,
+            headline: formattedHeadline,
+            description: fullContextDesc || cleanDesc,
+            abstract: cleanDesc,
+            thumbnailUrl: [videoImage],
+            uploadDate: uploadDateIso,
+            datePublished: uploadDateIso,
+            dateModified: toIsoDateString(video.updatedAt || video.date || video.createdAt),
+            inLanguage: "nl-NL",
+            url: videoCanonicalUrl,
+            ...(embedUrl ? { embedUrl } : {}),
+            ...(contentUrl ? { contentUrl } : {}),
+            author: {
               "@type": "Person",
-              "name": speakerName,
-              "jobTitle": speakerRole,
-              "url": speaker ? `${baseUrl}/raadsleden/${speaker.id}` : `${baseUrl}/fractie`,
-              "affiliation": {
+              name: speakerName,
+              jobTitle: speakerRole,
+              url: speaker ? `${baseUrl}/raadsleden/${speaker.id}` : `${baseUrl}/fractie`,
+              affiliation: {
                 "@type": "PoliticalParty",
                 "@id": `${baseUrl}/#party`,
-                "name": "Onafhankelijk Steenwijkerland",
+                name: partyName,
               },
             },
-            "creator": {
+            creator: {
               "@type": "Person",
-              "name": speakerName,
-              "jobTitle": speakerRole,
+              name: speakerName,
+              jobTitle: speakerRole,
             },
-            "publisher": {
+            publisher: {
               "@type": "PoliticalParty",
               "@id": `${baseUrl}/#party`,
-              "name": "Onafhankelijk Steenwijkerland",
-              "url": baseUrl,
-              "logo": {
+              name: partyName,
+              url: baseUrl,
+              logo: {
                 "@type": "ImageObject",
-                "url": `${baseUrl}/assets/osl-logo.png`,
+                url: partyLogoPngUrl,
               },
             },
-            "contentLocation": {
+            contentLocation: {
               "@type": "AdministrativeArea",
-              "name": linkedWijk ? `${linkedWijk.naam}, Steenwijkerland` : "Steenwijkerland",
-              "sameAs": "https://nl.wikipedia.org/wiki/Steenwijkerland",
+              name: linkedWijk ? `${linkedWijk.naam}, ${municipality}` : municipality,
+              ...(isOsl ? { sameAs: "https://nl.wikipedia.org/wiki/Steenwijkerland" } : {}),
             },
-            "about": aboutTopics,
-            "keywords": keywordsList.join(", "),
-            "isPartOf": {
+            about: aboutTopics,
+            keywords: keywordsList.join(", "),
+            isPartOf: {
               "@type": "WebSite",
               "@id": `${baseUrl}/#website`,
-              "name": "Onafhankelijk Steenwijkerland (OSL)",
+              name: partyLabel,
             },
-            "mainEntityOfPage": {
+            mainEntityOfPage: {
               "@type": "WebPage",
               "@id": videoCanonicalUrl,
             },
           },
           {
             "@type": "BreadcrumbList",
-            "itemListElement": breadcrumbItems,
+            itemListElement: breadcrumbItems,
           },
         ],
       };
@@ -1171,16 +1283,20 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
     <main class="sr-only" style="opacity:0.01;height:1px;overflow:hidden;position:absolute;pointer-events:none;">
       <article>
         <h2>${escapeHtml(formattedHeadline)}</h2>
-        <p><strong>Spreker:</strong> ${escapeHtml(speakerName)} (${escapeHtml(speakerRole)}, Onafhankelijk Steenwijkerland — OSL)</p>
+        <p><strong>Spreker:</strong> ${escapeHtml(speakerName)} (${escapeHtml(speakerRole)}, ${escapeHtml(partyLabel)})</p>
         <p><strong>Onderwerp:</strong> ${escapeHtml(cleanVTitle)}${video.category ? ` • Categorie: ${escapeHtml(video.category)}` : ""}${linkedWijk ? ` • Wijk/Kern: ${escapeHtml(linkedWijk.naam)}` : ""}</p>
         <section>
           <h3>Toelichting &amp; Context</h3>
           <p>${escapeHtml(fullContextDesc || cleanDesc)}</p>
         </section>
-        ${linkedHoofdstuk && linkedStandpunt ? `<section>
-          <h3>Gekoppeld Standpunt Onafhankelijk Steenwijkerland (H${linkedHoofdstuk.nr}.${linkedStandpunt.nr})</h3>
+        ${
+          linkedHoofdstuk && linkedStandpunt
+            ? `<section>
+          <h3>Gekoppeld Standpunt ${escapeHtml(partyName)} (H${linkedHoofdstuk.nr}.${linkedStandpunt.nr})</h3>
           <p><strong>${escapeHtml(linkedStandpunt.titel)}:</strong> ${escapeHtml(linkedStandpunt.standpunt)}</p>
-        </section>` : ""}
+        </section>`
+            : ""
+        }
         <nav aria-label="Hoofdmenu">
           <a href="/standpunten">Standpunten</a> |
           <a href="/raadsleden">Raadsleden</a> |
@@ -1192,7 +1308,7 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
       </article>
     </main>`;
 
-      const title = `${formattedHeadline} | Onafhankelijk Steenwijkerland`;
+      const title = `${formattedHeadline} | ${partyName}`;
 
       return {
         title,
@@ -1217,41 +1333,47 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
 
   // 11c. Video's overzichtspagina: /videos
   if (cleanPath === "/videos") {
-    const allVideos = (db?.videos || []).slice().sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    let ogImage = DEFAULT_IMAGE;
+    const allVideos = (db?.videos || [])
+      .slice()
+      .sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    let ogImage = partyFallbackOg;
     if (allVideos.length > 0) {
       const topVideo = allVideos[0];
-      if (topVideo.thumbnailUrl && !topVideo.thumbnailUrl.includes("ytimg") && !topVideo.thumbnailUrl.includes("hqdefault")) {
-        ogImage = resolveImageUrl(baseUrl, topVideo.thumbnailUrl);
+      if (
+        topVideo.thumbnailUrl &&
+        !topVideo.thumbnailUrl.includes("ytimg") &&
+        !topVideo.thumbnailUrl.includes("hqdefault")
+      ) {
+        ogImage = resolveImageUrl(baseUrl, topVideo.thumbnailUrl, partyFallbackOg);
       } else {
         ogImage = `${baseUrl}/api/videos/${topVideo.id}/thumbnail.jpg`;
       }
     }
     return {
-      title: "Video's & Debatten | Onafhankelijk Steenwijkerland (OSL)",
-      description: "Bekijk alle videobijdragen, raadstoespraken en debatten van de fractie Onafhankelijk Steenwijkerland (OSL) in de gemeenteraad van Steenwijkerland.",
-      ogTitle: "Video's & Debatten - Onafhankelijk Steenwijkerland (OSL)",
-      ogDescription: "Bekijk alle videobijdragen, debatten en toespraken van Onafhankelijk Steenwijkerland in de gemeenteraad van Steenwijkerland.",
+      title: `Video's & Debatten | ${partyLabel}`,
+      description: `Bekijk alle videobijdragen, raadstoespraken en debatten van de fractie ${partyLabel} in de gemeenteraad van ${municipality}.`,
+      ogTitle: `Video's & Debatten - ${partyLabel}`,
+      ogDescription: `Bekijk alle videobijdragen, debatten en toespraken van ${partyName} in de gemeenteraad van ${municipality}.`,
       ogImage,
       ogImageType: ogImage.endsWith(".png") ? "image/png" : "image/jpeg",
       ogImageWidth: 1200,
       ogImageHeight: 630,
-      ogImageAlt: "Video's & Debatten Onafhankelijk Steenwijkerland",
+      ogImageAlt: `Video's & Debatten ${partyName}`,
       ogType: "video.other",
-      canonicalUrl: `${baseUrl}/videos`
+      canonicalUrl: `${baseUrl}/videos`,
     };
   }
 
   // 12. Doneren & Giftenreglement
   if (cleanPath === "/doneren" || cleanPath === "/doneer" || cleanPath.startsWith("/doneren/")) {
     return {
-      title: "Doneren aan Onafhankelijk Steenwijkerland | Steun de Lokale Politiek",
-      description: "Steun Onafhankelijk Steenwijkerland (OSL) met een vrijwillige gift. Wij zijn een onafhankelijke lokale partij in Steenwijkerland. Transparantie conform ons Giftenreglement.",
-      ogTitle: "Doneren aan Onafhankelijk Steenwijkerland (OSL)",
-      ogDescription: "Help ons op te komen voor de belangen van alle inwoners in Steenwijkerland met een online donatie.",
-      ogImage: DEFAULT_IMAGE,
+      title: `Doneren aan ${partyName} | Steun de Lokale Politiek`,
+      description: `Steun ${partyLabel} met een vrijwillige gift. Wij zijn een onafhankelijke lokale partij in ${municipality}. Transparantie conform ons Giftenreglement.`,
+      ogTitle: `Doneren aan ${partyLabel}`,
+      ogDescription: `Help ons op te komen voor de belangen van alle inwoners in ${municipality} met een online donatie.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
-      canonicalUrl: `${baseUrl}/doneren`
+      canonicalUrl: `${baseUrl}/doneren`,
     };
   }
 
@@ -1265,11 +1387,11 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
           .join(" ")
       : "Raadsdossiers & Beleidsonderzoek";
     return {
-      title: `${dossierTitle} | Onafhankelijk Steenwijkerland`,
-      description: `Bekijk raadsstukken, documenten en onderzoek binnen het dossier ${dossierTitle} van Onafhankelijk Steenwijkerland (OSL).`,
-      ogTitle: `${dossierTitle} | Onafhankelijk Steenwijkerland`,
-      ogDescription: `Openbare dossiers, onderbouwing en raadsdocumenten voor Steenwijkerland.`,
-      ogImage: DEFAULT_IMAGE,
+      title: `${dossierTitle} | ${partyName}`,
+      description: `Bekijk raadsstukken, documenten en onderzoek binnen het dossier ${dossierTitle} van ${partyLabel}.`,
+      ogTitle: `${dossierTitle} | ${partyName}`,
+      ogDescription: `Openbare dossiers, onderbouwing en raadsdocumenten voor ${municipality}.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
       canonicalUrl,
     };
@@ -1278,11 +1400,11 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
   // 12c. Peilingen / Polls
   if (cleanPath === "/peilingen" || cleanPath === "/polls") {
     return {
-      title: "Peilingen & Stellingen Steenwijkerland | Onafhankelijk Steenwijkerland",
-      description: "Geef uw mening over actuele onderwerpen en stellingen in de gemeente Steenwijkerland via de peilingen van Onafhankelijk Steenwijkerland (OSL).",
-      ogTitle: "Peilingen & Stellingen | Onafhankelijk Steenwijkerland",
-      ogDescription: "Laat uw stem horen over lokale thema's in Steenwijkerland.",
-      ogImage: DEFAULT_IMAGE,
+      title: `Peilingen & Stellingen ${municipality} | ${partyName}`,
+      description: `Geef uw mening over actuele onderwerpen en stellingen in de gemeente ${municipality} via de peilingen van ${partyLabel}.`,
+      ogTitle: `Peilingen & Stellingen | ${partyName}`,
+      ogDescription: `Laat uw stem horen over lokale thema's in ${municipality}.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
       canonicalUrl,
     };
@@ -1291,11 +1413,11 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
   // 12d. Juridische pagina's
   if (cleanPath === "/privacyverklaring" || cleanPath === "/privacy") {
     return {
-      title: "Privacyverklaring (AVG) | Onafhankelijk Steenwijkerland",
-      description: "Lees hoe Onafhankelijk Steenwijkerland (OSL) zorgvuldig en volgens de AVG omgaat met persoonsgegevens.",
-      ogTitle: "Privacyverklaring | Onafhankelijk Steenwijkerland",
-      ogDescription: "Privacyverklaring en gegevensbescherming van Onafhankelijk Steenwijkerland.",
-      ogImage: DEFAULT_IMAGE,
+      title: `Privacyverklaring (AVG) | ${partyName}`,
+      description: `Lees hoe ${partyLabel} zorgvuldig en volgens de AVG omgaat met persoonsgegevens.`,
+      ogTitle: `Privacyverklaring | ${partyName}`,
+      ogDescription: `Privacyverklaring en gegevensbescherming van ${partyName}.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
       canonicalUrl,
     };
@@ -1303,11 +1425,11 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
 
   if (cleanPath === "/algemene-voorwaarden" || cleanPath === "/voorwaarden") {
     return {
-      title: "Algemene Voorwaarden | Onafhankelijk Steenwijkerland",
-      description: "De algemene voorwaarden voor het gebruik van de website, evenementen en diensten van Onafhankelijk Steenwijkerland.",
-      ogTitle: "Algemene Voorwaarden | Onafhankelijk Steenwijkerland",
-      ogDescription: "Algemene voorwaarden van Onafhankelijk Steenwijkerland (OSL).",
-      ogImage: DEFAULT_IMAGE,
+      title: `Algemene Voorwaarden | ${partyName}`,
+      description: `De algemene voorwaarden voor het gebruik van de website, evenementen en diensten van ${partyName}.`,
+      ogTitle: `Algemene Voorwaarden | ${partyName}`,
+      ogDescription: `Algemene voorwaarden van ${partyLabel}.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
       canonicalUrl,
     };
@@ -1315,17 +1437,17 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
 
   if (cleanPath === "/verwerkingsreglement") {
     return {
-      title: "Verwerkingsreglement | Onafhankelijk Steenwijkerland",
-      description: "Overzicht van gegevensverwerking en beveiligingsmaatregelen binnen Onafhankelijk Steenwijkerland.",
-      ogTitle: "Verwerkingsreglement | Onafhankelijk Steenwijkerland",
-      ogDescription: "Verwerkingsreglement en privacywaarborgen van Onafhankelijk Steenwijkerland.",
-      ogImage: DEFAULT_IMAGE,
+      title: `Verwerkingsreglement | ${partyName}`,
+      description: `Overzicht van gegevensverwerking en beveiligingsmaatregelen binnen ${partyName}.`,
+      ogTitle: `Verwerkingsreglement | ${partyName}`,
+      ogDescription: `Verwerkingsreglement en privacywaarborgen van ${partyName}.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
       canonicalUrl,
     };
   }
 
-  // 13. Login / Register / Reset Password / Dashboard / Admin / SSO / Unsubscribe (Noindex for private / auth pages)
+  // 13. Login / Register / Reset Password / Dashboard / Admin / SSO / Unsubscribe
   if (
     cleanPath === "/login" ||
     cleanPath === "/registreren" ||
@@ -1345,29 +1467,29 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
     return {
       title:
         cleanPath === "/authorize" || cleanPath === "/sso/login"
-          ? "Centrale Login (SSO) | Onafhankelijk Steenwijkerland"
+          ? `Centrale Login (SSO) | ${partyName}`
           : cleanPath === "/reset-wachtwoord"
-          ? "Wachtwoord herstellen | Onafhankelijk Steenwijkerland"
-          : "Ledenportaal & Beheer | Onafhankelijk Steenwijkerland",
-      description: "Inloggen en accountbeheer voor leden en gekoppelde dataproducten van Onafhankelijk Steenwijkerland (OSL).",
-      ogTitle: "Ledenportaal & SSO | Onafhankelijk Steenwijkerland",
-      ogDescription: "Centrale authenticatie voor het ledenportaal en gekoppelde OSL-dataproducten.",
-      ogImage: DEFAULT_IMAGE,
+          ? `Wachtwoord herstellen | ${partyName}`
+          : `Ledenportaal & Beheer | ${partyName}`,
+      description: `Inloggen en accountbeheer voor leden en gekoppelde dataproducten van ${partyLabel}.`,
+      ogTitle: `Ledenportaal & SSO | ${partyName}`,
+      ogDescription: `Centrale authenticatie voor het ledenportaal en gekoppelde dataproducten van ${partyName}.`,
+      ogImage: partyFallbackOg,
       ogType: "website",
       canonicalUrl,
-      robots: "noindex, nofollow"
+      robots: "noindex, nofollow",
     };
   }
 
   // Default fallback
   return {
-    title: DEFAULT_TITLE,
-    description: DEFAULT_DESC,
-    ogTitle: DEFAULT_TITLE,
-    ogDescription: DEFAULT_DESC,
-    ogImage: DEFAULT_IMAGE,
+    title: defaultTitle,
+    description: defaultDesc,
+    ogTitle: defaultTitle,
+    ogDescription: defaultDesc,
+    ogImage: partyFallbackOg,
     ogType: "website",
-    canonicalUrl
+    canonicalUrl,
   };
 }
 
@@ -1402,6 +1524,22 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
     }
   }
 
+  // Active party branding context
+  const activeParty = getEffectivePartySettings();
+  const activePartyIsOsl = isDefaultOslParty(activeParty);
+  const pwaSig = getPwaBrandSignature(activeParty);
+  const activeSiteName = String(activeParty.partyName || "").trim() || "Onafhankelijk Steenwijkerland";
+  const activeShortName =
+    String(activeParty.partyShortName || "").trim() || (activePartyIsOsl ? "OSL" : activeSiteName);
+  const activePartyLabel =
+    activeShortName && activeShortName.toLowerCase() !== activeSiteName.toLowerCase()
+      ? `${activeSiteName} (${activeShortName})`
+      : activeSiteName;
+  const activeMunicipality = String(activeParty.municipalityName || "").trim() || "Steenwijkerland";
+  const activeThemeColor = /^#[0-9a-fA-F]{6}$/.test(String(activeParty.primaryColor || ""))
+    ? activeParty.primaryColor.trim()
+    : "#143627";
+
   // Descriptions
   setMetaName("description", meta.description);
   setMetaProperty("og:description", meta.ogDescription);
@@ -1410,6 +1548,22 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
   // Titles
   setMetaProperty("og:title", meta.ogTitle);
   setMetaName("twitter:title", meta.ogTitle);
+
+  // Author & Geo targeting (overwrite static index.html OSL defaults for non-OSL parties)
+  setMetaName("author", meta.author || activeSiteName);
+  const geoRegion = getProvinceIsoRegion(activeParty.provinceName, activeParty.provinceProvider);
+  const geoLat =
+    typeof activeParty.mapCenterLat === "number" && Number.isFinite(activeParty.mapCenterLat)
+      ? activeParty.mapCenterLat
+      : 52.7889;
+  const geoLng =
+    typeof activeParty.mapCenterLng === "number" && Number.isFinite(activeParty.mapCenterLng)
+      ? activeParty.mapCenterLng
+      : 6.1197;
+  setMetaName("geo.region", geoRegion);
+  setMetaName("geo.placename", activeMunicipality);
+  setMetaName("geo.position", `${geoLat};${geoLng}`);
+  setMetaName("ICBM", `${geoLat}, ${geoLng}`);
 
   // Images (Open Graph, WhatsApp, Facebook, iMessage & Twitter)
   const isDefaultOslWebp = meta.ogImage.includes("8842e9c9-2918-4e36-affe-c6a849fb0f0e.webp");
@@ -1433,15 +1587,6 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
   setMetaProperty("og:image:alt", effectiveAlt);
   setMetaName("twitter:image", meta.ogImage);
   setMetaName("twitter:image:alt", effectiveAlt);
-
-  // Type, URL & dynamic Party PWA/Brand head tags
-  const activeParty = getEffectivePartySettings();
-  const activePartyIsOsl = isDefaultOslParty(activeParty);
-  const pwaSig = getPwaBrandSignature(activeParty);
-  const activeSiteName = activeParty.partyName || "Onafhankelijk Steenwijkerland";
-  const activeThemeColor = /^#[0-9a-fA-F]{6}$/.test(String(activeParty.primaryColor || ""))
-    ? activeParty.primaryColor.trim()
-    : "#143627";
 
   setMetaProperty("og:type", meta.ogType);
   setMetaProperty("og:url", meta.canonicalUrl);
@@ -1471,12 +1616,13 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
     `<link rel="icon" type="image/svg+xml" href="/icon.svg?v=${pwaSig}" />`
   );
 
-  // For non-OSL deployments, remove hardcoded OSL navbar logo preload so the browser doesn't preload OSL's logo
+  // For non-OSL deployments, remove hardcoded OSL navbar logo preload & OSL Twitter handle
   if (!activePartyIsOsl) {
     modified = modified.replace(
       /<link\b[^>]*\bhref=["']\/assets\/osl-logo-dark-256\.webp[^"']*["'][^>]*>\s*/gi,
       ""
     );
+    modified = modified.replace(/<meta\b[^>]*\bname=["']twitter:site["'][^>]*>\s*/gi, "");
   }
 
   // Twitter Card
@@ -1497,7 +1643,10 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
   }
   const hreflangDefaultRegex = /<link\b[^>]*\bhreflang=["']x-default["'][^>]*>/gi;
   if (hreflangDefaultRegex.test(modified)) {
-    modified = modified.replace(hreflangDefaultRegex, `<link rel="alternate" href="${safeCanonical}" hreflang="x-default" />`);
+    modified = modified.replace(
+      hreflangDefaultRegex,
+      `<link rel="alternate" href="${safeCanonical}" hreflang="x-default" />`
+    );
   }
 
   // Optional Robots (e.g. noindex for /admin and /login)
@@ -1511,9 +1660,6 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
   }
   if (meta.modifiedTime) {
     setMetaProperty("article:modified_time", meta.modifiedTime);
-  }
-  if (meta.author) {
-    setMetaName("author", meta.author);
   }
 
   // Inject Structured JSON-LD Data if available
@@ -1538,7 +1684,9 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
 
   // Pre-render semantic content for LLM crawlers and SEO bots inside <div id="root">
   if (modified.includes('<div id="root"></div>')) {
-    const semanticContent = meta.semanticHtml || `
+    const semanticContent =
+      meta.semanticHtml ||
+      `
     <header class="sr-only" style="opacity:0.01;height:1px;overflow:hidden;position:absolute;pointer-events:none;">
       <h1>${escapeHtml(meta.title)}</h1>
       <p>${escapeHtml(meta.description)}</p>
@@ -1547,13 +1695,13 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
       <article>
         <h2>${escapeHtml(meta.ogTitle || meta.title)}</h2>
         <p>${escapeHtml(meta.ogDescription || meta.description)}</p>
-        <p>Officiële website van politieke partij Onafhankelijk Steenwijkerland (OSL) in Steenwijkerland. Actief voor betaalbare starterswoningen, sterke dorpen en nuchtere lokale politiek.</p>
+        <p>Officiële website van politieke partij ${escapeHtml(activePartyLabel)} in ${escapeHtml(activeMunicipality)}.</p>
         <nav aria-label="Hoofdmenu">
           <a href="/standpunten">Standpunten</a> | 
           <a href="/raadsleden">Raadsleden</a> | 
           <a href="/nieuws">Nieuws</a> | 
           <a href="/agenda">Agenda</a> | 
-          <a href="/wijken-en-kernen">Wijken & Kernen</a> | 
+          <a href="/wijken-en-kernen">Wijken &amp; Kernen</a> | 
           <a href="/contact">Contact</a>
         </nav>
       </article>

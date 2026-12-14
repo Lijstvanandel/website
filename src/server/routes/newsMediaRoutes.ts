@@ -356,6 +356,7 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           category: category || "Algemeen",
           date: date || new Date().toISOString().slice(0, 10),
           videoUrl,
+          ...(req.body.subtitleUrl ? { subtitleUrl: String(req.body.subtitleUrl).trim() } : {}),
           thumbnailUrl,
           fractieledenIds: parsedIds,
           wijkSlug: wijkSlug || null,
@@ -435,6 +436,10 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           category: category !== undefined ? category : existingVideo.category,
           date: date !== undefined ? date : existingVideo.date,
           videoUrl,
+          subtitleUrl:
+            req.body.subtitleUrl !== undefined
+              ? String(req.body.subtitleUrl).trim() || undefined
+              : existingVideo.subtitleUrl,
           thumbnailUrl,
           fractieledenIds: parsedIds,
           wijkSlug: wijkSlug !== undefined ? (wijkSlug || null) : existingVideo.wijkSlug,

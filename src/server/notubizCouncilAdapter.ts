@@ -1200,6 +1200,24 @@ export async function scrapeNotubizCouncilAgendas(options?: {
     warnings.push(`Dossierverdeling: ${dErr?.message || "overgeslagen"}`);
   }
 
+  // Optionally trigger non-blocking clip extraction for newly recorded meetings when configured
+  try {
+    const effectiveSettings = getEffectivePartySettings();
+    const hasTrackedSpeakers = (effectiveSettings.notubizTrackedSpeakers || []).some(
+      (s) => s && s.enabled !== false
+    );
+    if (effectiveSettings.notubizClipAutoScan && hasTrackedSpeakers) {
+      const { startNotubizClipSync } = await import("./notubizVideoClipperService.js");
+      startNotubizClipSync({
+        includeHistorical: false,
+        maxMeetings: 6,
+        maxClipsPerRun: 8,
+      });
+    }
+  } catch {
+    // Non-fatal: council document sync succeeded
+  }
+
   return {
     provider: "notubiz",
     organisationId: orgId,

@@ -27,6 +27,7 @@ import { useAuth } from "@/context/AuthContext";
 import { FormattedMathText } from "@/utils/mathRenderer";
 import { getInitialPublicSnapshot } from "@/lib/publicSnapshotClient";
 import { useFeatureFlags } from "@/lib/featureFlags";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 export interface ExternalNewsItem {
   id: string;
@@ -77,7 +78,11 @@ function renderSourceLogo(sourceLogo?: string, sourceName?: string) {
 
 export default function Nieuws() {
   const { user, isAuthenticated } = useAuth();
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const features = useFeatureFlags();
+  const fallbackNewsImage =
+    party.heroBackgroundUrl?.trim() ||
+    (isDefaultOsl ? "/assets/steenwijk-aerial.webp" : party.logoUrl?.trim() || "/pwa-512x512.png");
   const initialSnap = getInitialPublicSnapshot();
   const [news, setNews] = useState<NewsItem[]>(
     initialSnap?.newsSummaries?.length ? initialSnap.newsSummaries : []
@@ -168,7 +173,7 @@ export default function Nieuws() {
           </div>
           <h1 className="text-4xl md:text-6xl font-display text-zinc-950 dark:text-white mb-4">Actueel Nieuws</h1>
           <p className="text-base md:text-lg text-muted-foreground max-w-2xl mx-auto">
-            Blijf op de hoogte van onze laatste initiativeren, moties, wijkbezoeken en standpunten in Steenwijkerland.
+            Blijf op de hoogte van onze laatste initiatieven, moties, wijkbezoeken en standpunten in {party.municipalityName}.
           </p>
         </div>
 
@@ -233,7 +238,7 @@ export default function Nieuws() {
                   src={
                     (item.thumbnailUrl || item.headerUrl || item.image || "").startsWith("/uploads/") || (item.thumbnailUrl || item.headerUrl || item.image || "").startsWith("uploads/")
                       ? `/api/image/view?file=${encodeURIComponent(item.thumbnailUrl || item.headerUrl || item.image || "")}`
-                      : item.thumbnailUrl || item.headerUrl || item.image || "/assets/steenwijk-aerial.webp"
+                      : item.thumbnailUrl || item.headerUrl || item.image || fallbackNewsImage
                   }
                   alt={item.title}
                   className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
@@ -242,7 +247,7 @@ export default function Nieuws() {
                     if (rawSrc && (rawSrc.startsWith("/uploads/") || rawSrc.startsWith("uploads/")) && !(e.target as HTMLImageElement).src.includes("/api/image/view")) {
                       (e.target as HTMLImageElement).src = `/api/image/view?file=${encodeURIComponent(rawSrc)}`;
                     } else {
-                      (e.target as HTMLImageElement).src = "/assets/steenwijk-aerial.webp";
+                      (e.target as HTMLImageElement).src = fallbackNewsImage;
                     }
                   }}
                 />
@@ -303,7 +308,7 @@ export default function Nieuws() {
                   <FormattedMathText text={item.description || item.excerpt || ""} />
                 </p>
 
-                {(item.authorName || (item.author && item.author !== "Redactie" && item.author !== "Lijst van Andel" && item.author !== "Onafhankelijk Steenwijkerland")) && (
+                {(item.authorName || (item.author && item.author !== "Redactie" && item.author !== "Lijst van Andel" && item.author !== "Onafhankelijk Steenwijkerland" && item.author !== party.partyName)) && (
                   <div className="pt-2 border-t border-border/60 flex items-center justify-between gap-3 text-xs mb-3">
                     <div className="flex items-center gap-2 min-w-0">
                       <div className="w-7 h-7 rounded-full overflow-hidden bg-muted shrink-0 border border-accent/30">
@@ -415,10 +420,10 @@ export default function Nieuws() {
               In de Media
             </div>
             <h2 className="text-3xl md:text-4xl font-display text-zinc-950 dark:text-white mb-3">
-              Onafhankelijk Steenwijkerland in het Nieuws
+              {party.partyName} in het Nieuws
             </h2>
             <p className="text-sm md:text-base text-muted-foreground max-w-2xl mx-auto">
-              Wat landelijke, regionale en lokale media schrijven over onze partij en initiatieven in Steenwijkerland.
+              Wat landelijke, regionale en lokale media schrijven over onze partij en initiatieven in {party.municipalityName}.
             </p>
             <div className="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
               <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -490,14 +495,14 @@ export default function Nieuws() {
           )}
         </div>
 
-        {/* Sectie: Podcasts (Nieuw vak onder 'Onafhankelijk Steenwijkerland in het nieuws') */}
+        {/* Sectie: Podcasts */}
         {features.podcasts && <PodcastSection />}
       </div>
 
       <ShareDialog
         open={shareDialogOpen}
         onOpenChange={setShareDialogOpen}
-        title={shareArticle?.title || "Onafhankelijk Steenwijkerland Nieuws"}
+        title={shareArticle?.title || `${party.partyName} Nieuws`}
         description={shareArticle?.description || shareArticle?.excerpt}
         url={shareArticle ? `${window.location.origin}/nieuws/${shareArticle.id}` : undefined}
         imageUrl={shareArticle?.thumbnailUrl || shareArticle?.headerUrl || shareArticle?.image}

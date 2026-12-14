@@ -8,7 +8,7 @@ import { Layout } from "./components/Layout";
 import { ThemeProvider } from "./hooks/use-theme";
 import { AuthProvider } from "./context/AuthContext";
 import { AccessibilityProvider } from "./context/AccessibilityContext";
-import { PartySettingsProvider } from "./context/PartySettingsContext";
+import { PartySettingsProvider, usePartySettings } from "./context/PartySettingsContext";
 import { PWARedirectHandler } from "./components/PWARedirectHandler";
 import { PwaUpdatePrompt } from "./components/PwaUpdatePrompt";
 import { ScrollToTop } from "./components/ScrollToTop";
@@ -160,6 +160,7 @@ const AppRoutes = () => {
 
 const SeoRouteSync = () => {
   const { pathname } = useLocation();
+  const { settings } = usePartySettings();
   useEffect(() => {
     const clean = pathname.toLowerCase();
     // Detail routes update their own rich article/event/wijk/video metadata asynchronously once loaded;
@@ -169,15 +170,18 @@ const SeoRouteSync = () => {
       /^\/agenda\/.+/.test(clean) ||
       /^\/videos?\/.+/.test(clean) ||
       /^\/wijken-en[-/]kernen\/.+/.test(clean);
-    const fallback = getRouteFallbackSeo(pathname);
+    const fallback = getRouteFallbackSeo(pathname, settings);
     if (isDetailRoute) {
-      updateClientSeoHead({
-        canonicalUrl: fallback.canonicalUrl,
-      });
+      updateClientSeoHead(
+        {
+          canonicalUrl: fallback.canonicalUrl,
+        },
+        settings
+      );
     } else {
-      updateClientSeoHead(fallback);
+      updateClientSeoHead(fallback, settings);
     }
-  }, [pathname]);
+  }, [pathname, settings]);
   return null;
 };
 

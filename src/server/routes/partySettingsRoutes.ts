@@ -24,6 +24,7 @@ import {
   getEffectiveOtherPartiesManifestos,
   getOtherPartiesManifestosMeta,
   saveOtherPartiesManifestos,
+  sanitizeNotubizTrackedSpeakers,
   type PublicPartySettings,
 } from "../partySettingsService.js";
 import {
@@ -35,6 +36,7 @@ import {
   testNotubizConnection,
   scrapeNotubizCouncilAgendas,
 } from "../notubizCouncilAdapter.js";
+import { discoverNotubizPortalSpeakers } from "../notubizVideoClipperService.js";
 import { syncNotubizAgendaToDossiers } from "../agendaDossierSyncService.js";
 import {
   testProvincialConnection,
@@ -260,6 +262,33 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     if (typeof body.notubizPortalUrl === "string") {
       patch.notubizPortalUrl = sanitizeSafeUrl(body.notubizPortalUrl, false);
       changedFields.push("notubizPortalUrl");
+    }
+    if (body.notubizTrackedSpeakers !== undefined) {
+      const sanitizedSpeakers = sanitizeNotubizTrackedSpeakers(body.notubizTrackedSpeakers);
+      for (const spk of sanitizedSpeakers) {
+        if (spk.profileUrl && !isAllowedOfficialUrl(spk.profileUrl)) {
+          return res.status(400).json({
+            error: `Profiel-URL voor spreker '${spk.name}' moet een officieel NotuBiz-domein zijn (bijv. *.raadsinformatie.nl of *.notubiz.nl).`,
+          });
+        }
+      }
+      patch.notubizTrackedSpeakers = sanitizedSpeakers;
+      changedFields.push("notubizTrackedSpeakers");
+    }
+    if (body.notubizClipMinDurationSec !== undefined) {
+      const n = Number(body.notubizClipMinDurationSec);
+      if (Number.isFinite(n) && n >= 3 && n <= 300) {
+        patch.notubizClipMinDurationSec = Math.round(n);
+        changedFields.push("notubizClipMinDurationSec");
+      }
+    }
+    if (typeof body.notubizClipBurnSubtitles === "boolean") {
+      patch.notubizClipBurnSubtitles = body.notubizClipBurnSubtitles;
+      changedFields.push("notubizClipBurnSubtitles");
+    }
+    if (typeof body.notubizClipAutoScan === "boolean") {
+      patch.notubizClipAutoScan = body.notubizClipAutoScan;
+      changedFields.push("notubizClipAutoScan");
     }
 
     if (body.primaryColor !== undefined) {
@@ -675,6 +704,36 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
       });
     }
   });
+
+  // 8a. Admin: Discover NotuBiz council speakers from <portalUrl>/leden (grouped & matched to party + fractieleden)
+  router.post(
+    "/api/admin/party-settings/notubiz-speakers/discover",
+    requireAuth,
+    requireAdmin,
+    async (req: any, res: any) => {
+      try {
+        const portalUrl = typeof req.body?.portalUrl === "string" ? req.body.portalUrl.trim() : undefined;
+        const partyName = typeof req.body?.partyName === "string" ? req.body.partyName.trim() : undefined;
+        const db = getDb();
+        const localFractieleden = Array.isArray(db?.fractieleden) ? db.fractieleden : [];
+
+        const discovered = await discoverNotubizPortalSpeakers({
+          portalUrl,
+          partyName,
+          localFractieleden,
+        });
+
+        return res.json({
+          success: true,
+          ...discovered,
+        });
+      } catch (err: any) {
+        return res.status(400).json({
+          error: err?.message || "Kon raadsleden niet ophalen uit NotuBiz.",
+        });
+      }
+    }
+  );
 
   // 8b. Admin: Test provincial scraper connection (Drents Parlement GO. vergaderen or Overijssel OpenRaadsinformatie)
   router.post("/api/admin/party-settings/test-province", requireAuth, requireAdmin, async (req: any, res: any) => {

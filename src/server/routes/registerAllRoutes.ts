@@ -29,6 +29,7 @@ import { createSystemAdminRouter } from "./systemAdminRoutes.js";
 import { createCouncilDossiersRouter } from "./councilDossiersRoutes.js";
 import { createCouncilArchiveAuditRouter } from "./councilArchiveAuditRoutes.js";
 import { createPartySettingsRouter } from "./partySettingsRoutes.js";
+import { createNotubizClipsRouter } from "./notubizClipsRoutes.js";
 
 /**
  * Mounts all 18 modular domain routers onto the Express application in deterministic
@@ -175,4 +176,7 @@ export function registerAllDomainRoutes(
 
   // 19. Dynamic Multi-Party Settings, Encrypted Vault Credentials, Hoogeveen Map & NotuBiz Adapter
   app.use(createPartySettingsRouter(ctx));
+
+  // 20. NotuBiz Speaker Contribution Clipper & Pending Video Inbox
+  app.use(createNotubizClipsRouter(ctx));
 }

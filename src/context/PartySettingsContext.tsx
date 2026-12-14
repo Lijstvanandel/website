@@ -9,6 +9,19 @@ export interface HeroStatItem {
   label: string;
 }
 
+export interface NotubizTrackedSpeaker {
+  id: string;
+  name: string;
+  partyName?: string;
+  notubizMemberId?: string;
+  notubizPersonId?: string;
+  notubizSpeakerId?: string;
+  profileUrl?: string;
+  fractielidId?: string;
+  photoUrl?: string;
+  enabled: boolean;
+}
+
 export interface PublicPartySettings {
   partyName: string;
   partyShortName: string;
@@ -46,6 +59,10 @@ export interface PublicPartySettings {
   notubizMunicipalityName: string;
   notubizOrganisationId: string;
   notubizPortalUrl: string;
+  notubizTrackedSpeakers: NotubizTrackedSpeaker[];
+  notubizClipMinDurationSec: number;
+  notubizClipBurnSubtitles: boolean;
+  notubizClipAutoScan: boolean;
   provinceProvider: ProvinceProviderId;
   provinceName: string;
   provincePortalUrl: string;
@@ -106,6 +123,10 @@ export const DEFAULT_PARTY_SETTINGS: PublicPartySettings = {
   notubizMunicipalityName: "",
   notubizOrganisationId: "",
   notubizPortalUrl: "",
+  notubizTrackedSpeakers: [],
+  notubizClipMinDurationSec: 15,
+  notubizClipBurnSubtitles: false,
+  notubizClipAutoScan: true,
   provinceProvider: "overijssel_notubiz",
   provinceName: "Overijssel",
   provincePortalUrl: "https://overijssel.notubiz.nl",

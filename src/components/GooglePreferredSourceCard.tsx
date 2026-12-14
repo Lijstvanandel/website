@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { ExternalLink, Star } from "lucide-react";
 import { useFeatureFlags } from "@/lib/featureFlags";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 interface GooglePreferredSourceCardProps {
   className?: string;
@@ -15,6 +16,7 @@ export function GooglePreferredSourceCard({
   onStateChange,
 }: GooglePreferredSourceCardProps) {
   const features = useFeatureFlags();
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const [isDismissed, setIsDismissed] = useState<boolean>(true); // default true until verified client-side
 
   useEffect(() => {
@@ -48,7 +50,15 @@ export function GooglePreferredSourceCard({
     return null;
   }
 
-  const targetUrl = "https://www.google.com/preferences/source?q=onafhankelijksteenwijkerland.nl";
+  const currentHost =
+    typeof window !== "undefined" &&
+    window.location.hostname &&
+    !window.location.hostname.includes("localhost") &&
+    !window.location.hostname.includes("127.0.0.1")
+      ? window.location.hostname
+      : "onafhankelijksteenwijkerland.nl";
+  const displayDomain = isDefaultOsl ? "onafhankelijksteenwijkerland.nl" : currentHost;
+  const targetUrl = `https://www.google.com/preferences/source?q=${encodeURIComponent(displayDomain)}`;
 
   return (
     <div
@@ -63,8 +73,8 @@ export function GooglePreferredSourceCard({
             rel="noopener noreferrer"
             onClick={handleClick}
             className="p-2 rounded-xl bg-background border border-border/80 shadow-xs hover:scale-105 hover:border-accent/50 transition-all flex-shrink-0 group/icon"
-            title="Open Google bronvoorkeuren voor Onafhankelijk Steenwijkerland"
-            aria-label="Open Google bronvoorkeuren voor Onafhankelijk Steenwijkerland"
+            title={`Open Google bronvoorkeuren voor ${party.partyName}`}
+            aria-label={`Open Google bronvoorkeuren voor ${party.partyName}`}
           >
             <svg
               className="w-6 h-6 transition-transform group-hover/icon:scale-110"
@@ -92,7 +102,7 @@ export function GooglePreferredSourceCard({
 
           <div className="flex-1 min-w-0">
             <h3 className="font-display font-bold text-base sm:text-lg text-foreground leading-snug">
-              Maak Onafhankelijk Steenwijkerland jouw voorkeursbron in Google
+              Maak {party.partyName} jouw voorkeursbron in Google
             </h3>
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent mt-0.5 uppercase tracking-wider">
               <Star className="w-3 h-3 fill-accent" /> Nieuwe Google functie
@@ -101,13 +111,13 @@ export function GooglePreferredSourceCard({
         </div>
 
         <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed mt-2">
-          Met een nieuwe functie van Google bepaal je voortaan zelf welke bronnen je als eerste ziet wanneer je zoekt. Zo mis je nooit meer de laatste berichten van Onafhankelijk Steenwijkerland.
+          Met een nieuwe functie van Google bepaal je voortaan zelf welke bronnen je als eerste ziet wanneer je zoekt. Zo mis je nooit meer de laatste berichten van {party.partyName}.
         </p>
       </div>
 
       <div className="pt-4 mt-2 flex items-center justify-between gap-3 border-t border-border/50">
         <span className="text-[11px] text-muted-foreground hidden sm:inline">
-          onafhankelijksteenwijkerland.nl
+          {displayDomain}
         </span>
         <a
           href={targetUrl}

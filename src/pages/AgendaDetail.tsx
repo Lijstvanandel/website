@@ -25,6 +25,7 @@ import {
   Phone,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
+import { usePartySettings } from "@/context/PartySettingsContext";
 import { toast } from "sonner";
 import { extractCity, isEventExpired } from "@/lib/utils";
 import DOMPurify from "dompurify";
@@ -106,6 +107,7 @@ export default function AgendaDetail() {
   const [cancelling, setCancelling] = useState(false);
 
   const { isAuthenticated, token, user } = useAuth();
+  const { settings: party } = usePartySettings();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -132,19 +134,6 @@ export default function AgendaDetail() {
       .then((data: EventDetailItem | null) => {
         if (data && data.title) {
           setEvent(data);
-          const cleanDesc =
-            stripHtmlForMeta(data.shortDescription || data.description || "", 160) ||
-            `${data.title} — Agenda van Onafhankelijk Steenwijkerland.`;
-          updateClientSeoHead({
-            title: `${data.title} | Agenda Onafhankelijk Steenwijkerland`,
-            description: cleanDesc,
-            ogTitle: data.title,
-            ogDescription: cleanDesc,
-            ogImage: data.thumbnailUrl || data.backgroundUrl || data.headerUrl || data.image,
-            ogImageAlt: data.title,
-            ogType: "website",
-            canonicalUrl: buildCanonicalUrl(`/agenda/${data.id}`),
-          });
           if (data.isAttending || (user?.id && data.attendees?.includes(user.id))) {
             setIsAttending(true);
           }
@@ -161,6 +150,26 @@ export default function AgendaDetail() {
       })
       .finally(() => setLoading(false));
   }, [id, token, user?.id]);
+
+  useEffect(() => {
+    if (!event?.title) return;
+    const cleanDesc =
+      stripHtmlForMeta(event.shortDescription || event.description || "", 160) ||
+      `${event.title} — Agenda van ${party.partyName}.`;
+    updateClientSeoHead(
+      {
+        title: `${event.title} | Agenda ${party.partyName}`,
+        description: cleanDesc,
+        ogTitle: event.title,
+        ogDescription: cleanDesc,
+        ogImage: event.thumbnailUrl || event.backgroundUrl || event.headerUrl || event.image,
+        ogImageAlt: event.title,
+        ogType: "website",
+        canonicalUrl: buildCanonicalUrl(`/agenda/${event.id}`, party),
+      },
+      party
+    );
+  }, [event, party]);
 
   // Handle member registration
   const handleMemberAttend = async () => {

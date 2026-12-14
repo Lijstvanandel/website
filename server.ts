@@ -870,6 +870,9 @@ async function startServer() {
       if (lower.endsWith(".pdf")) {
         res.setHeader("Content-Type", "application/pdf");
         res.setHeader("Content-Disposition", "inline");
+      } else if (lower.endsWith(".vtt")) {
+        res.setHeader("Content-Type", "text/vtt; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=3600");
       } else if (/\.(jpg|jpeg|png|webp|avif|svg|gif|ico|woff2?|mp4|webm|mp3|m4a)$/i.test(lower)) {
         res.setHeader("Cache-Control", "public, max-age=31536000, s-maxage=31536000, immutable");
       }

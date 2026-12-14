@@ -20,10 +20,15 @@ import { PodcastItem } from "@/types/podcast";
 import { useAuth } from "@/context/AuthContext";
 import { getInitialPublicSnapshot } from "@/lib/publicSnapshotClient";
 import { useFeatureFlags } from "@/lib/featureFlags";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 export function PodcastSection() {
   const { user, isAuthenticated } = useAuth();
+  const { settings: party, isDefaultOsl } = usePartySettings();
   const features = useFeatureFlags();
+  const fallbackPodcastImage =
+    party.heroBackgroundUrl?.trim() ||
+    (isDefaultOsl ? "/assets/steenwijk-aerial.webp" : party.logoUrl?.trim() || "/pwa-512x512.png");
   
   // Hydrate immediately from initial public snapshot for 0ms initial render
   const initialSnapshot = getInitialPublicSnapshot();
@@ -243,10 +248,10 @@ export function PodcastSection() {
           Podcast & Audio
         </div>
         <h2 className="text-3xl md:text-4xl font-display text-zinc-950 dark:text-white mb-3">
-          Onafhankelijk Steenwijkerland Podcasts
+          {party.partyName} Podcasts
         </h2>
         <p className="text-sm md:text-base text-muted-foreground max-w-2xl mx-auto">
-          Beluister gesprekken over actuele onderwerpen, interviews met inwoners en standpunten van Onafhankelijk Steenwijkerland in Steenwijkerland.
+          Beluister gesprekken over actuele onderwerpen, interviews met inwoners en standpunten van {party.partyName} in {party.municipalityName}.
         </p>
       </div>
 
@@ -275,11 +280,11 @@ export function PodcastSection() {
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="flex items-center gap-4">
               <img
-                src={activePodcast.thumbnailUrl || "/assets/news-kopwijzer.jpg"}
+                src={activePodcast.thumbnailUrl || fallbackPodcastImage}
                 alt={activePodcast.title}
                 className="w-16 h-16 rounded-xl object-cover border border-purple-500/30 shrink-0 shadow-sm"
                 onError={(e) => {
-                  (e.target as HTMLImageElement).src = "/assets/steenwijk-aerial.webp";
+                  (e.target as HTMLImageElement).src = fallbackPodcastImage;
                 }}
               />
               <div className="min-w-0">
@@ -290,7 +295,7 @@ export function PodcastSection() {
                   {activePodcast.title}
                 </h4>
                 <div className="flex items-center gap-3 text-xs text-muted-foreground mt-1">
-                  <span>{activePodcast.author || "Onafhankelijk Steenwijkerland"}</span>
+                  <span>{activePodcast.author || party.partyName}</span>
                   {activePodcast.wijkNaam && (
                     <span className="flex items-center gap-1 text-accent font-medium">
                       <MapPin className="w-3 h-3" /> {activePodcast.wijkNaam}
@@ -405,11 +410,11 @@ export function PodcastSection() {
                   {/* Thumbnail Banner with Play Overlay */}
                   <div className="relative aspect-video w-full overflow-hidden bg-muted group">
                     <img
-                      src={podcast.thumbnailUrl || "/assets/news-kopwijzer.jpg"}
+                      src={podcast.thumbnailUrl || fallbackPodcastImage}
                       alt={podcast.title}
                       className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = "/assets/steenwijk-aerial.webp";
+                        (e.target as HTMLImageElement).src = fallbackPodcastImage;
                       }}
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
@@ -471,7 +476,7 @@ export function PodcastSection() {
                         })}
                       </span>
                       <span>•</span>
-                      <span>{podcast.author || "Onafhankelijk Steenwijkerland"}</span>
+                      <span>{podcast.author || party.partyName}</span>
                     </div>
 
                     <h3 className="font-display text-lg text-foreground mb-2 leading-snug">

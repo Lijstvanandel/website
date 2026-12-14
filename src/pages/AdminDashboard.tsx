@@ -89,6 +89,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { VideoPlayer } from "@/components/VideoPlayer";
+import { NotubizPendingClipsPanel } from "@/components/admin/NotubizPendingClipsPanel";
 import { NewsContentEditor } from "@/components/NewsContentEditor";
 import { CategoryManager, NewsCategory } from "@/components/CategoryManager";
 import { ExternalNewsManager } from "@/components/ExternalNewsManager";
@@ -185,6 +186,7 @@ interface VideoItem {
   description?: string;
   thumbnailUrl?: string;
   videoUrl?: string;
+  subtitleUrl?: string;
   wijkSlug?: string;
   fractieledenIds?: string[];
   hoofdstukNr?: number | null;
@@ -331,6 +333,7 @@ export default function AdminDashboard() {
   const [users, setUsers] = useState<UserItem[]>([]);
   const [fractieleden, setFractieleden] = useState<FractielidItem[]>([]);
   const [videos, setVideos] = useState<VideoItem[]>([]);
+  const [pendingNotubizClipsCount, setPendingNotubizClipsCount] = useState<number>(0);
   const [news, setNews] = useState<NewsItem[]>([]);
   const [events, setEvents] = useState<EventItem[]>([]);
   const [categories, setCategories] = useState<NewsCategory[]>([]);
@@ -980,8 +983,18 @@ export default function AdminDashboard() {
       fetchFederationStatus();
       fetchCategories();
       fetchMessages();
+      if (token) {
+        fetch("/api/admin/notubiz-clips", { headers: { Authorization: `Bearer ${token}` } })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d && typeof d.pendingCount === "number") {
+              setPendingNotubizClipsCount(d.pendingCount);
+            }
+          })
+          .catch(() => {});
+      }
     }
-  }, [user?.role, fetchUsers, fetchMembershipSettings, fetchFractieleden, fetchVideos, fetchNews, fetchEvents, fetchCancellationAnalytics, fetchFederationStatus, fetchCategories, fetchMessages]);
+  }, [user?.role, token, fetchUsers, fetchMembershipSettings, fetchFractieleden, fetchVideos, fetchNews, fetchEvents, fetchCancellationAnalytics, fetchFederationStatus, fetchCategories, fetchMessages]);
 
   useEffect(() => {
     if (selectedMessageId) {
@@ -2725,6 +2738,11 @@ export default function AdminDashboard() {
           </TabsTrigger>
           <TabsTrigger value="videos" className="gap-2 text-xs">
             <Video className="w-4 h-4" /> Video's
+            {pendingNotubizClipsCount > 0 && (
+              <span className="ml-0.5 px-1.5 py-0.2 rounded bg-accent text-accent-foreground text-[10px] font-bold tabular-nums">
+                {pendingNotubizClipsCount}
+              </span>
+            )}
           </TabsTrigger>
           <TabsTrigger value="content-analytics" className="gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
             <BarChart3 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" /> Bereik &amp; Kijkcijfers (AVG)
@@ -3875,6 +3893,15 @@ export default function AdminDashboard() {
 
         {/* VIDEOS */}
         <TabsContent value="videos">
+          <NotubizPendingClipsPanel
+            token={token || ""}
+            fractieleden={availableFractieleden}
+            stadswijken={stadswijken}
+            dorpenEnKernen={dorpenEnKernen}
+            overigeWijken={overigeWijken}
+            onVideoPublished={fetchVideos}
+            onPendingCountChange={setPendingNotubizClipsCount}
+          />
           <div className="grid md:grid-cols-2 gap-8">
             <div className="bg-card rounded-lg border border-border p-6">
               <div className="flex items-center justify-between mb-6">
@@ -4506,6 +4533,7 @@ export default function AdminDashboard() {
                         <VideoPlayer
                           url={v.videoUrl}
                           poster={getVideoThumbnail(v.videoUrl, v.thumbnailUrl, v.id, v.fractieledenIds?.[0]) || `/api/videos/${v.id}/thumbnail.jpg?personId=${encodeURIComponent(v.fractieledenIds?.[0] || "")}`}
+                          subtitleUrl={v.subtitleUrl}
                           disableTracking
                           className="w-full h-full"
                         />

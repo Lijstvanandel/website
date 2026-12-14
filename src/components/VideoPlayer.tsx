@@ -12,6 +12,7 @@ interface VideoPlayerProps {
   title?: string;
   className?: string;
   poster?: string;
+  subtitleUrl?: string;
   videoId?: string;
   memberId?: string;
   visitToken?: string;
@@ -69,6 +70,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   title = "Video",
   className = "",
   poster,
+  subtitleUrl,
   videoId,
   memberId,
   visitToken,
@@ -177,6 +179,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <div className="w-14 h-14 rounded-full bg-accent/90 text-accent-foreground group-hover:bg-accent group-hover:scale-110 transition-all flex items-center justify-center shadow-lg ring-4 ring-black/40">
             <Play className="w-6 h-6 ml-0.5 fill-current" />
           </div>
+          {subtitleUrl && (
+            <span
+              className="absolute bottom-2.5 right-2.5 px-1.5 py-0.5 rounded bg-black/80 text-white text-[10px] font-bold tracking-wider border border-white/25"
+              title="Nederlandse ondertiteling (CC) beschikbaar"
+            >
+              CC
+            </span>
+          )}
         </div>
       </div>
     );
@@ -207,6 +217,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         playsInline
         preload="auto"
         poster={poster}
+        onLoadedMetadata={(e) => {
+          const tracks = e.currentTarget.textTracks;
+          if (subtitleUrl && tracks && tracks.length > 0 && tracks[0].mode === "disabled") {
+            tracks[0].mode = "showing";
+          }
+        }}
         onPlay={() => trackerRef.current?.markPlayingState(true)}
         onPause={() => trackerRef.current?.markPlayingState(false)}
         onTimeUpdate={(e) => {
@@ -216,6 +232,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         onEnded={() => trackerRef.current?.markEnded()}
         className="w-full h-full object-cover"
       >
+        {subtitleUrl && (
+          <track
+            kind="subtitles"
+            src={subtitleUrl}
+            srcLang="nl"
+            label="Nederlands (CC)"
+            default
+          />
+        )}
         <p className="text-xs text-white p-4">
           Uw browser ondersteunt deze video niet.{" "}
           <a href={src} target="_blank" rel="noopener noreferrer" className="underline text-accent">

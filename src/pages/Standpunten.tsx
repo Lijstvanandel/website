@@ -60,6 +60,7 @@ export interface VideoItem {
   category: string;
   date: string;
   videoUrl?: string;
+  subtitleUrl?: string;
   thumbnailUrl?: string;
   fractieledenIds?: string[];
   wijkSlug?: string;
@@ -288,6 +289,7 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
                         url={v.videoUrl}
                         title={v.title}
                         poster={getVideoThumbnail(v.videoUrl, v.thumbnailUrl, v.id, v.fractieledenIds?.[0]) || `/api/videos/${v.id}/thumbnail.jpg?personId=${encodeURIComponent(v.fractieledenIds?.[0] || "")}`}
+                        subtitleUrl={v.subtitleUrl}
                         videoId={v.id}
                         memberId={v.fractieledenIds?.[0]}
                         className="w-full h-full"

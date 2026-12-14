@@ -2,6 +2,7 @@ import crypto from "crypto";
 import net from "node:net";
 import { loadVaultKv, saveVaultKv } from "./vaultDatabase.js";
 import { isBlockedIpAddress, resolveAndValidateHostIp } from "./safeOutboundFetch.js";
+import { getEffectivePartySettings } from "./partySettingsService.js";
 
 const KV_PARTNER_EVENTS = "federation_partner_events";
 const KV_REMOTE_TICKETS = "federation_remote_tickets";
@@ -121,7 +122,8 @@ export function getOwnSiteIdentity(): { siteId: string; siteName: string; baseUr
   const baseUrl = explicitBase || (domain ? `https://${domain.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}` : `http://localhost:${process.env.PORT || 3000}`);
   const rawSiteId = (process.env.PARTNER_SITE_ID || domain.split(".")[0] || "osl").trim();
   const siteId = sanitizeSlugToken(rawSiteId) || "osl";
-  const siteName = (process.env.PARTNER_SITE_NAME || "Onafhankelijk Steenwijkerland").trim();
+  const effectivePartyName = getEffectivePartySettings()?.partyName?.trim();
+  const siteName = (process.env.PARTNER_SITE_NAME || effectivePartyName || "Onafhankelijk Steenwijkerland").trim();
   return { siteId, siteName, baseUrl };
 }
 

@@ -209,16 +209,19 @@ const WijkDetail = () => {
       const initDesc =
         stripHtmlForMeta(initialWijk.beschrijving || "", 160) ||
         `Informatie, speerpunten en nieuws voor ${initialWijk.naam} in de gemeente ${party.municipalityName}.`;
-      updateClientSeoHead({
-        title: `${initialWijk.naam} (${initialWijk.type || "Wijk/Kern"}) | ${party.partyName}`,
-        description: initDesc,
-        ogTitle: `${initialWijk.naam} - Lokale plannen & speerpunten`,
-        ogDescription: initDesc,
-        ogImage: initialWijk.bannerUrl || initialWijk.heroBannerUrl,
-        ogImageAlt: initialWijk.naam,
-        ogType: "website",
-        canonicalUrl: buildCanonicalUrl(`/wijken-en-kernen/${initialWijk.slug}`),
-      });
+      updateClientSeoHead(
+        {
+          title: `${initialWijk.naam} (${initialWijk.type || "Wijk/Kern"}) | ${party.partyName}`,
+          description: initDesc,
+          ogTitle: `${initialWijk.naam} - Lokale plannen & speerpunten`,
+          ogDescription: initDesc,
+          ogImage: initialWijk.bannerUrl || initialWijk.heroBannerUrl,
+          ogImageAlt: initialWijk.naam,
+          ogType: "website",
+          canonicalUrl: buildCanonicalUrl(`/wijken-en-kernen/${initialWijk.slug}`, party),
+        },
+        party
+      );
     } else {
       setLoading(true);
     }
@@ -239,16 +242,19 @@ const WijkDetail = () => {
         const wijkDesc =
           stripHtmlForMeta(data.beschrijving || "", 160) ||
           `Informatie, speerpunten en nieuws voor ${data.naam} in de gemeente ${party.municipalityName}.`;
-        updateClientSeoHead({
-          title: `${data.naam} (${data.type || "Wijk/Kern"}) | ${party.partyName}`,
-          description: wijkDesc,
-          ogTitle: `${data.naam} - Lokale plannen & speerpunten`,
-          ogDescription: wijkDesc,
-          ogImage: data.bannerUrl || data.heroBannerUrl,
-          ogImageAlt: data.naam,
-          ogType: "website",
-          canonicalUrl: buildCanonicalUrl(`/wijken-en-kernen/${data.slug || slug}`),
-        });
+        updateClientSeoHead(
+          {
+            title: `${data.naam} (${data.type || "Wijk/Kern"}) | ${party.partyName}`,
+            description: wijkDesc,
+            ogTitle: `${data.naam} - Lokale plannen & speerpunten`,
+            ogDescription: wijkDesc,
+            ogImage: data.bannerUrl || data.heroBannerUrl,
+            ogImageAlt: data.naam,
+            ogType: "website",
+            canonicalUrl: buildCanonicalUrl(`/wijken-en-kernen/${data.slug || slug}`, party),
+          },
+          party
+        );
         setLoading(false);
       })
       .catch((err) => {
@@ -722,6 +728,7 @@ const WijkDetail = () => {
                           url={v.videoUrl}
                           title={v.burgerraadslidTitle || v.title}
                           poster={effectivePoster}
+                          subtitleUrl={v.subtitleUrl}
                           videoId={v.id}
                           memberId={memberId}
                           className="w-full h-full"

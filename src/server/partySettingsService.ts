@@ -40,6 +40,19 @@ export interface HeroStatItem {
   label: string;
 }
 
+export interface NotubizTrackedSpeaker {
+  id: string;
+  name: string;
+  partyName?: string;
+  notubizMemberId?: string;
+  notubizPersonId?: string;
+  notubizSpeakerId?: string;
+  profileUrl?: string;
+  fractielidId?: string;
+  photoUrl?: string;
+  enabled: boolean;
+}
+
 export interface PublicPartySettings {
   partyName: string;
   partyShortName: string;
@@ -77,6 +90,10 @@ export interface PublicPartySettings {
   notubizMunicipalityName: string;
   notubizOrganisationId: string;
   notubizPortalUrl: string;
+  notubizTrackedSpeakers: NotubizTrackedSpeaker[];
+  notubizClipMinDurationSec: number;
+  notubizClipBurnSubtitles: boolean;
+  notubizClipAutoScan: boolean;
   provinceProvider: ProvinceProviderId;
   provinceName: string;
   provincePortalUrl: string;
@@ -89,6 +106,43 @@ export interface PublicPartySettings {
   isBlankStarter?: boolean;
   updatedAt?: string;
   updatedBy?: string;
+}
+
+export function sanitizeNotubizTrackedSpeakers(raw: unknown): NotubizTrackedSpeaker[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: NotubizTrackedSpeaker[] = [];
+  for (const item of raw.slice(0, 60)) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const name = String(obj.name || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    if (!name) continue;
+    const idRaw = String(obj.id || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
+    const id = idRaw || `nb-spk-${crypto.createHash("sha256").update(name.toLowerCase()).digest("hex").slice(0, 10)}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+
+    const cleanId = (v: unknown) => {
+      const s = String(v || "").trim().replace(/[^0-9a-zA-Z_-]/g, "").slice(0, 40);
+      return s || undefined;
+    };
+    const profileUrl = sanitizeSafeUrl(obj.profileUrl, false) || undefined;
+    const photoUrl = sanitizeSafeUrl(obj.photoUrl, true) || undefined;
+
+    out.push({
+      id,
+      name,
+      partyName: String(obj.partyName || "").replace(/\s+/g, " ").trim().slice(0, 120) || undefined,
+      notubizMemberId: cleanId(obj.notubizMemberId),
+      notubizPersonId: cleanId(obj.notubizPersonId),
+      notubizSpeakerId: cleanId(obj.notubizSpeakerId),
+      profileUrl,
+      fractielidId: cleanId(obj.fractielidId),
+      photoUrl,
+      enabled: obj.enabled === undefined ? true : Boolean(obj.enabled),
+    });
+  }
+  return out;
 }
 
 export interface PartyVaultSecrets {
@@ -395,6 +449,10 @@ export function getDefaultPartySettings(): PublicPartySettings {
         ? "https://hoogeveen.raadsinformatie.nl"
         : "")
     ).trim(),
+    notubizTrackedSpeakers: [],
+    notubizClipMinDurationSec: 15,
+    notubizClipBurnSubtitles: false,
+    notubizClipAutoScan: true,
     provinceProvider,
     provinceName,
     provincePortalUrl,
@@ -566,6 +624,20 @@ export function getEffectivePartySettings(): PublicPartySettings {
       }
       return rawUrl;
     })(),
+    notubizTrackedSpeakers: sanitizeNotubizTrackedSpeakers(stored.notubizTrackedSpeakers),
+    notubizClipMinDurationSec: (() => {
+      const n = Number(stored.notubizClipMinDurationSec);
+      if (Number.isFinite(n) && n >= 3 && n <= 300) return Math.round(n);
+      return defaults.notubizClipMinDurationSec;
+    })(),
+    notubizClipBurnSubtitles:
+      typeof stored.notubizClipBurnSubtitles === "boolean"
+        ? stored.notubizClipBurnSubtitles
+        : defaults.notubizClipBurnSubtitles,
+    notubizClipAutoScan:
+      typeof stored.notubizClipAutoScan === "boolean"
+        ? stored.notubizClipAutoScan
+        : defaults.notubizClipAutoScan,
     ...(() => {
       const autoDrenthe = mapPreset === "hoogeveen" || isDrentheMunicipalityName(municipalityName);
       const resolvedProvProvider: ProvinceProviderId =

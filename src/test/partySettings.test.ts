@@ -1006,4 +1006,78 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     expect(hoogeveenMaskable!.buffer.subarray(0, 4).toString("hex")).toBe("89504e47");
     expect(Buffer.compare(hoogeveen192!.buffer, osl192!.buffer)).not.toBe(0);
   });
+
+  it("renders dynamic SSR & client page titles, geo tags, OG tags, and JSON-LD without OSL leaks for Echt Hoogeveen", async () => {
+    const fs = await import("fs");
+    const { getPageMetadata, injectMetadataIntoHtml } = await import("../server/metaGenerator.js");
+    const { getRouteFallbackSeo } = await import("../lib/seoHead.js");
+    const { getDefaultPartySettings } = await import("../server/partySettingsService.js");
+
+    const indexHtml = fs.readFileSync(path.join(process.cwd(), "index.html"), "utf-8");
+    const oslDefaults = getDefaultPartySettings();
+    const hoogeveenSettings = {
+      ...oslDefaults,
+      partyName: "Echt Hoogeveen",
+      partyShortName: "EH",
+      slogan: "Voor alle inwoners van Hoogeveen",
+      municipalityName: "Hoogeveen",
+      provinceName: "Drenthe",
+      provinceProvider: "drenthe_go" as const,
+      mapPreset: "hoogeveen" as const,
+      mapCenterLat: 52.7242,
+      mapCenterLng: 6.4761,
+      mapCenterName: "Hoogeveen",
+      heroBackgroundUrl: "/uploads/hoogeveen-hero.jpg",
+      logoUrl: "/uploads/echt-hoogeveen-logo.png",
+      isBlankStarter: false,
+    };
+
+    const prevSettings = getKvValue("partySettings");
+    try {
+      setKvValue("partySettings", hoogeveenSettings);
+
+      const hoogeveenDb = {
+        fractieleden: [
+          { id: "eh-1", name: "Rolinka Klooster", role: "Fractievoorzitter", type: "Raadslid" },
+          { id: "eh-2", name: "Harald Knegt", role: "Raadslid", type: "Raadslid" },
+        ],
+        wijken: [{ slug: "hollandscheveld", naam: "Hollandscheveld", type: "Dorp", gemeente: "Hoogeveen" }],
+        news: [],
+        events: [],
+        videos: [],
+      };
+
+      for (const route of ["/", "/fractie", "/nieuws", "/agenda", "/wijken-en-kernen", "/standpunten", "/raadspaneel"]) {
+        const meta = getPageMetadata(route, "hoogeveen.onafhankelijksteenwijkerland.nl", hoogeveenDb);
+        const rendered = injectMetadataIntoHtml(indexHtml, meta);
+
+        expect(meta.title).toContain("Echt Hoogeveen");
+        expect(meta.title).not.toContain("Onafhankelijk Steenwijkerland");
+        expect(rendered).toContain(`<title>${meta.title.replace(/&/g, "&amp;")}</title>`);
+        expect(rendered).toContain('meta name="author" content="Echt Hoogeveen"');
+        expect(rendered).toContain('meta name="geo.region" content="NL-DR"');
+        expect(rendered).toContain('meta name="geo.placename" content="Hoogeveen"');
+        expect(rendered).not.toContain("@OnafhankelijkSL");
+        expect(rendered).not.toContain("Onafhankelijk Steenwijkerland");
+        expect(rendered).not.toContain("Sammy van Andel");
+
+        const clientFallback = getRouteFallbackSeo(route, hoogeveenSettings);
+        expect(clientFallback.title).toContain("Echt Hoogeveen");
+        expect(clientFallback.title).not.toContain("Onafhankelijk Steenwijkerland");
+      }
+
+      // Verify OSL defaults remain intact when OSL is active
+      setKvValue("partySettings", null);
+      const oslFractieMeta = getPageMetadata("/fractie", "onafhankelijksteenwijkerland.nl", {
+        fractieleden: [],
+      });
+      expect(oslFractieMeta.title).toBe("Onze Fractie & Raadsleden | Onafhankelijk Steenwijkerland");
+      const oslHtml = injectMetadataIntoHtml(indexHtml, oslFractieMeta);
+      expect(oslHtml).toContain('meta name="geo.region" content="NL-OV"');
+      expect(oslHtml).toContain('meta name="geo.placename" content="Steenwijkerland"');
+    } finally {
+      setKvValue("partySettings", prevSettings ?? null);
+    }
+  });
 });
+

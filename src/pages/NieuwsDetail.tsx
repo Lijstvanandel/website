@@ -68,11 +68,13 @@ import { AntiSpamCaptcha, AntiSpamHoneypot } from "@/components/AntiSpamCaptcha"
 import { fetchWithAuth, safeJson } from "@/lib/api";
 import { buildCanonicalUrl, stripHtmlForMeta, updateClientSeoHead } from "@/lib/seoHead";
 import { useFeatureFlags } from "@/lib/featureFlags";
+import { usePartySettings } from "@/context/PartySettingsContext";
 
 export default function NieuwsDetail() {
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
   const { user, isAuthenticated } = useAuth();
+  const { settings: party } = usePartySettings();
   const features = useFeatureFlags();
   const [article, setArticle] = useState<NewsItem | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -326,27 +328,6 @@ export default function NieuwsDetail() {
             setActiveRetentionTab("podcast");
           }
 
-          const cleanDesc =
-            stripHtmlForMeta(data.excerpt || data.description || data.content || "", 160) ||
-            `${data.title} — Nieuws en onderzoek van Onafhankelijk Steenwijkerland (OSL).`;
-          const rawAuthor = String(data.authorName || data.author || "").trim();
-          const safeAuthor =
-            !rawAuthor || rawAuthor.toLowerCase().startsWith("tempadmin")
-              ? "Onafhankelijk Steenwijkerland"
-              : rawAuthor;
-          updateClientSeoHead({
-            title: `${data.title} | Onafhankelijk Steenwijkerland`,
-            description: cleanDesc,
-            ogTitle: data.title,
-            ogDescription: cleanDesc,
-            ogImage: data.thumbnailUrl || data.headerUrl || data.image,
-            ogImageAlt: data.title,
-            ogType: "article",
-            canonicalUrl: buildCanonicalUrl(location.pathname || `/nieuws/${data.slug || data.id}`),
-            author: safeAuthor,
-            publishedTime: data.createdAt || data.date,
-            modifiedTime: data.updatedAt || data.createdAt || data.date,
-          });
         } else {
           setNotFound(true);
         }
@@ -357,6 +338,39 @@ export default function NieuwsDetail() {
       })
       .finally(() => setLoading(false));
   }, [id]);
+
+  // Keep article title & SEO metadata synchronized with active party branding
+  useEffect(() => {
+    if (!article?.title) return;
+    const partyLabel =
+      party.partyShortName && party.partyShortName.toLowerCase() !== party.partyName.toLowerCase()
+        ? `${party.partyName} (${party.partyShortName})`
+        : party.partyName;
+    const cleanDesc =
+      stripHtmlForMeta(article.excerpt || article.description || article.content || "", 160) ||
+      `${article.title} — Nieuws en onderzoek van ${partyLabel}.`;
+    const rawAuthor = String(article.authorName || article.author || "").trim();
+    const safeAuthor =
+      !rawAuthor || rawAuthor.toLowerCase().startsWith("tempadmin")
+        ? party.partyName
+        : rawAuthor;
+    updateClientSeoHead(
+      {
+        title: `${article.title} | ${party.partyName}`,
+        description: cleanDesc,
+        ogTitle: article.title,
+        ogDescription: cleanDesc,
+        ogImage: article.thumbnailUrl || article.headerUrl || article.image,
+        ogImageAlt: article.title,
+        ogType: "article",
+        canonicalUrl: buildCanonicalUrl(location.pathname || `/nieuws/${article.slug || article.id}`, party),
+        author: safeAuthor,
+        publishedTime: article.createdAt || article.date,
+        modifiedTime: article.updatedAt || article.createdAt || article.date,
+      },
+      party
+    );
+  }, [article, location.pathname, party]);
 
   // Record playback milestone (start, 25%, 50%, 75%, 100% ThruPlay)
   const recordMilestone = useCallback(
@@ -1252,7 +1266,7 @@ export default function NieuwsDetail() {
                     </>
                   ) : (
                     <>
-                      Dit diepgaande artikel en de bijbehorende documentatie zijn uitsluitend toegankelijk voor leden van Onafhankelijk Steenwijkerland. Word vandaag nog lid om onze lokale beweging te versterken of log in met uw bestaande partijaccount om direct toegang te krijgen.
+                      Dit diepgaande artikel en de bijbehorende documentatie zijn uitsluitend toegankelijk voor leden van {party.partyName}. Word vandaag nog lid om onze lokale beweging te versterken of log in met uw bestaande partijaccount om direct toegang te krijgen.
                     </>
                   )}
                 </p>
@@ -1285,15 +1299,18 @@ export default function NieuwsDetail() {
 
               <div className="pt-4 border-t border-border/50 text-[11px] text-muted-foreground max-w-lg mx-auto">
                 Vragen over uw lidmaatschap of contributiebetaling? Neem contact op met het partijbestuur via{" "}
-                <a href="mailto:penningmeester@onafhankelijksteenwijkerland.nl" className="text-accent underline hover:opacity-80">
-                  penningmeester@onafhankelijksteenwijkerland.nl
+                <a
+                  href={`mailto:${party.contactEmail || "penningmeester@onafhankelijksteenwijkerland.nl"}`}
+                  className="text-accent underline hover:opacity-80"
+                >
+                  {party.contactEmail || "penningmeester@onafhankelijksteenwijkerland.nl"}
                 </a>.
               </div>
             </div>
           ) : (
             <>
               {/* Optioneel: Auteur / (Burger)raadslid blok met directe link naar het betreffende raadslid */}
-              {(article.authorName || (article.author && article.author !== "Redactie" && article.author !== "Lijst van Andel" && article.author !== "Onafhankelijk Steenwijkerland")) && (
+              {(article.authorName || (article.author && article.author !== "Redactie" && article.author !== "Lijst van Andel" && article.author !== "Onafhankelijk Steenwijkerland" && article.author !== party.partyName)) && (
                 <div className="pt-2 border-t border-border/60 flex items-center justify-between gap-3 text-xs mb-6">
                   <Link
                     to={authorMemberUrl}
@@ -1772,7 +1789,7 @@ export default function NieuwsDetail() {
           isOpen={Boolean(activeSourceDoc)}
           onClose={() => setActiveSourceDoc(null)}
           detailsLabel="Brondocument Details"
-          footerNote="Onderliggend verdiepend brondocument bij dit nieuwsartikel van Onafhankelijk Steenwijkerland."
+          footerNote={`Onderliggend verdiepend brondocument bij dit nieuwsartikel van ${party.partyName}.`}
           document={{
             id: activeSourceDoc.id || article.id,
             titel: activeSourceDoc.title || activeSourceDoc.name || article.title,
