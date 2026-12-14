@@ -7,6 +7,8 @@ import {
   parseNotubizMemberListHtml,
   parseNotubizMemberProfileHtml,
   parseNotubizMeetingContributionsHtml,
+  parseNotubizApiSpeakersAndParties,
+  parseNotubizApiEventContributions,
   sliceSrtToVttAndSrt,
   isSamePersonName,
   clipNotubizContributionWithFfmpeg,
@@ -140,6 +142,186 @@ describe("NotuBiz Speaker Contribution Clipper & CC Subtitles", () => {
     const harald = speakers.find((s) => s.notubizMemberId === "267161");
     expect(harald?.name).toBe("Harald Knegt");
     expect(harald?.suggestedFractielidId).toBe("fl-1");
+  });
+
+  it("parses official NotuBiz API /parties + /speakers JSON without Cloudflare and deduplicates multiple speaker IDs per person", () => {
+    const samplePartiesJson = {
+      parties: [
+        {
+          party: [
+            {
+              name: "Echt Hoogeveen",
+              "@attributes": { id: 2879, active: 1 },
+              members: [
+                {
+                  member: [
+                    { fullname: "Rolinka Klooster", "@attributes": { id: 219747 } },
+                    { fullname: "Harald  Knegt", "@attributes": { id: 219749 } },
+                  ],
+                },
+              ],
+            },
+            {
+              name: "CDA",
+              "@attributes": { id: 1001, active: 1 },
+              members: [{ member: { fullname: "Jan Jansen", "@attributes": { id: 300100 } } }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const sampleSpeakersJson = {
+      speakers: {
+        speaker: [
+          {
+            firstname: "Rolinka",
+            lastname: "Klooster",
+            function: "Fractievoorzitter",
+            photo: "https://assets.notubiz.nl/pasfotos/rolinka-old.jpg",
+            "@attributes": { id: 267155, person_id: 219747, active: 1, last_modified: "2026-06-03 12:53:23" },
+          },
+          {
+            firstname: "Rolinka",
+            lastname: "Klooster",
+            function: "Fractievoorzitter",
+            photo: "https://assets.notubiz.nl/pasfotos/rolinka-new.jpg",
+            "@attributes": { id: 271404, person_id: 219747, active: 1, last_modified: "2026-07-02 11:21:24" },
+          },
+          {
+            firstname: "Harald ",
+            lastname: "Knegt",
+            function: "Raadslid",
+            photo: "https://assets.notubiz.nl/pasfotos/harald.jpg",
+            "@attributes": { id: 269513, person_id: 219749, active: 1, last_modified: "2026-07-02 11:21:32" },
+          },
+        ],
+      },
+    };
+
+    const speakers = parseNotubizApiSpeakersAndParties(
+      samplePartiesJson,
+      sampleSpeakersJson,
+      "https://hoogeveen.raadsinformatie.nl",
+      "Echt Hoogeveen",
+      [{ id: "fl-rolinka", name: "Rolinka Klooster" }]
+    );
+
+    expect(speakers.length).toBe(3);
+    expect(speakers[0].matchesConfiguredParty).toBe(true);
+    expect(speakers[1].matchesConfiguredParty).toBe(true);
+    expect(speakers[2].matchesConfiguredParty).toBe(false);
+
+    const rolinka = speakers.find((s) => s.notubizPersonId === "219747");
+    expect(rolinka?.name).toBe("Rolinka Klooster");
+    expect(rolinka?.notubizSpeakerId).toBe("271404");
+    expect(rolinka?.photoUrl).toBe("https://assets.notubiz.nl/pasfotos/rolinka-new.jpg");
+    expect(rolinka?.suggestedFractielidId).toBe("fl-rolinka");
+
+    const harald = speakers.find((s) => s.notubizPersonId === "219749");
+    expect(harald?.name).toBe("Harald Knegt");
+    expect(harald?.partyName).toBe("Echt Hoogeveen");
+  });
+
+  it("parses official NotuBiz API /events/{id} + /media JSON into exact HLS stream, API SRT URL, and derived speaker end offsets", () => {
+    const sampleEventJson = {
+      event: [
+        {
+          "@attributes": { id: 1565069 },
+          title: "Raadsavond raadzaal 26-11-2026",
+          url: "http://hoogeveen.raadsinformatie.nl/vergadering/1565069",
+          start_dates: { start_date: { "@attributes": { date: "2026-11-26", time: "19:30" } } },
+          media: {
+            video: [
+              {
+                filename: "S_2611202601-HOOGEVEEN-RAA.mp4",
+                httpstreamer: "http://wowza1.notubiz.nl/nbvod/_definst_",
+                httpstreamname: "Hoogeveen/bestanden/S_2611202601-HOOGEVEEN-RAA.mp4/playlist.m3u8",
+              },
+            ],
+          },
+          speakers: {
+            speaker: [
+              {
+                name: "Klooster, Rolinka",
+                party: { name: "Echt Hoogeveen" },
+                "@attributes": { id: 267155 },
+              },
+              {
+                name: "Voorzitter",
+                party: { name: "" },
+                "@attributes": { id: 245591 },
+              },
+            ],
+          },
+          agenda: {
+            agendaitem: [
+              {
+                title: "7 Wijziging APV",
+                report: "<p>Mevrouw Klooster (Echt Hoogeveen): Wij steunen dit voorstel voor Wolfsbos.</p>",
+                "@attributes": { id: 10822636, start_offset: 6000, end_offset: 6220 },
+                speaker_indexation: {
+                  speaker_index: [
+                    { "@attributes": { id: 34200400, speaker_id: 267155, start_time: 6010 } },
+                    { "@attributes": { id: 34200401, speaker_id: 245591, start_time: 6015 } },
+                    { "@attributes": { id: 34200408, speaker_id: 267155, start_time: 6070 } },
+                    { "@attributes": { id: 34200409, speaker_id: 245591, start_time: 6185 } },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const sampleMediaJson = {
+      media: [
+        {
+          id: 407127,
+          media_type: "video",
+          download_url: "api.notubiz.nl/media/download?folder=Hoogeveen&file=S_2611202601-HOOGEVEEN-RAA.mp4",
+          subtitles_url: "api.notubiz.nl/media/subtitles?folder=Hoogeveen&file=S_2611202601-HOOGEVEEN-RAA.srt",
+        },
+      ],
+    };
+
+    const parsed = parseNotubizApiEventContributions(
+      sampleEventJson,
+      sampleMediaJson,
+      [
+        {
+          id: "nb-spk-271404",
+          name: "Rolinka Klooster",
+          partyName: "Echt Hoogeveen",
+          notubizSpeakerId: "271404", // different speaker_id from another committee — matches via name + party!
+          fractielidId: "fl-rolinka",
+          enabled: true,
+        },
+      ],
+      { minDurationSec: 15, portalBaseUrl: "https://hoogeveen.raadsinformatie.nl", configuredPartyName: "Echt Hoogeveen" }
+    );
+
+    expect(parsed.meetingId).toBe("1565069");
+    expect(parsed.meetingDate).toBe("2026-11-26");
+    expect(parsed.sourceVideoUrl).toBe(
+      "https://wowza1.notubiz.nl/nbvod/_definst_/Hoogeveen/bestanden/S_2611202601-HOOGEVEEN-RAA.mp4/playlist.m3u8"
+    );
+    expect(parsed.fallbackVideoUrl).toBe(
+      "https://api.notubiz.nl/media/download?folder=Hoogeveen&file=S_2611202601-HOOGEVEEN-RAA.mp4"
+    );
+    expect(parsed.sourceSubtitlesUrl).toBe(
+      "https://api.notubiz.nl/media/subtitles?folder=Hoogeveen&file=S_2611202601-HOOGEVEEN-RAA.srt"
+    );
+    // 5s turn (6010->6015) skipped as too short; 115s turn (6070->6185) kept!
+    expect(parsed.skippedShortCount).toBe(1);
+    expect(parsed.contributions.length).toBe(1);
+    expect(parsed.contributions[0].speakerIndexId).toBe("34200408");
+    expect(parsed.contributions[0].startOffset).toBe(6070);
+    expect(parsed.contributions[0].endOffset).toBe(6185);
+    expect(parsed.contributions[0].durationSec).toBe(115);
+    expect(parsed.contributions[0].agendaItemTitle).toBe("Wijziging APV");
+    expect(parsed.contributions[0].transcriptExcerpt).toContain("Wolfsbos");
   });
 
   it("slices SRT subtitles to exact clip window and shifts timestamps cleanly to WebVTT", () => {

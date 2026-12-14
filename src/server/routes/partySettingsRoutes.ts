@@ -705,19 +705,25 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     }
   });
 
-  // 8a. Admin: Discover NotuBiz council speakers from <portalUrl>/leden (grouped & matched to party + fractieleden)
+  // 8a. Admin: Discover NotuBiz council speakers via official NotuBiz API (grouped & matched to party + fractieleden)
   router.post(
     "/api/admin/party-settings/notubiz-speakers/discover",
     requireAuth,
     requireAdmin,
     async (req: any, res: any) => {
       try {
+        const organisationId =
+          typeof req.body?.organisationId === "string" ? req.body.organisationId.trim() : undefined;
+        const municipalityName =
+          typeof req.body?.municipalityName === "string" ? req.body.municipalityName.trim() : undefined;
         const portalUrl = typeof req.body?.portalUrl === "string" ? req.body.portalUrl.trim() : undefined;
         const partyName = typeof req.body?.partyName === "string" ? req.body.partyName.trim() : undefined;
         const db = getDb();
         const localFractieleden = Array.isArray(db?.fractieleden) ? db.fractieleden : [];
 
         const discovered = await discoverNotubizPortalSpeakers({
+          organisationId,
+          municipalityName,
           portalUrl,
           partyName,
           localFractieleden,

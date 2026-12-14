@@ -24,9 +24,12 @@ import {
   invalidateVideoThumbnailCache,
   prebakeVideoThumbnailToDisk,
 } from "./videoThumbnailService.js";
+import { discoverNotubizOrganisation } from "./notubizCouncilAdapter.js";
 
 const execFileAsync = promisify(execFile);
 
+const NOTUBIZ_API_BASE = "https://api.notubiz.nl";
+const NOTUBIZ_API_VERSION = "1.17.0";
 const PENDING_CLIPS_KV_KEY = "notubizPendingClips";
 const DISMISSED_SI_KV_KEY = "notubizDismissedSpeakerIndexIds";
 const DEFAULT_CLIP_PAD_BEFORE_SEC = 1;
@@ -90,6 +93,7 @@ export interface NotubizMeetingContribution {
   endOffset: number;
   durationSec: number;
   sourceVideoUrl: string;
+  fallbackVideoUrl?: string;
   sourceSubtitlesUrl: string;
   transcriptExcerpt: string;
 }
@@ -100,6 +104,7 @@ export interface ParsedNotubizMeetingResult {
   meetingDate: string;
   meetingUrl: string;
   sourceVideoUrl: string;
+  fallbackVideoUrl?: string;
   sourceSubtitlesUrl: string;
   speakers: NotubizMeetingSpeakerInfo[];
   contributions: NotubizMeetingContribution[];
@@ -130,6 +135,7 @@ export interface PendingNotubizClip {
   clipEndSec: number;
   durationSec: number;
   sourceVideoUrl: string;
+  fallbackVideoUrl?: string;
   sourceSubtitlesUrl: string;
   localVideoUrl: string;
   subtitleUrl: string;
@@ -774,6 +780,563 @@ export function parseNotubizMeetingContributionsHtml(
   };
 }
 
+// ---------- Official NotuBiz REST API v1.17 JSON Parsers (Cloudflare-free!) ----------
+
+function toArray<T>(val: T | T[] | null | undefined): T[] {
+  if (Array.isArray(val)) return val.filter((x) => x !== null && x !== undefined);
+  if (val !== null && val !== undefined) return [val];
+  return [];
+}
+
+function normalizeNotubizApiUrl(rawUrl: unknown): string {
+  let s = String(rawUrl || "").trim();
+  if (!s) return "";
+  if (s.startsWith("//")) {
+    s = `https:${s}`;
+  } else if (/^(api|wowza\d*|assets)\.notubiz\.nl\//i.test(s) || /^[a-z0-9-]+\.(?:raadsinformatie|notubiz)\.nl\//i.test(s)) {
+    s = `https://${s}`;
+  } else if (/^http:\/\/(?:[a-z0-9-]+\.)?(?:notubiz|raadsinformatie)\.nl(?:\/|$)/i.test(s)) {
+    s = s.replace(/^http:\/\//i, "https://");
+  }
+  try {
+    return new URL(s).toString();
+  } catch {
+    return "";
+  }
+}
+
+function extractSpeakerExcerptFromReportHtml(reportHtml: string, speakerDisplayName: string): string {
+  const raw = String(reportHtml || "").trim();
+  if (!raw) return "";
+  try {
+    const $ = cheerio.load(`<div id="r">${raw}</div>`);
+    const normSpeaker = normalizeDutchPersonName(speakerDisplayName);
+    const lastToken = getNameTokens(normSpeaker).slice(-1)[0] || "";
+    const matchingParas: string[] = [];
+
+    $("#r p, #r div").each((_i, el) => {
+      const text = $(el).text().replace(/\s+/g, " ").trim();
+      if (!text) return;
+      if (lastToken && lastToken.length >= 3) {
+        const prefix = text.slice(0, 80).toLowerCase();
+        if (prefix.includes(lastToken)) {
+          matchingParas.push(text);
+        }
+      }
+    });
+
+    if (matchingParas.length > 0) {
+      return matchingParas.join("\n\n").slice(0, 900);
+    }
+    return $("#r").text().replace(/\s+/g, " ").trim().slice(0, 400);
+  } catch {
+    return raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 400);
+  }
+}
+
+/**
+ * Merges `/organisations/{orgId}/parties` and `/organisations/{orgId}/speakers` JSON responses
+ * from the official NotuBiz REST API into a deduplicated, sorted list of councilors/speakers.
+ */
+export function parseNotubizApiSpeakersAndParties(
+  partiesJson: any,
+  speakersJson: any,
+  portalBaseUrl = "",
+  configuredPartyName = "",
+  localFractieleden: Array<{ id: string | number; name?: string }> = []
+): DiscoveredNotubizSpeaker[] {
+  const cleanPortalBase = String(portalBaseUrl || "").trim().replace(/\/+$/, "");
+  const normConfigParty = normalizePartyName(configuredPartyName);
+
+  const matchLocalFractielid = (displayName: string): string | undefined => {
+    for (const fl of localFractieleden) {
+      if (fl?.name && isSamePersonName(displayName, fl.name)) {
+        return String(fl.id);
+      }
+    }
+    return undefined;
+  };
+
+  // 1. Collect current party memberships from /parties (member "@attributes".id === person_id)
+  const personToParty = new Map<
+    string,
+    { personId: string; name: string; partyName: string; partyActive: boolean }
+  >();
+  const nameToParty = new Map<string, string>();
+
+  const partyContainers = toArray<any>(partiesJson?.parties);
+  const allRawParties: any[] = [];
+  for (const c of partyContainers) {
+    if (c?.party !== undefined) {
+      allRawParties.push(...toArray<any>(c.party));
+    } else if (c?.name || c?.members) {
+      allRawParties.push(c);
+    }
+  }
+
+  for (const p of allRawParties) {
+    const partyName = String(p?.name || "").replace(/\s+/g, " ").trim();
+    const partyActive = Number(p?.["@attributes"]?.active ?? p?.active ?? 1) !== 0;
+    const memberContainers = toArray<any>(p?.members);
+    const members: any[] = [];
+    for (const mc of memberContainers) {
+      if (mc?.member !== undefined) {
+        members.push(...toArray<any>(mc.member));
+      } else if (mc?.fullname || mc?.lastname) {
+        members.push(mc);
+      }
+    }
+
+    for (const m of members) {
+      const personId = String(m?.["@attributes"]?.id ?? m?.id ?? "").trim();
+      const rawFull =
+        String(m?.fullname || "").trim() ||
+        [m?.firstname, m?.lastname_prefix, m?.lastname].filter(Boolean).join(" ");
+      const displayName = formatSpeakerDisplayName(rawFull);
+      if (!displayName) continue;
+
+      if (partyName) {
+        const normName = normalizeDutchPersonName(displayName);
+        if (normName && (!nameToParty.has(normName) || partyActive)) {
+          nameToParty.set(normName, partyName);
+        }
+      }
+
+      if (personId) {
+        const prev = personToParty.get(personId);
+        if (!prev || (!prev.partyActive && partyActive)) {
+          personToParty.set(personId, {
+            personId,
+            name: displayName,
+            partyName,
+            partyActive,
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Index /speakers by person_id (keep the most recently modified active speaker record per person)
+  interface SpeakerAgg {
+    speakerId: string;
+    personId: string;
+    name: string;
+    partyName: string;
+    role: string;
+    photoUrl?: string;
+    active: boolean;
+    lastModified: string;
+  }
+
+  const rawSpeakers = toArray<any>(speakersJson?.speakers?.speaker ?? speakersJson?.speakers);
+  const speakerByPerson = new Map<string, SpeakerAgg>();
+
+  for (const sp of rawSpeakers) {
+    const attrs = sp?.["@attributes"] || {};
+    const speakerId = String(attrs.id ?? sp?.id ?? "").trim();
+    const personId = String(attrs.person_id ?? sp?.person_id ?? "").trim();
+    const active = Number(attrs.active ?? sp?.active ?? 1) !== 0;
+    const lastModified = String(attrs.last_modified ?? sp?.last_modified ?? "");
+    const rawName = [sp?.firstname, sp?.lastname_prefix, sp?.lastname]
+      .map((x) => String(x || "").trim())
+      .filter(Boolean)
+      .join(" ") || String(sp?.name || "").trim();
+    const displayName = formatSpeakerDisplayName(rawName);
+    if (!displayName || displayName.length < 2) continue;
+
+    const rawParty =
+      typeof sp?.party === "string"
+        ? sp.party.trim()
+        : String(sp?.party?.name || "").trim();
+    const role = String(sp?.function || "").replace(/\s+/g, " ").trim() || "Raadslid";
+    const photoUrl = normalizeNotubizApiUrl(sp?.photo) || undefined;
+
+    const key = personId ? `pid:${personId}` : `name:${normalizeDutchPersonName(displayName)}`;
+    const prev = speakerByPerson.get(key);
+
+    const isBetter =
+      !prev ||
+      (active && !prev.active) ||
+      (active === prev.active && lastModified > prev.lastModified) ||
+      (active === prev.active && lastModified === prev.lastModified && Boolean(photoUrl) && !prev.photoUrl);
+
+    if (isBetter) {
+      speakerByPerson.set(key, {
+        speakerId: speakerId || prev?.speakerId || "",
+        personId: personId || prev?.personId || "",
+        name: displayName,
+        partyName: rawParty || prev?.partyName || "",
+        role: role || prev?.role || "Raadslid",
+        photoUrl: photoUrl || prev?.photoUrl,
+        active,
+        lastModified,
+      });
+    } else if (prev && !prev.photoUrl && photoUrl) {
+      prev.photoUrl = photoUrl;
+    }
+  }
+
+  // 3. Build final merged speaker list:
+  //    Prefer active /parties members (current councilors/fractieleden), enriched with /speakers metadata.
+  //    If /parties is empty for a municipality, fall back to active /speakers records.
+  const results: DiscoveredNotubizSpeaker[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushCandidate = (cand: {
+    personId?: string;
+    speakerId?: string;
+    name: string;
+    partyName: string;
+    role: string;
+    photoUrl?: string;
+  }) => {
+    const normName = normalizeDutchPersonName(cand.name);
+    if (!normName) return;
+    const dedupeKey = cand.personId ? `pid:${cand.personId}` : `name:${normName}`;
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
+
+    const normParty = normalizePartyName(cand.partyName);
+    const matchesConfiguredParty = Boolean(
+      normConfigParty &&
+        normParty &&
+        (normParty === normConfigParty || normParty.includes(normConfigParty) || normConfigParty.includes(normParty))
+    );
+
+    const primaryId = cand.speakerId || cand.personId;
+    const profileUrl =
+      cleanPortalBase && cand.speakerId
+        ? `${cleanPortalBase}/leden/lid/${encodeURIComponent(cand.speakerId)}/${encodeURIComponent(cand.name)}`
+        : undefined;
+
+    results.push({
+      id: primaryId
+        ? `nb-spk-${primaryId}`
+        : `nb-spk-${crypto.createHash("sha256").update(normName).digest("hex").slice(0, 10)}`,
+      name: cand.name,
+      partyName: cand.partyName,
+      role: cand.role || "Raadslid",
+      notubizMemberId: cand.speakerId || undefined,
+      notubizPersonId: cand.personId || undefined,
+      notubizSpeakerId: cand.speakerId || undefined,
+      profileUrl,
+      photoUrl: cand.photoUrl,
+      matchesConfiguredParty,
+      suggestedFractielidId: matchLocalFractielid(cand.name),
+    });
+  };
+
+  const hasActiveParties = Array.from(personToParty.values()).some((m) => m.partyActive);
+  for (const pm of personToParty.values()) {
+    if (hasActiveParties && !pm.partyActive) continue;
+    const sp =
+      speakerByPerson.get(`pid:${pm.personId}`) ||
+      speakerByPerson.get(`name:${normalizeDutchPersonName(pm.name)}`);
+    pushCandidate({
+      personId: pm.personId,
+      speakerId: sp?.speakerId,
+      name: pm.name,
+      partyName: pm.partyName || sp?.partyName || "",
+      role: sp?.role || "Raadslid",
+      photoUrl: sp?.photoUrl,
+    });
+  }
+
+  // Also include active speakers whose party matches or if /parties returned nothing
+  for (const sp of speakerByPerson.values()) {
+    if (!sp.active) continue;
+    const resolvedParty = sp.partyName || nameToParty.get(normalizeDutchPersonName(sp.name)) || "";
+    const normP = normalizePartyName(resolvedParty);
+    const matchesOwn = Boolean(
+      normConfigParty && normP && (normP === normConfigParty || normP.includes(normConfigParty) || normConfigParty.includes(normP))
+    );
+    if (results.length === 0 || matchesOwn || (personToParty.size === 0 && resolvedParty)) {
+      pushCandidate({
+        personId: sp.personId || undefined,
+        speakerId: sp.speakerId || undefined,
+        name: sp.name,
+        partyName: resolvedParty,
+        role: sp.role,
+        photoUrl: sp.photoUrl,
+      });
+    }
+  }
+
+  results.sort((a, b) => {
+    if (a.matchesConfiguredParty !== b.matchesConfiguredParty) {
+      return a.matchesConfiguredParty ? -1 : 1;
+    }
+    if (a.partyName !== b.partyName) {
+      return a.partyName.localeCompare(b.partyName, "nl");
+    }
+    return a.name.localeCompare(b.name, "nl");
+  });
+
+  return results;
+}
+
+/**
+ * Parses an official NotuBiz API event detail JSON (`/organisations/{orgId}/events/{meetingId}`)
+ * combined with `/media?event_id={meetingId}` into structured speaking turns with exact start/end
+ * offsets, HLS video stream URL, MP4 fallback download URL, and non-Cloudflare SRT subtitles URL.
+ */
+export function parseNotubizApiEventContributions(
+  eventJson: any,
+  mediaJson: any,
+  trackedSpeakers: NotubizTrackedSpeaker[],
+  options?: {
+    meetingId?: string;
+    minDurationSec?: number;
+    portalBaseUrl?: string;
+    configuredPartyName?: string;
+  }
+): ParsedNotubizMeetingResult {
+  const ev = Array.isArray(eventJson?.event) ? eventJson.event[0] : eventJson?.event || eventJson || {};
+  const minDurationSec = Math.max(0, Number(options?.minDurationSec ?? 15));
+  const cleanPortalBase = String(options?.portalBaseUrl || "").trim().replace(/\/+$/, "");
+
+  const meetingId = String(
+    ev?.["@attributes"]?.id ?? ev?.id ?? options?.meetingId ?? ""
+  ).trim();
+
+  const rawStartDate = toArray<any>(ev?.start_dates?.start_date)[0]?.["@attributes"]?.date || "";
+  const meetingTitle =
+    String(ev?.title || "").replace(/\s+/g, " ").trim() || `Vergadering ${meetingId}`;
+  const meetingDate =
+    parseDutchDateToIso(String(rawStartDate)) ||
+    parseDutchDateToIso(meetingTitle) ||
+    new Date().toISOString().slice(0, 10);
+
+  const meetingUrl =
+    normalizeNotubizApiUrl(ev?.url) ||
+    (cleanPortalBase && meetingId ? `${cleanPortalBase}/vergadering/${meetingId}` : "");
+
+  // 1. Extract HLS stream (fast seeking on wowza1.notubiz.nl) + api.notubiz.nl MP4 download & SRT subtitles
+  let hlsVideoUrl = "";
+  const evVideos = toArray<any>(ev?.media?.video);
+  for (const v of evVideos) {
+    const streamer = normalizeNotubizApiUrl(v?.httpstreamer).replace(/\/+$/, "");
+    const streamName = String(v?.httpstreamname || "").replace(/^\/+/, "");
+    if (streamer && streamName) {
+      hlsVideoUrl = `${streamer}/${streamName}`;
+      break;
+    }
+  }
+
+  let apiDownloadUrl = "";
+  let apiSubtitlesUrl = "";
+  const mediaItems = toArray<any>(mediaJson?.media);
+  const chosenMedia =
+    mediaItems.find((m) => String(m?.media_type || "").toLowerCase() === "video") || mediaItems[0];
+  if (chosenMedia) {
+    apiDownloadUrl = normalizeNotubizApiUrl(chosenMedia?.download_url);
+    apiSubtitlesUrl = normalizeNotubizApiUrl(chosenMedia?.subtitles_url);
+  }
+
+  const sourceVideoUrl = hlsVideoUrl || apiDownloadUrl;
+  const fallbackVideoUrl = hlsVideoUrl && apiDownloadUrl && apiDownloadUrl !== hlsVideoUrl ? apiDownloadUrl : undefined;
+  const sourceSubtitlesUrl = apiSubtitlesUrl;
+
+  // 2. Parse meeting speakers from `ev.speakers.speaker`
+  const speakerMap = new Map<string, NotubizMeetingSpeakerInfo>();
+  const speakers: NotubizMeetingSpeakerInfo[] = [];
+
+  for (const sp of toArray<any>(ev?.speakers?.speaker)) {
+    const speakerId = String(sp?.["@attributes"]?.id ?? sp?.id ?? "").trim();
+    if (!speakerId) continue;
+
+    const rawName =
+      String(sp?.name || "").trim() ||
+      [sp?.firstname, sp?.lastname_prefix, sp?.lastname]
+        .map((x) => String(x || "").trim())
+        .filter(Boolean)
+        .join(" ");
+    const displayName = formatSpeakerDisplayName(rawName);
+    const partyName =
+      typeof sp?.party === "string"
+        ? sp.party.trim()
+        : String(sp?.party?.name || "").replace(/\s+/g, " ").trim();
+    const photoUrl = normalizeNotubizApiUrl(sp?.photo) || undefined;
+
+    const info: NotubizMeetingSpeakerInfo = {
+      speakerId,
+      rawName,
+      displayName,
+      partyName,
+      photoUrl,
+    };
+    speakerMap.set(speakerId, info);
+    speakers.push(info);
+  }
+
+  // 3. Match meeting speaker IDs to configured trackedSpeakers
+  const activeTracked = trackedSpeakers.filter((s) => s && s.enabled !== false);
+  const matchedBySpeakerId = new Map<string, { tracked: NotubizTrackedSpeaker; info: NotubizMeetingSpeakerInfo }>();
+
+  for (const info of speakers) {
+    for (const tracked of activeTracked) {
+      const idDirectMatch =
+        (tracked.notubizSpeakerId && tracked.notubizSpeakerId === info.speakerId) ||
+        (tracked.notubizMemberId && tracked.notubizMemberId === info.speakerId);
+      const nameMatch =
+        isSamePersonName(tracked.name, info.displayName) ||
+        isSamePersonName(tracked.name, info.rawName);
+      if (!idDirectMatch && !nameMatch) continue;
+
+      if (!idDirectMatch && tracked.partyName && info.partyName) {
+        const pA = normalizePartyName(tracked.partyName);
+        const pB = normalizePartyName(info.partyName);
+        if (pA && pB && !pA.includes(pB) && !pB.includes(pA)) {
+          continue;
+        }
+      }
+
+      matchedBySpeakerId.set(info.speakerId, { tracked, info });
+      break;
+    }
+  }
+
+  // 4. Recursively walk all agenda items & sub-agenda items to collect EVERY speaker_index
+  //    globally so we can derive exact `endOffset` from the next speaker turn or agenda item end.
+  interface FlatSpeakerTurn {
+    speakerIndexId: string;
+    speakerId: string;
+    startTime: number;
+    explicitEndTime: number | null;
+    agendaItemId: string;
+    agendaItemTitle: string;
+    agendaEndOffset: number | null;
+    reportHtml: string;
+  }
+
+  const allTurns: FlatSpeakerTurn[] = [];
+
+  const walkAgendaItems = (items: any[]) => {
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      const attrs = item["@attributes"] || {};
+      const agendaItemId = String(attrs.id ?? item.id ?? "").trim();
+      const rawTitle = String(item.title || "").replace(/\s+/g, " ").trim();
+      const agendaItemTitle = cleanAgendaTitle(rawTitle) || "Raadsbijdrage";
+      const agendaEndRaw = Number(attrs.end_offset);
+      const agendaEndOffset = Number.isFinite(agendaEndRaw) && agendaEndRaw > 0 ? agendaEndRaw : null;
+      const reportHtml = typeof item.report === "string" ? item.report : "";
+
+      const siList = toArray<any>(item?.speaker_indexation?.speaker_index);
+      for (const si of siList) {
+        const siAttrs = si?.["@attributes"] || {};
+        const speakerId = String(siAttrs.speaker_id ?? si?.speaker_id ?? "").trim();
+        const startTime = Number(siAttrs.start_time ?? si?.start_time ?? siAttrs.start_offset);
+        const rawEnd = Number(siAttrs.end_time ?? si?.end_time ?? siAttrs.end_offset);
+        const explicitEndTime = Number.isFinite(rawEnd) && rawEnd > startTime ? rawEnd : null;
+        const siId = String(siAttrs.id ?? si?.id ?? "").trim();
+
+        if (!speakerId || !Number.isFinite(startTime) || startTime <= 0) continue;
+
+        allTurns.push({
+          speakerIndexId: siId || `${meetingId}-${speakerId}-${startTime}`,
+          speakerId,
+          startTime,
+          explicitEndTime,
+          agendaItemId,
+          agendaItemTitle,
+          agendaEndOffset,
+          reportHtml: typeof si?.report === "string" && si.report.trim() ? si.report : reportHtml,
+        });
+      }
+
+      if (item.sub_agenda?.agendaitem) {
+        walkAgendaItems(toArray<any>(item.sub_agenda.agendaitem));
+      }
+    }
+  };
+
+  walkAgendaItems(toArray<any>(ev?.agenda?.agendaitem));
+
+  // Sort globally by startTime so adjacent turns determine accurate end offsets
+  allTurns.sort((a, b) => a.startTime - b.startTime);
+
+  const contributions: NotubizMeetingContribution[] = [];
+  let skippedShortCount = 0;
+
+  for (let i = 0; i < allTurns.length; i++) {
+    const turn = allTurns[i];
+    const match = matchedBySpeakerId.get(turn.speakerId);
+    if (!match) continue;
+
+    let endOffset: number;
+    if (turn.explicitEndTime !== null) {
+      endOffset = turn.explicitEndTime;
+    } else {
+      // Find next turn strictly after turn.startTime
+      let nextStart = Infinity;
+      for (let j = i + 1; j < allTurns.length; j++) {
+        if (allTurns[j].startTime > turn.startTime) {
+          nextStart = allTurns[j].startTime;
+          break;
+        }
+      }
+      const agendaCap =
+        turn.agendaEndOffset !== null && turn.agendaEndOffset > turn.startTime
+          ? turn.agendaEndOffset
+          : Infinity;
+      const derived = Math.min(nextStart, agendaCap);
+      endOffset = Number.isFinite(derived) ? derived : turn.startTime + 90;
+    }
+
+    // Clamp single turn duration to MAX_CLIP_DURATION_SEC
+    if (endOffset - turn.startTime > MAX_CLIP_DURATION_SEC) {
+      endOffset = turn.startTime + MAX_CLIP_DURATION_SEC;
+    }
+
+    const durationSec = Math.round(endOffset - turn.startTime);
+    if (durationSec < minDurationSec) {
+      skippedShortCount++;
+      continue;
+    }
+
+    const transcriptExcerpt = extractSpeakerExcerptFromReportHtml(
+      turn.reportHtml,
+      match.info.displayName || match.tracked.name
+    );
+
+    contributions.push({
+      speakerIndexId: turn.speakerIndexId,
+      speakerId: turn.speakerId,
+      speakerName: match.info.displayName || match.tracked.name,
+      speakerParty: match.info.partyName || match.tracked.partyName || options?.configuredPartyName || "",
+      matchedTrackedSpeakerId: match.tracked.id,
+      fractielidId: match.tracked.fractielidId,
+      meetingId,
+      meetingTitle,
+      meetingDate,
+      meetingUrl,
+      agendaItemId: turn.agendaItemId,
+      agendaItemTitle: turn.agendaItemTitle,
+      startOffset: turn.startTime,
+      endOffset,
+      durationSec,
+      sourceVideoUrl,
+      fallbackVideoUrl,
+      sourceSubtitlesUrl,
+      transcriptExcerpt,
+    });
+  }
+
+  return {
+    meetingId,
+    meetingTitle,
+    meetingDate,
+    meetingUrl,
+    sourceVideoUrl,
+    fallbackVideoUrl,
+    sourceSubtitlesUrl,
+    speakers,
+    contributions,
+    skippedShortCount,
+  };
+}
+
 // ---------- SRT -> Sliced WebVTT & SRT Parser ----------
 
 function parseSrtTimestampToSeconds(ts: string): number | null {
@@ -999,6 +1562,7 @@ function escapeFfmpegSubtitlesPath(absPath: string): string {
 export async function clipNotubizContributionWithFfmpeg(params: {
   clipId: string;
   sourceVideoUrl: string;
+  fallbackVideoUrl?: string;
   sourceSubtitlesUrl?: string;
   clipStartSec: number;
   clipEndSec: number;
@@ -1024,14 +1588,36 @@ export async function clipNotubizContributionWithFfmpeg(params: {
   const durationSec = Math.min(MAX_CLIP_DURATION_SEC, Math.max(1, rawEndSec - startSec));
   const endSec = startSec + durationSec;
 
-  // Validate source video URL against SSRF / official government domain allowlist
-  if (!params.sourceVideoUrl || !isAllowedOfficialUrl(params.sourceVideoUrl)) {
+  // Validate primary + optional fallback source video URLs against SSRF / official domain allowlist
+  const rawCandidates = [params.sourceVideoUrl, params.fallbackVideoUrl]
+    .map((u) => String(u || "").trim())
+    .filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
+
+  if (rawCandidates.length === 0 || !isAllowedOfficialUrl(rawCandidates[0])) {
     throw new Error("Video-URL valt buiten de toegestane officiële NotuBiz-domeinen.");
   }
-  const parsedVideoUrl = new URL(params.sourceVideoUrl);
-  const dnsCheck = await resolveAndValidateHostIp(parsedVideoUrl.hostname, { allowPrivate: false });
-  if (!dnsCheck.ok) {
-    throw new Error(`Video-host geblokkeerd door beveiligingscontrole: ${dnsCheck.reason}`);
+
+  const validatedVideoUrls: string[] = [];
+  for (const cand of rawCandidates) {
+    if (!isAllowedOfficialUrl(cand)) {
+      if (validatedVideoUrls.length === 0) {
+        throw new Error("Video-URL valt buiten de toegestane officiële NotuBiz-domeinen.");
+      }
+      continue;
+    }
+    const parsedVideoUrl = new URL(cand);
+    const dnsCheck = await resolveAndValidateHostIp(parsedVideoUrl.hostname, { allowPrivate: false });
+    if (!dnsCheck.ok) {
+      if (validatedVideoUrls.length === 0 && rawCandidates.length === 1) {
+        throw new Error(`Video-host geblokkeerd door beveiligingscontrole: ${dnsCheck.reason}`);
+      }
+      continue;
+    }
+    validatedVideoUrls.push(cand);
+  }
+
+  if (validatedVideoUrls.length === 0) {
+    throw new Error("Geen veilige officiële NotuBiz-videobron bereikbaar.");
   }
 
   const videosDir = getVideosUploadDir();
@@ -1087,142 +1673,156 @@ export async function clipNotubizContributionWithFfmpeg(params: {
     }
   }
 
-  // 2. Run ffmpeg with fast HTTP range seeking (`-ss` BEFORE `-i`) and shell: false
+  // 2. Run ffmpeg with fast seeking (`-ss` BEFORE `-i`) and shell: false; retry on fallback URL if HLS fails
   const burnRequested = Boolean(params.burnSubtitles && hasSlicedSrtOnDisk);
   let burnedSubtitles = false;
   let clipError: string | null = null;
   let localVideoUrl = "";
 
   try {
-    const commonInputArgs = [
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-y",
-      "-user_agent",
-      "Mozilla/5.0 (compatible; LokalePartijPlatform-NotuBizClipper/1.0)",
-      "-ss",
-      String(startSec),
-      "-t",
-      String(durationSec),
-      "-i",
-      params.sourceVideoUrl,
-    ];
+    let lastErr: any = null;
 
-    if (burnRequested) {
-      // Re-encode with burned-in CC subtitles (great for WhatsApp / social media sharing)
-      const escapedSrt = escapeFfmpegSubtitlesPath(tmpSrtPath);
-      const burnArgs = [
-        ...commonInputArgs,
-        "-vf",
-        `subtitles='${escapedSrt}':force_style='FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=22'`,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "23",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-movflags",
-        "+faststart",
-        mp4Path,
-      ];
-      await execFileAsync("ffmpeg", burnArgs, {
-        timeout: 180_000,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-      });
-      burnedSubtitles = true;
-    } else if (hasSlicedSrtOnDisk) {
-      // Fast stream-copy / clean keyframe cut + embedded soft `mov_text` CC track inside the MP4
-      const softSubArgs = [
-        ...commonInputArgs,
+    for (const activeVideoUrl of validatedVideoUrls) {
+      const isHls = /\.m3u8(?:$|\?)/i.test(activeVideoUrl);
+      const commonInputArgs = [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-user_agent",
+        "Mozilla/5.0 (compatible; LokalePartijPlatform-NotuBizClipper/1.0)",
+        "-ss",
+        String(startSec),
         "-i",
-        tmpSrtPath,
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a?",
-        "-map",
-        "1:0",
-        "-c:v",
-        "copy",
-        "-c:a",
-        "copy",
-        "-c:s",
-        "mov_text",
-        "-metadata:s:s:0",
-        "language=nld",
-        "-movflags",
-        "+faststart",
-        mp4Path,
+        activeVideoUrl,
       ];
+      const audioCopyBsfArgs = isHls ? ["-bsf:a", "aac_adtstoasc"] : [];
+
       try {
-        await execFileAsync("ffmpeg", softSubArgs, {
-          timeout: 120_000,
-          maxBuffer: 4 * 1024 * 1024,
-          windowsHide: true,
-        });
-      } catch {
-        // Fallback: fast re-encode if source codec doesn't support stream-copy cleanly
-        const fallbackArgs = [
-          ...commonInputArgs,
-          "-c:v",
-          "libx264",
-          "-preset",
-          "veryfast",
-          "-crf",
-          "23",
-          "-c:a",
-          "aac",
-          "-b:a",
-          "128k",
-          "-movflags",
-          "+faststart",
-          mp4Path,
-        ];
-        await execFileAsync("ffmpeg", fallbackArgs, {
-          timeout: 180_000,
-          maxBuffer: 4 * 1024 * 1024,
-          windowsHide: true,
-        });
+        if (burnRequested) {
+          const escapedSrt = escapeFfmpegSubtitlesPath(tmpSrtPath);
+          const burnArgs = [
+            ...commonInputArgs,
+            "-t",
+            String(durationSec),
+            "-vf",
+            `subtitles='${escapedSrt}':force_style='FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=22'`,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            mp4Path,
+          ];
+          await execFileAsync("ffmpeg", burnArgs, {
+            timeout: 180_000,
+            maxBuffer: 4 * 1024 * 1024,
+            windowsHide: true,
+          });
+          burnedSubtitles = true;
+        } else if (hasSlicedSrtOnDisk) {
+          const softSubArgs = [
+            ...commonInputArgs,
+            "-i",
+            tmpSrtPath,
+            "-t",
+            String(durationSec),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-map",
+            "1:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "copy",
+            ...audioCopyBsfArgs,
+            "-c:s",
+            "mov_text",
+            "-metadata:s:s:0",
+            "language=nld",
+            "-movflags",
+            "+faststart",
+            mp4Path,
+          ];
+          try {
+            await execFileAsync("ffmpeg", softSubArgs, {
+              timeout: 120_000,
+              maxBuffer: 4 * 1024 * 1024,
+              windowsHide: true,
+            });
+          } catch {
+            // Fallback: clean stream-copy without embedded mov_text (WebVTT track is already saved separately)
+            const plainCopyArgs = [
+              ...commonInputArgs,
+              "-t",
+              String(durationSec),
+              "-c:v",
+              "copy",
+              "-c:a",
+              "copy",
+              ...audioCopyBsfArgs,
+              "-movflags",
+              "+faststart",
+              mp4Path,
+            ];
+            await execFileAsync("ffmpeg", plainCopyArgs, {
+              timeout: 120_000,
+              maxBuffer: 4 * 1024 * 1024,
+              windowsHide: true,
+            });
+          }
+        } else {
+          const copyArgs = [
+            ...commonInputArgs,
+            "-t",
+            String(durationSec),
+            "-c:v",
+            "copy",
+            "-c:a",
+            "copy",
+            ...audioCopyBsfArgs,
+            "-movflags",
+            "+faststart",
+            mp4Path,
+          ];
+          await execFileAsync("ffmpeg", copyArgs, {
+            timeout: 120_000,
+            maxBuffer: 4 * 1024 * 1024,
+            windowsHide: true,
+          });
+        }
+
+        if (fs.existsSync(mp4Path) && fs.statSync(mp4Path).size > 4096) {
+          mirrorVideoAssetToDist(mp4Path);
+          localVideoUrl = `/uploads/videos/${mp4Filename}`;
+          lastErr = null;
+          break;
+        }
+      } catch (err: any) {
+        lastErr = err;
+        if (fs.existsSync(mp4Path)) {
+          try {
+            fs.unlinkSync(mp4Path);
+          } catch {
+            // ignore
+          }
+        }
       }
-    } else {
-      // Fast stream-copy clip without SRT
-      const copyArgs = [
-        ...commonInputArgs,
-        "-c:v",
-        "copy",
-        "-c:a",
-        "copy",
-        "-movflags",
-        "+faststart",
-        mp4Path,
-      ];
-      await execFileAsync("ffmpeg", copyArgs, {
-        timeout: 120_000,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-      });
     }
 
-    if (fs.existsSync(mp4Path) && fs.statSync(mp4Path).size > 4096) {
-      mirrorVideoAssetToDist(mp4Path);
-      localVideoUrl = `/uploads/videos/${mp4Filename}`;
-    } else {
-      clipError = "Geknipte videobestand was leeg; u kunt via 'Opnieuw knippen' een nieuwe poging doen.";
-    }
-  } catch (err: any) {
-    clipError = `Kon clip nog niet lokaal knippen (${err?.code || err?.message || "ffmpeg fout"}). Gebruik 'Opnieuw knippen' zodra de NotuBiz-stream bereikbaar is.`;
-    if (fs.existsSync(mp4Path)) {
-      try {
-        fs.unlinkSync(mp4Path);
-      } catch {
-        // ignore
-      }
+    if (!localVideoUrl) {
+      clipError = lastErr
+        ? `Kon clip nog niet lokaal knippen (${lastErr?.code || lastErr?.message || "ffmpeg fout"}). Gebruik 'Opnieuw knippen' zodra de NotuBiz-stream bereikbaar is.`
+        : "Geknipte videobestand was leeg; u kunt via 'Opnieuw knippen' een nieuwe poging doen.";
     }
   } finally {
     if (fs.existsSync(tmpSrtPath)) {
@@ -1244,24 +1844,86 @@ export async function clipNotubizContributionWithFfmpeg(params: {
   };
 }
 
-// ---------- Speaker Discovery from Live NotuBiz Portal ----------
+// ---------- Official NotuBiz API Fetch Helpers ----------
+
+async function fetchNotubizApiJson(url: string, timeoutMs = 15_000): Promise<any | null> {
+  if (!isAllowedOfficialUrl(url)) return null;
+  const res = await safeFetchText(url, {
+    timeoutMs,
+    maxBytes: 6 * 1024 * 1024,
+    headers: { Accept: "application/json" },
+  });
+  if (!res?.text) return null;
+  try {
+    return JSON.parse(res.text);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveNotubizOrganisationContext(options?: {
+  organisationId?: string;
+  municipalityName?: string;
+  portalUrl?: string;
+}): Promise<{ organisationId: string; portalUrl: string }> {
+  const settings = getEffectivePartySettings();
+  let organisationId = String(options?.organisationId || settings.notubizOrganisationId || "").trim();
+  let portalUrl = String(options?.portalUrl || settings.notubizPortalUrl || "").trim().replace(/\/+$/, "");
+
+  if (!organisationId) {
+    let hint = String(
+      options?.municipalityName || settings.notubizMunicipalityName || settings.municipalityName || ""
+    ).trim();
+    if (!hint && portalUrl) {
+      try {
+        const host = new URL(portalUrl).hostname;
+        const sub = host.split(".")[0];
+        if (sub && sub !== "www" && sub !== "api") {
+          hint = sub;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (hint) {
+      try {
+        const discovered = await discoverNotubizOrganisation(hint);
+        if (discovered?.found?.id) {
+          organisationId = String(discovered.found.id).trim();
+          if (!portalUrl && discovered.found.portalUrl) {
+            portalUrl = String(discovered.found.portalUrl).trim().replace(/\/+$/, "");
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+
+  return { organisationId, portalUrl };
+}
+
+// ---------- Speaker Discovery via Official NotuBiz API (with HTML fallback) ----------
 
 export async function discoverNotubizPortalSpeakers(options?: {
+  organisationId?: string;
+  municipalityName?: string;
   portalUrl?: string;
   partyName?: string;
   localFractieleden?: Array<{ id: string | number; name?: string }>;
 }): Promise<{
+  organisationId: string;
   portalUrl: string;
   speakers: DiscoveredNotubizSpeaker[];
   matchedPartyCount: number;
 }> {
   const settings = getEffectivePartySettings();
-  const portalUrl = (options?.portalUrl || settings.notubizPortalUrl || "").trim().replace(/\/+$/, "");
   const partyName = (options?.partyName || settings.partyName || "").trim();
+  const { organisationId, portalUrl } = await resolveNotubizOrganisationContext(options);
 
-  if (!portalUrl || !isAllowedOfficialUrl(portalUrl)) {
+  if (!organisationId && (!portalUrl || !isAllowedOfficialUrl(portalUrl))) {
     throw new Error(
-      "Vul eerst een geldige officiële NotuBiz Portaal-URL in (bijv. https://hoogeveen.raadsinformatie.nl)."
+      "Vul eerst een NotuBiz Organisatie-ID of geldige officiële NotuBiz Portaal-URL in (bijv. Organisatie-ID 572 of https://hoogeveen.raadsinformatie.nl)."
     );
   }
 
@@ -1269,59 +1931,43 @@ export async function discoverNotubizPortalSpeakers(options?: {
   const localFractieleden =
     options?.localFractieleden || (Array.isArray(db?.fractieleden) ? db.fractieleden : []);
 
-  const ledenUrls = [`${portalUrl}/leden`, `${portalUrl}/organisatie/leden`];
   let speakers: DiscoveredNotubizSpeaker[] = [];
 
-  for (const candidateUrl of ledenUrls) {
-    if (!isAllowedOfficialUrl(candidateUrl)) continue;
-    const res = await safeFetchText(candidateUrl, { timeoutMs: 15_000 });
-    if (res?.text && res.text.includes("/leden/lid/")) {
-      speakers = parseNotubizMemberListHtml(res.text, portalUrl, partyName, localFractieleden);
-      if (speakers.length > 0) break;
+  // 1. Primary path: official NotuBiz REST API v1.17 (zero Cloudflare blocks, works for all municipalities)
+  if (organisationId && /^\d+$/.test(organisationId)) {
+    const partiesUrl = `${NOTUBIZ_API_BASE}/organisations/${encodeURIComponent(organisationId)}/parties?format=json&version=${NOTUBIZ_API_VERSION}`;
+    const speakersUrl = `${NOTUBIZ_API_BASE}/organisations/${encodeURIComponent(organisationId)}/speakers?format=json&version=${NOTUBIZ_API_VERSION}`;
+    const [partiesJson, speakersJson] = await Promise.all([
+      fetchNotubizApiJson(partiesUrl, 15_000),
+      fetchNotubizApiJson(speakersUrl, 20_000),
+    ]);
+
+    if (partiesJson || speakersJson) {
+      speakers = parseNotubizApiSpeakersAndParties(
+        partiesJson,
+        speakersJson,
+        portalUrl,
+        partyName,
+        localFractieleden
+      );
     }
   }
 
-  // Fallback: if /leden returned empty, inspect recent scraped NotuBiz meetings from DB to discover speaker cards
-  if (speakers.length === 0) {
-    const topics: any[] = Array.isArray(db?.councilAgendaTopics) ? db.councilAgendaTopics : [];
-    const recentMeetingUrls = Array.from(
-      new Set(
-        topics
-          .map((t) => String(t?.sourceUrl || t?.meetingUrl || "").trim())
-          .filter((u) => u.includes("/vergadering/") && isAllowedOfficialUrl(u))
-      )
-    ).slice(0, 3);
-
-    const seenSpk = new Set<string>();
-    const normConfigParty = normalizePartyName(partyName);
-    for (const mUrl of recentMeetingUrls) {
-      const mRes = await safeFetchText(mUrl, { timeoutMs: 15_000 });
-      if (!mRes?.text) continue;
-      const parsed = parseNotubizMeetingContributionsHtml(mRes.text, mUrl, [], { portalBaseUrl: portalUrl });
-      for (const s of parsed.speakers) {
-        if (!s.displayName || seenSpk.has(s.speakerId)) continue;
-        seenSpk.add(s.speakerId);
-        const normP = normalizePartyName(s.partyName);
-        const matchesConfiguredParty = Boolean(
-          normConfigParty && normP && (normP === normConfigParty || normP.includes(normConfigParty))
-        );
-        const matchedFl = localFractieleden.find((fl) => fl?.name && isSamePersonName(s.displayName, fl.name));
-        speakers.push({
-          id: `nb-spk-${s.speakerId}`,
-          name: s.displayName,
-          partyName: s.partyName,
-          role: "Raadslid",
-          notubizSpeakerId: s.speakerId,
-          photoUrl: s.photoUrl,
-          matchesConfiguredParty,
-          suggestedFractielidId: matchedFl ? String(matchedFl.id) : undefined,
-        });
+  // 2. Fallback path: HTML `/leden` page (for older portals not blocked by Cloudflare)
+  if (speakers.length === 0 && portalUrl && isAllowedOfficialUrl(portalUrl)) {
+    const ledenUrls = [`${portalUrl}/leden`, `${portalUrl}/organisatie/leden`];
+    for (const candidateUrl of ledenUrls) {
+      if (!isAllowedOfficialUrl(candidateUrl)) continue;
+      const res = await safeFetchText(candidateUrl, { timeoutMs: 15_000 });
+      if (res?.text && res.text.includes("/leden/lid/")) {
+        speakers = parseNotubizMemberListHtml(res.text, portalUrl, partyName, localFractieleden);
+        if (speakers.length > 0) break;
       }
     }
-    speakers.sort((a, b) => Number(b.matchesConfiguredParty) - Number(a.matchesConfiguredParty));
   }
 
   return {
+    organisationId,
     portalUrl,
     speakers,
     matchedPartyCount: speakers.filter((s) => s.matchesConfiguredParty).length,
@@ -1404,10 +2050,11 @@ export function startNotubizClipSync(options?: StartNotubizClipSyncOptions): {
 
   const settings = getEffectivePartySettings();
   const portalUrl = (settings.notubizPortalUrl || "").trim().replace(/\/+$/, "");
-  if (!portalUrl || !isAllowedOfficialUrl(portalUrl)) {
+  const orgId = (settings.notubizOrganisationId || "").trim();
+  if (!orgId && (!portalUrl || !isAllowedOfficialUrl(portalUrl))) {
     return {
       started: false,
-      message: "Configureer eerst een geldige NotuBiz Portaal-URL in Partij-instellingen.",
+      message: "Configureer eerst een NotuBiz Organisatie-ID of geldige Portaal-URL in Partij-instellingen.",
       status: getNotubizClipSyncStatus(),
     };
   }
@@ -1458,7 +2105,7 @@ export function startNotubizClipSync(options?: StartNotubizClipSyncOptions): {
 
 async function runNotubizClipSyncWorker(
   targetSpeakers: NotubizTrackedSpeaker[],
-  portalUrl: string,
+  initialPortalUrl: string,
   settings: ReturnType<typeof getEffectivePartySettings>,
   options: StartNotubizClipSyncOptions
 ): Promise<void> {
@@ -1470,50 +2117,87 @@ async function runNotubizClipSyncWorker(
     options.burnSubtitles !== undefined ? Boolean(options.burnSubtitles) : Boolean(settings.notubizClipBurnSubtitles);
 
   try {
+    const resolvedCtx = await resolveNotubizOrganisationContext({
+      organisationId: settings.notubizOrganisationId,
+      municipalityName: settings.notubizMunicipalityName || settings.municipalityName,
+      portalUrl: initialPortalUrl,
+    });
+    const orgId = resolvedCtx.organisationId;
+    const portalUrl = resolvedCtx.portalUrl || initialPortalUrl;
+
     appendClipLog(
-      `Scan gestart op ${portalUrl} voor: ${targetSpeakers.map((s) => s.name).join(", ")} (min. ${minDurationSec}s).`,
+      `Scan gestart via NotuBiz API${orgId ? ` (organisatie #${orgId})` : ""} voor: ${targetSpeakers.map((s) => s.name).join(", ")} (min. ${minDurationSec}s).`,
       "info"
     );
 
-    // 1. Collect candidate meeting URLs from:
-    //    (a) Member profile pages (`ul#speaking`) for historical contributions
-    //    (b) Scraped NotuBiz meetings in db.councilAgendaTopics for newest meetings
     const meetingMap = new Map<string, { url: string; title: string; date: string }>();
+    const todayIso = new Date().toISOString().slice(0, 10);
 
-    if (includeHistorical) {
-      for (const spk of targetSpeakers) {
+    // 1a. Primary source: official NotuBiz Events API (+ expanding parallel assemblies)
+    if (orgId && /^\d+$/.test(orgId)) {
+      const lookbackDays = includeHistorical ? 420 : 120;
+      const fromDate = new Date(Date.now() - lookbackDays * 86_400_000).toISOString().slice(0, 10);
+      const eventsUrl = `${NOTUBIZ_API_BASE}/events?organisation_id=${encodeURIComponent(orgId)}&date_from=${encodeURIComponent(`${fromDate} 00:00:00`)}&date_to=${encodeURIComponent(`${todayIso} 23:59:59`)}&format=json&version=${NOTUBIZ_API_VERSION}`;
+
+      clipSyncState.currentAction = "Vergaderingen ophalen via officiële NotuBiz API...";
+      const eventsJson = await fetchNotubizApiJson(eventsUrl, 20_000);
+      const rawEvents = toArray<any>(eventsJson?.events);
+
+      // Sort newest events first so we only expand the assemblies we actually need
+      const sortedEvents = rawEvents
+        .filter((ev) => !ev?.canceled && !ev?.inactive && (!ev?.permission_group || ev.permission_group === "public"))
+        .map((ev) => {
+          const startDateRaw = String(ev?.plannings?.[0]?.start_date || "");
+          const dateIso = parseDutchDateToIso(startDateRaw);
+          const titleAttr = Array.isArray(ev?.attributes)
+            ? ev.attributes.find((a: any) => Number(a?.id) === 1)?.value
+            : "";
+          return {
+            id: String(ev?.id || "").trim(),
+            type: String(ev?.type || "meeting").toLowerCase(),
+            title: String(titleAttr || `Vergadering ${ev?.id || ""}`).trim(),
+            date: dateIso,
+          };
+        })
+        .filter((ev) => Boolean(ev.id) && (!ev.date || ev.date <= todayIso))
+        .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+
+      for (const ev of sortedEvents) {
         if (clipSyncState.cancelRequested) break;
-        clipSyncState.currentAction = `Spreekgeschiedenis ophalen voor ${spk.name}...`;
-        const profileUrl =
-          spk.profileUrl ||
-          (spk.notubizMemberId ? `${portalUrl}/leden/lid/${encodeURIComponent(spk.notubizMemberId)}` : "");
+        if (meetingMap.size >= maxMeetings * 2) break;
 
-        if (profileUrl && isAllowedOfficialUrl(profileUrl)) {
-          try {
-            const profileRes = await safeFetchText(profileUrl, { timeoutMs: 15_000 });
-            if (profileRes?.text) {
-              const parsedProfile = parseNotubizMemberProfileHtml(profileRes.text, portalUrl, profileUrl);
-              appendClipLog(
-                `${spk.name}: ${parsedProfile.speakingMeetings.length} vergadering(en) met spreekmomenten gevonden op profiel.`,
-                "info"
-              );
-              for (const m of parsedProfile.speakingMeetings) {
-                if (!meetingMap.has(m.meetingId) && isAllowedOfficialUrl(m.url)) {
-                  meetingMap.set(m.meetingId, { url: m.url, title: m.title, date: m.date });
-                }
-              }
-            }
-          } catch (err: any) {
-            appendClipLog(`Profiel van ${spk.name} kon niet worden opgehaald: ${err?.message || "fout"}`, "warn");
+        if (ev.type === "assembly") {
+          const assemblyUrl = `${NOTUBIZ_API_BASE}/events/assemblies/${encodeURIComponent(ev.id)}?format=json&version=${NOTUBIZ_API_VERSION}`;
+          const asmJson = await fetchNotubizApiJson(assemblyUrl, 15_000);
+          const subMeetings = toArray<any>(asmJson?.assembly?.meetings);
+          for (const sub of subMeetings) {
+            const subId = String(sub?.id || "").trim();
+            if (!subId || meetingMap.has(subId)) continue;
+            const subDate = parseDutchDateToIso(String(sub?.plannings?.[0]?.start_date || "")) || ev.date;
+            meetingMap.set(subId, {
+              url: portalUrl ? `${portalUrl}/vergadering/${subId}` : "",
+              title: ev.title,
+              date: subDate,
+            });
           }
+        } else if (!meetingMap.has(ev.id)) {
+          meetingMap.set(ev.id, {
+            url: portalUrl ? `${portalUrl}/vergadering/${ev.id}` : "",
+            title: ev.title,
+            date: ev.date,
+          });
         }
-        clipSyncState.processedSpeakers++;
       }
-    } else {
-      clipSyncState.processedSpeakers = targetSpeakers.length;
+
+      appendClipLog(
+        `${meetingMap.size} publieke vergadering(en) gevonden via de NotuBiz API (${fromDate} t/m ${todayIso}).`,
+        "info"
+      );
     }
 
-    // Also include recent NotuBiz meetings from db.councilAgendaTopics
+    clipSyncState.processedSpeakers = targetSpeakers.length;
+
+    // 1b. Also merge any historical NotuBiz meeting IDs already stored in db.councilAgendaTopics
     try {
       const db = getDbFromSqlite();
       const topics: any[] = Array.isArray(db?.councilAgendaTopics) ? db.councilAgendaTopics : [];
@@ -1522,11 +2206,13 @@ async function runNotubizClipSyncWorker(
         const mMatch = rawUrl.match(/\/vergadering\/(\d+)/i);
         if (!mMatch) continue;
         const meetingId = mMatch[1];
-        if (!meetingMap.has(meetingId) && isAllowedOfficialUrl(rawUrl)) {
+        const mDate = parseDutchDateToIso(String(t?.meetingDate || ""));
+        if (mDate && mDate > todayIso) continue;
+        if (!meetingMap.has(meetingId)) {
           meetingMap.set(meetingId, {
             url: rawUrl,
             title: String(t?.meetingTitle || `Vergadering ${meetingId}`),
-            date: String(t?.meetingDate || ""),
+            date: mDate,
           });
         }
       }
@@ -1544,7 +2230,7 @@ async function runNotubizClipSyncWorker(
 
     if (meetingsToScan.length === 0) {
       appendClipLog(
-        "Geen NotuBiz-vergaderingen gevonden om te scannen. Voer eerst een raadsstukken-sync uit of koppel het NotuBiz-profiel van de spreker.",
+        "Geen NotuBiz-vergaderingen gevonden om te scannen. Controleer uw NotuBiz Organisatie-ID of voer eerst een raadsstukken-sync uit.",
         "warn"
       );
       clipSyncState.currentAction = "Voltooid — geen vergaderingen gevonden";
@@ -1557,7 +2243,7 @@ async function runNotubizClipSyncWorker(
     const existingSiIds = new Set(existingClips.map((c) => String(c.speakerIndexId)));
     const dismissedSiIds = getDismissedSpeakerIndexIds();
 
-    // 2. Visit each meeting page, find matching speaking turns, download SRT once per meeting, and clip!
+    // 2. Inspect each meeting via official NotuBiz API (events + media), fetch SRT once per meeting, and clip!
     for (const meeting of meetingsToScan) {
       if (clipSyncState.cancelRequested) break;
       if (clipSyncState.clipsCreated >= maxClipsPerRun) {
@@ -1567,23 +2253,47 @@ async function runNotubizClipSyncWorker(
 
       clipSyncState.currentAction = `Vergadering analyseren: ${meeting.title} (${meeting.date || meeting.meetingId})...`;
       try {
-        const meetingRes = await safeFetchText(meeting.url, { timeoutMs: 20_000 });
-        if (!meetingRes?.text) {
-          appendClipLog(`Vergadering ${meeting.meetingId} niet bereikbaar.`, "warn");
+        let parsed: ParsedNotubizMeetingResult | null = null;
+
+        if (orgId && /^\d+$/.test(orgId)) {
+          const eventDetailUrl = `${NOTUBIZ_API_BASE}/organisations/${encodeURIComponent(orgId)}/events/${encodeURIComponent(meeting.meetingId)}?format=json&version=${NOTUBIZ_API_VERSION}`;
+          const mediaDetailUrl = `${NOTUBIZ_API_BASE}/media?event_id=${encodeURIComponent(meeting.meetingId)}&format=json&version=${NOTUBIZ_API_VERSION}`;
+          const [eventJson, mediaJson] = await Promise.all([
+            fetchNotubizApiJson(eventDetailUrl, 20_000),
+            fetchNotubizApiJson(mediaDetailUrl, 15_000),
+          ]);
+          if (eventJson) {
+            parsed = parseNotubizApiEventContributions(eventJson, mediaJson, targetSpeakers, {
+              meetingId: meeting.meetingId,
+              minDurationSec,
+              portalBaseUrl: portalUrl,
+              configuredPartyName: settings.partyName,
+            });
+          }
+        }
+
+        // Fallback to HTML scraping only if official API returned nothing
+        if (!parsed && meeting.url && isAllowedOfficialUrl(meeting.url)) {
+          const meetingRes = await safeFetchText(meeting.url, { timeoutMs: 20_000 });
+          if (meetingRes?.text) {
+            parsed = parseNotubizMeetingContributionsHtml(
+              meetingRes.text,
+              meeting.url,
+              targetSpeakers,
+              {
+                minDurationSec,
+                portalBaseUrl: portalUrl,
+                configuredPartyName: settings.partyName,
+              }
+            );
+          }
+        }
+
+        if (!parsed) {
+          appendClipLog(`Vergadering ${meeting.meetingId} niet bereikbaar via NotuBiz API.`, "warn");
           clipSyncState.processedMeetings++;
           continue;
         }
-
-        const parsed = parseNotubizMeetingContributionsHtml(
-          meetingRes.text,
-          meeting.url,
-          targetSpeakers,
-          {
-            minDurationSec,
-            portalBaseUrl: portalUrl,
-            configuredPartyName: settings.partyName,
-          }
-        );
 
         clipSyncState.clipsSkippedShort += parsed.skippedShortCount;
         clipSyncState.turnsFound += parsed.contributions.length;
@@ -1595,14 +2305,19 @@ async function runNotubizClipSyncWorker(
 
         if (!parsed.sourceVideoUrl) {
           appendClipLog(
-            `${parsed.meetingTitle} (${parsed.meetingDate}): ${parsed.contributions.length} spreekmoment(en) gevonden, maar nog geen MP4-opname beschikbaar.`,
+            `${parsed.meetingTitle} (${parsed.meetingDate}): ${parsed.contributions.length} spreekmoment(en) gevonden, maar nog geen video-opname beschikbaar.`,
             "warn"
           );
           clipSyncState.processedMeetings++;
           continue;
         }
 
-        // Fetch full meeting SRT once and reuse across all turns in this meeting
+        appendClipLog(
+          `${parsed.meetingTitle} (${parsed.meetingDate}): ${parsed.contributions.length} spreekbijdrage(n) gevonden.`,
+          "info"
+        );
+
+        // Fetch full meeting SRT once from api.notubiz.nl/media/subtitles and reuse across all turns
         let cachedRawSrt: string | null = null;
         if (parsed.sourceSubtitlesUrl && isAllowedOfficialUrl(parsed.sourceSubtitlesUrl)) {
           try {
@@ -1635,6 +2350,7 @@ async function runNotubizClipSyncWorker(
             const clipRes = await clipNotubizContributionWithFfmpeg({
               clipId,
               sourceVideoUrl: turn.sourceVideoUrl,
+              fallbackVideoUrl: turn.fallbackVideoUrl,
               sourceSubtitlesUrl: turn.sourceSubtitlesUrl,
               clipStartSec,
               clipEndSec,
@@ -1676,6 +2392,7 @@ async function runNotubizClipSyncWorker(
               clipEndSec,
               durationSec: Math.max(1, clipEndSec - clipStartSec),
               sourceVideoUrl: turn.sourceVideoUrl,
+              fallbackVideoUrl: turn.fallbackVideoUrl,
               sourceSubtitlesUrl: turn.sourceSubtitlesUrl,
               localVideoUrl: clipRes.localVideoUrl,
               subtitleUrl: clipRes.subtitleUrl,
@@ -1756,6 +2473,7 @@ export async function reclipPendingNotubizClip(
   const clipRes = await clipNotubizContributionWithFfmpeg({
     clipId: existing.id,
     sourceVideoUrl: existing.sourceVideoUrl,
+    fallbackVideoUrl: existing.fallbackVideoUrl,
     sourceSubtitlesUrl: existing.sourceSubtitlesUrl,
     clipStartSec: nextStart,
     clipEndSec: nextEnd,

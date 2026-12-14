@@ -160,6 +160,8 @@ export const NotubizSpeakersConfigurator: React.FC<NotubizSpeakersConfiguratorPr
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
+          organisationId: form.notubizOrganisationId,
+          municipalityName: form.notubizMunicipalityName || form.municipalityName,
           portalUrl: form.notubizPortalUrl,
           partyName: form.partyName,
         }),
@@ -167,6 +169,9 @@ export const NotubizSpeakersConfigurator: React.FC<NotubizSpeakersConfiguratorPr
       const data = await safeJson(res);
       if (!res.ok) {
         throw new Error(data?.error || "Kon raadsleden niet ophalen uit NotuBiz.");
+      }
+      if (data?.organisationId && !form.notubizOrganisationId) {
+        setForm((prev) => (prev ? { ...prev, notubizOrganisationId: String(data.organisationId) } : prev));
       }
       const list: DiscoveredSpeaker[] = Array.isArray(data?.speakers) ? data.speakers : [];
       setDiscovered(list);
@@ -282,6 +287,8 @@ export const NotubizSpeakersConfigurator: React.FC<NotubizSpeakersConfiguratorPr
     try {
       // Save latest speaker configuration first so the server uses it immediately
       await onSaveSettings({
+        notubizOrganisationId: form.notubizOrganisationId,
+        notubizMunicipalityName: form.notubizMunicipalityName,
         notubizPortalUrl: form.notubizPortalUrl,
         notubizTrackedSpeakers: trackedSpeakers,
         notubizClipMinDurationSec: form.notubizClipMinDurationSec,
@@ -360,7 +367,10 @@ export const NotubizSpeakersConfigurator: React.FC<NotubizSpeakersConfiguratorPr
           type="button"
           variant="outline"
           size="sm"
-          disabled={discovering || !form.notubizPortalUrl}
+          disabled={
+            discovering ||
+            (!form.notubizOrganisationId && !form.notubizPortalUrl && !form.notubizMunicipalityName)
+          }
           onClick={() => void handleDiscoverSpeakers()}
           className="shrink-0 h-8 text-xs gap-1.5 border-accent/40 hover:bg-accent/10"
         >
