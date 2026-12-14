@@ -3,6 +3,7 @@ import { Navigate, Link, useSearchParams, useParams } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { usePartySettings } from "@/context/PartySettingsContext";
 import { DossierOverview } from "@/components/council/DossierOverview";
+import DeelpuntLibrary from "@/components/council/DeelpuntLibrary";
 import {
   FileText,
   Calendar,
@@ -48,6 +49,7 @@ import {
   ChevronDown,
   ChevronUp,
   Users,
+  Share2,
 } from "lucide-react";
 import { safeLocalStorage, safeSessionStorage } from "@/lib/safeStorage";
 import { indexedDbStorage } from "@/lib/indexedDbStorage";
@@ -309,11 +311,13 @@ export default function Raadspaneel() {
 
   const initialDossierSlug = slug || searchParams.get("dossier") || null;
   const tabParam = searchParams.get("tab");
-  type PanelTabType = "dossiers" | "agenda" | "toezeggingen" | "vragenformulator" | "overijssel" | "waterschap" | "onderzoeken" | "approvals";
+  type PanelTabType = "dossiers" | "agenda" | "deelpunt" | "toezeggingen" | "vragenformulator" | "overijssel" | "waterschap" | "onderzoeken" | "approvals";
 
   const activePanelTab: PanelTabType =
     tabParam === "approvals" && isKeyUserOrAdmin
       ? "approvals"
+      : tabParam === "deelpunt" && isCouncilOrAdmin
+      ? "deelpunt"
       : tabParam === "toezeggingen" && isCouncilOrAdmin
       ? "toezeggingen"
       : tabParam === "onderzoeken" && isCouncilOrAdmin
@@ -2042,7 +2046,7 @@ export default function Raadspaneel() {
             <button
               id="tab-btn-panel-agenda"
               onClick={() => setActivePanelTab("agenda")}
-              className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all shrink-0 ${
+              className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
                 activePanelTab === "agenda"
                   ? "bg-accent text-accent-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground hover:bg-card border border-border/70"
@@ -2050,6 +2054,21 @@ export default function Raadspaneel() {
             >
               <Calendar className="w-4 h-4" />
               Vergaderagenda & Bespreekstukken
+            </button>
+          )}
+
+          {isCouncilOrAdmin && (
+            <button
+              id="tab-btn-panel-deelpunt"
+              onClick={() => setActivePanelTab("deelpunt")}
+              className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
+                activePanelTab === "deelpunt"
+                  ? "bg-accent text-accent-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground hover:bg-card border border-border/70"
+              }`}
+            >
+              <Share2 className="w-4 h-4" />
+              Deelpunt
             </button>
           )}
 
@@ -2266,6 +2285,8 @@ export default function Raadspaneel() {
           </div>
         ) : activePanelTab === "dossiers" ? (
           <DossierOverview initialDossierSlug={initialDossierSlug} forcedMunicipality={activeMunicipality} />
+        ) : activePanelTab === "deelpunt" && isCouncilOrAdmin ? (
+          <DeelpuntLibrary token={token} user={user} />
         ) : activePanelTab === "toezeggingen" && isCouncilOrAdmin ? (
           <ToezeggingenManager
             municipality={activeMunicipality}

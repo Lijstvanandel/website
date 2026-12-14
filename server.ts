@@ -8,6 +8,7 @@ try {
 import dotenv from "dotenv";
 dotenv.config();
 
+import http from "http";
 import express from "express";
 import compression from "compression";
 import path from "path";
@@ -64,6 +65,8 @@ import {
   renderDynamicPwaIconSvg,
   type PwaIconVariant,
 } from "./src/server/pwaManifestService.js";
+import { attachDeelpuntWebSocketServer } from "./src/server/deelpuntRealtimeServer.js";
+import { pullAllPartnerDeelpuntDocuments } from "./src/server/deelpuntService.js";
 
 // Safe dynamic sharp helper (avoids crashing server on systems without native libvips)
 let sharpInstance: any = undefined;
@@ -1604,7 +1607,10 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const httpServer = http.createServer(app);
+  attachDeelpuntWebSocketServer(httpServer, { getDb, jwtSecret: JWT_SECRET });
+
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);
 
     // Warm up In-Memory Public Site Snapshot & pre-bake static video thumbnails on disk
@@ -1627,7 +1633,7 @@ async function startServer() {
     // Automated 24-hour council agenda scraper for Steenwijkerland
     startDailyCouncilScraper();
 
-    // Partner Federation initial sync + periodic 5-minute background sync
+    // Partner Federation initial sync + periodic 5-minute background sync (Events + Deelpunt)
     if (getConfiguredPartners().length > 0) {
       setTimeout(() => {
         pullAllPartnerEvents()
@@ -1638,6 +1644,14 @@ async function startServer() {
             );
           })
           .catch((err) => console.warn("[FEDERATION] Initiële sync waarschuwing:", err));
+
+        pullAllPartnerDeelpuntDocuments()
+          .then((dpSync) => {
+            console.log(
+              `[FEDERATION] Deelpunt initiële sync voltooid: ${dpSync.totalSynced} partner-documenten gesynchroniseerd.`
+            );
+          })
+          .catch((err) => console.warn("[FEDERATION] Deelpunt sync waarschuwing:", err));
       }, 4000);
 
       setInterval(() => {
@@ -1646,6 +1660,7 @@ async function startServer() {
             if (resSync.totalSynced > 0) invalidatePublicSiteSnapshot();
           })
           .catch(() => {});
+        pullAllPartnerDeelpuntDocuments().catch(() => {});
       }, 5 * 60 * 1000);
     }
 

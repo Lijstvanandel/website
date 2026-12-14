@@ -13,6 +13,7 @@ interface VideoPlayerProps {
   className?: string;
   poster?: string;
   subtitleUrl?: string;
+  hasBurnedSubtitles?: boolean;
   videoId?: string;
   memberId?: string;
   visitToken?: string;
@@ -71,6 +72,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   className = "",
   poster,
   subtitleUrl,
+  hasBurnedSubtitles = false,
   videoId,
   memberId,
   visitToken,
@@ -80,6 +82,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [activePoster, setActivePoster] = useState<string | undefined>(poster);
   const [didFallback, setDidFallback] = useState(false);
   const trackerRef = useRef<VideoEngagementController | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const effectiveSubtitleUrl = hasBurnedSubtitles ? undefined : subtitleUrl;
 
   useEffect(() => {
     setActivePoster(poster);
@@ -88,6 +93,48 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const { type, src } = parseVideoUrl(url);
   const effectiveVideoId = videoId || deriveFallbackVideoId(url, title, memberId);
+
+  // Deduplicate HTML5 textTracks so an embedded MP4 mov_text track and external WebVTT <track>
+  // never render on top of each other (also fixes clips generated before `-sn` was enforced).
+  useEffect(() => {
+    if (!isPlaying || type !== "native") return;
+    const videoEl = videoRef.current;
+    if (!videoEl || !videoEl.textTracks) return;
+
+    const syncTracks = () => {
+      const tracks = videoEl.textTracks;
+      if (!tracks || tracks.length === 0) return;
+
+      if (hasBurnedSubtitles) {
+        for (let i = 0; i < tracks.length; i++) {
+          tracks[i].mode = "disabled";
+        }
+        return;
+      }
+
+      if (effectiveSubtitleUrl) {
+        let preferredIdx = -1;
+        for (let i = 0; i < tracks.length; i++) {
+          if (tracks[i].label === "Nederlands (CC)") {
+            preferredIdx = i;
+            break;
+          }
+        }
+        if (preferredIdx === -1) preferredIdx = tracks.length - 1;
+
+        for (let i = 0; i < tracks.length; i++) {
+          tracks[i].mode = i === preferredIdx ? "showing" : "disabled";
+        }
+      }
+    };
+
+    syncTracks();
+    const textTracks = videoEl.textTracks;
+    textTracks.addEventListener?.("addtrack", syncTracks);
+    return () => {
+      textTracks.removeEventListener?.("addtrack", syncTracks);
+    };
+  }, [isPlaying, type, effectiveSubtitleUrl, hasBurnedSubtitles]);
 
   // Start AVG-safe video engagement tracker once user initiates playback
   useEffect(() => {
@@ -179,7 +226,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <div className="w-14 h-14 rounded-full bg-accent/90 text-accent-foreground group-hover:bg-accent group-hover:scale-110 transition-all flex items-center justify-center shadow-lg ring-4 ring-black/40">
             <Play className="w-6 h-6 ml-0.5 fill-current" />
           </div>
-          {subtitleUrl && (
+          {(subtitleUrl || hasBurnedSubtitles) && (
             <span
               className="absolute bottom-2.5 right-2.5 px-1.5 py-0.5 rounded bg-black/80 text-white text-[10px] font-bold tracking-wider border border-white/25"
               title="Nederlandse ondertiteling (CC) beschikbaar"
@@ -211,6 +258,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   return (
     <div className={`relative w-full h-full bg-black overflow-hidden ${className}`}>
       <video
+        ref={videoRef}
         src={src}
         controls
         autoPlay
@@ -219,8 +267,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         poster={poster}
         onLoadedMetadata={(e) => {
           const tracks = e.currentTarget.textTracks;
-          if (subtitleUrl && tracks && tracks.length > 0 && tracks[0].mode === "disabled") {
-            tracks[0].mode = "showing";
+          if (!tracks || tracks.length === 0) return;
+          if (hasBurnedSubtitles) {
+            for (let i = 0; i < tracks.length; i++) {
+              tracks[i].mode = "disabled";
+            }
+            return;
+          }
+          if (effectiveSubtitleUrl) {
+            let preferredIdx = -1;
+            for (let i = 0; i < tracks.length; i++) {
+              if (tracks[i].label === "Nederlands (CC)") {
+                preferredIdx = i;
+                break;
+              }
+            }
+            if (preferredIdx === -1) preferredIdx = tracks.length - 1;
+            for (let i = 0; i < tracks.length; i++) {
+              tracks[i].mode = i === preferredIdx ? "showing" : "disabled";
+            }
           }
         }}
         onPlay={() => trackerRef.current?.markPlayingState(true)}
@@ -232,10 +297,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         onEnded={() => trackerRef.current?.markEnded()}
         className="w-full h-full object-cover"
       >
-        {subtitleUrl && (
+        {effectiveSubtitleUrl && (
           <track
             kind="subtitles"
-            src={subtitleUrl}
+            src={effectiveSubtitleUrl}
             srcLang="nl"
             label="Nederlands (CC)"
             default

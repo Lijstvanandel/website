@@ -4534,6 +4534,7 @@ export default function AdminDashboard() {
                           url={v.videoUrl}
                           poster={getVideoThumbnail(v.videoUrl, v.thumbnailUrl, v.id, v.fractieledenIds?.[0]) || `/api/videos/${v.id}/thumbnail.jpg?personId=${encodeURIComponent(v.fractieledenIds?.[0] || "")}`}
                           subtitleUrl={v.subtitleUrl}
+                          hasBurnedSubtitles={Boolean((v as any).hasBurnedSubtitles)}
                           disableTracking
                           className="w-full h-full"
                         />

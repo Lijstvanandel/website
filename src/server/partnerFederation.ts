@@ -737,7 +737,7 @@ export function updateFederatedRemoteTicketScan(
   return t;
 }
 
-async function callPartnerApi<T = any>(
+export async function callPartnerApi<T = any>(
   partner: PartnerSiteConfig,
   method: "GET" | "POST",
   apiPath: string,
@@ -814,6 +814,92 @@ async function callPartnerApi<T = any>(
       };
     }
     return { ok: true, status: res.status, data: data as T };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 502,
+      error: err?.name === "AbortError" ? "Time-out bij partnerverbinding" : err?.message || "Verbindingsfout",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function callPartnerBinaryApi(
+  partner: PartnerSiteConfig,
+  apiPath: string,
+  timeoutMs = 15000,
+  maxBytes = 25 * 1024 * 1024
+): Promise<{ ok: boolean; status: number; buffer?: Buffer; contentType?: string; error?: string }> {
+  const urlCheck = validatePartnerUrl(partner.baseUrl);
+  if (!urlCheck.valid || !urlCheck.normalizedUrl) {
+    return { ok: false, status: 400, error: urlCheck.reason || "Ongeldige partner URL" };
+  }
+
+  const secret = partner.secret || getFederationSecret();
+  if (!secret) {
+    return { ok: false, status: 503, error: "Geen PARTNER_FEDERATION_SECRET ingesteld" };
+  }
+
+  if (!apiPath.startsWith("/api/federation/")) {
+    return { ok: false, status: 400, error: "Ongeldig federatie-API pad" };
+  }
+
+  const own = getOwnSiteIdentity();
+  const { timestamp, signature } = signFederationRequest({
+    method: "GET",
+    path: apiPath,
+    bodyString: "",
+    secret,
+  });
+
+  const allowLocalhost =
+    process.env.PARTNER_ALLOW_LOCALHOST === "1" ||
+    process.env.PARTNER_ALLOW_LOCALHOST === "true" ||
+    process.env.NODE_ENV !== "production";
+
+  const parsedPartnerUrl = new URL(urlCheck.normalizedUrl);
+  const dnsCheck = await resolveAndValidateHostIp(parsedPartnerUrl.hostname, { allowPrivate: allowLocalhost });
+  if (!dnsCheck.ok) {
+    return { ok: false, status: 403, error: dnsCheck.reason };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(`${urlCheck.normalizedUrl}${apiPath}`, {
+      method: "GET",
+      redirect: "manual",
+      signal: controller.signal,
+      headers: {
+        "X-Partner-Id": own.siteId,
+        "X-Partner-Name": own.siteName,
+        "X-Partner-Base-Url": own.baseUrl,
+        "X-Partner-Timestamp": timestamp,
+        "X-Partner-Signature": signature,
+      },
+    });
+    if (res.status >= 300 && res.status < 400) {
+      return { ok: false, status: 403, error: "Onverwachte redirect bij partnerfederatie geweigerd" };
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    }
+    const contentLength = Number(res.headers.get("content-length") || 0);
+    if (contentLength > maxBytes) {
+      return { ok: false, status: 413, error: "Bestand overschrijdt maximale grootte (25 MB)" };
+    }
+    const arrayBuf = await res.arrayBuffer();
+    if (arrayBuf.byteLength > maxBytes) {
+      return { ok: false, status: 413, error: "Bestand overschrijdt maximale grootte (25 MB)" };
+    }
+    return {
+      ok: true,
+      status: res.status,
+      buffer: Buffer.from(arrayBuf),
+      contentType: res.headers.get("content-type") || "application/octet-stream",
+    };
   } catch (err: any) {
     return {
       ok: false,

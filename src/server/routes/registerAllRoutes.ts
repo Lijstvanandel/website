@@ -30,6 +30,7 @@ import { createCouncilDossiersRouter } from "./councilDossiersRoutes.js";
 import { createCouncilArchiveAuditRouter } from "./councilArchiveAuditRoutes.js";
 import { createPartySettingsRouter } from "./partySettingsRoutes.js";
 import { createNotubizClipsRouter } from "./notubizClipsRoutes.js";
+import { createDeelpuntRouter } from "./deelpuntRoutes.js";
 
 /**
  * Mounts all 18 modular domain routers onto the Express application in deterministic
@@ -179,4 +180,7 @@ export function registerAllDomainRoutes(
 
   // 20. NotuBiz Speaker Contribution Clipper & Pending Video Inbox
   app.use(createNotubizClipsRouter(ctx));
+
+  // 21. Deelpunt: Cross-Municipality SharePoint Document Library & Federation Sync
+  app.use(createDeelpuntRouter(ctx));
 }

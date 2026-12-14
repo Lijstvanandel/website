@@ -729,6 +729,7 @@ const WijkDetail = () => {
                           title={v.burgerraadslidTitle || v.title}
                           poster={effectivePoster}
                           subtitleUrl={v.subtitleUrl}
+                          hasBurnedSubtitles={Boolean((v as any).hasBurnedSubtitles)}
                           videoId={v.id}
                           memberId={memberId}
                           className="w-full h-full"

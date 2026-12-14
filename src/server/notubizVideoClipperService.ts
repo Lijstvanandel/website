@@ -1705,6 +1705,11 @@ export async function clipNotubizContributionWithFfmpeg(params: {
             ...commonInputArgs,
             "-t",
             String(durationSec),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a?",
+            "-sn",
             "-vf",
             `subtitles='${escapedSrt}':force_style='FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=3,Outline=1,Shadow=0,MarginV=22'`,
             "-c:v",
@@ -1727,64 +1732,18 @@ export async function clipNotubizContributionWithFfmpeg(params: {
             windowsHide: true,
           });
           burnedSubtitles = true;
-        } else if (hasSlicedSrtOnDisk) {
-          const softSubArgs = [
+        } else {
+          // Fast stream-copy of video + audio ONLY (`-sn` prevents duplicate embedded subtitle tracks
+          // alongside the standalone WebVTT CC file served in the HTML5 video player).
+          const copyArgs = [
             ...commonInputArgs,
-            "-i",
-            tmpSrtPath,
             "-t",
             String(durationSec),
             "-map",
             "0:v:0",
             "-map",
             "0:a?",
-            "-map",
-            "1:0",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "copy",
-            ...audioCopyBsfArgs,
-            "-c:s",
-            "mov_text",
-            "-metadata:s:s:0",
-            "language=nld",
-            "-movflags",
-            "+faststart",
-            mp4Path,
-          ];
-          try {
-            await execFileAsync("ffmpeg", softSubArgs, {
-              timeout: 120_000,
-              maxBuffer: 4 * 1024 * 1024,
-              windowsHide: true,
-            });
-          } catch {
-            // Fallback: clean stream-copy without embedded mov_text (WebVTT track is already saved separately)
-            const plainCopyArgs = [
-              ...commonInputArgs,
-              "-t",
-              String(durationSec),
-              "-c:v",
-              "copy",
-              "-c:a",
-              "copy",
-              ...audioCopyBsfArgs,
-              "-movflags",
-              "+faststart",
-              mp4Path,
-            ];
-            await execFileAsync("ffmpeg", plainCopyArgs, {
-              timeout: 120_000,
-              maxBuffer: 4 * 1024 * 1024,
-              windowsHide: true,
-            });
-          }
-        } else {
-          const copyArgs = [
-            ...commonInputArgs,
-            "-t",
-            String(durationSec),
+            "-sn",
             "-c:v",
             "copy",
             "-c:a",
@@ -2567,7 +2526,7 @@ export async function publishPendingNotubizClip(
     category: String(input.category || "Raadsdebat").trim() || "Raadsdebat",
     date: String(input.date || pending.meetingDate || new Date().toISOString().slice(0, 10)).trim(),
     videoUrl,
-    subtitleUrl: pending.subtitleUrl || undefined,
+    subtitleUrl: pending.burnedSubtitles ? undefined : (pending.subtitleUrl || undefined),
     thumbnailUrl: `/api/videos/${videoId}/thumbnail.jpg`,
     fractieledenIds: parsedFractieIds,
     wijkSlug: input.wijkSlug ? String(input.wijkSlug).trim() : null,

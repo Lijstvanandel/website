@@ -415,7 +415,8 @@ export const NotubizPendingClipsPanel: React.FC<NotubizPendingClipsPanelProps> =
                         <VideoPlayer
                           url={previewUrl}
                           title={draft.title || clip.agendaItemTitle}
-                          subtitleUrl={clip.subtitleUrl || undefined}
+                          subtitleUrl={clip.burnedSubtitles ? undefined : (clip.subtitleUrl || undefined)}
+                          hasBurnedSubtitles={Boolean(clip.burnedSubtitles)}
                           disableTracking
                           className="w-full h-full"
                         />

@@ -474,6 +474,7 @@ export default function VideoDetail() {
                 title={displayTitle}
                 poster={effectivePoster}
                 subtitleUrl={currentVideo.subtitleUrl}
+                hasBurnedSubtitles={Boolean((currentVideo as any).hasBurnedSubtitles)}
                 videoId={currentVideo.id}
                 memberId={effectiveSpeakerId}
                 visitToken={videoVisitToken}
