@@ -2130,7 +2130,14 @@ export function getRaadkijkerStatus(deps?: RaadkijkerSyncDeps) {
 
 export function enqueueRaadkijkerSync(
   type: RaadkijkerSyncType,
-  options?: { initiatedBy?: string; deps?: RaadkijkerSyncDeps }
+  options?: {
+    initiatedBy?: string;
+    deps?: RaadkijkerSyncDeps;
+    onSyncCompleted?: (
+      syncResult: any,
+      reportProgress: (percent: number, message: string) => void
+    ) => Promise<any>;
+  }
 ): { job: BackgroundJob; isDuplicate: boolean } {
   const { db } = resolveDb(options?.deps);
   recoverStaleRaadkijkerSyncRuns(db, RAADKIJKER_STALE_RUN_MINUTES);
@@ -2144,7 +2151,8 @@ export function enqueueRaadkijkerSync(
     idempotencyKey,
     async (job, signal) => {
       const progressCb = (percent: number, _stage: string, message: string) => {
-        globalBackgroundJobQueue.updateProgress(job.id, percent, message);
+        const cappedPercent = options?.onSyncCompleted ? Math.min(92, percent) : percent;
+        globalBackgroundJobQueue.updateProgress(job.id, cappedPercent, message);
         globalBackgroundJobQueue.log(job.id, message, "info");
       };
       const mergedDeps: RaadkijkerSyncDeps = {
@@ -2152,10 +2160,28 @@ export function enqueueRaadkijkerSync(
         onProgress: progressCb,
         signal,
       };
-      if (type === "incremental") {
-        return runIncrementalSync(mergedDeps);
+      const syncResult =
+        type === "incremental"
+          ? await runIncrementalSync(mergedDeps)
+          : await runBulkSync(mergedDeps);
+
+      if (options?.onSyncCompleted && !signal.aborted) {
+        const reportPostProgress = (percent: number, message: string) => {
+          globalBackgroundJobQueue.updateProgress(job.id, percent, message);
+          globalBackgroundJobQueue.log(job.id, message, "info");
+        };
+        try {
+          await options.onSyncCompleted(syncResult, reportPostProgress);
+        } catch (postErr: any) {
+          globalBackgroundJobQueue.log(
+            job.id,
+            `Herberekening na sync waarschuwing: ${postErr?.message || String(postErr)}`,
+            "warn"
+          );
+        }
       }
-      return runBulkSync(mergedDeps);
+
+      return syncResult;
     },
     {
       initiatedBy: options?.initiatedBy || "systeem",

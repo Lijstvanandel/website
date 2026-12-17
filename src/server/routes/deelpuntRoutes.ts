@@ -112,7 +112,7 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     fileFilter: (_req, file, cb) => {
       const ext = path.extname(file.originalname || "").toLowerCase();
       if (ext !== ".docx" && ext !== ".pdf") {
-        return cb(new Error("Alleen .docx- en .pdf-bestanden zijn toegestaan in het Deelpunt."));
+        return cb(new Error("Alleen .docx- en .pdf-bestanden zijn toegestaan in de Gedeelde omgeving."));
       }
       cb(null, true);
     },
@@ -630,7 +630,14 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
     }
-    return res.json({ motion: result.discussion });
+    return res.json({
+      motion: result.discussion,
+      actor: {
+        partyId: actor.partyId,
+        partyName: actor.partyName,
+        isInternal: actor.isInternal,
+      },
+    });
   });
 
   workspaceRouter.patch("/motions/:id", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {

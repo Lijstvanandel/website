@@ -441,5 +441,5 @@ export const SHARED_MOTION_SECTION_LABELS: Record<SharedMotionCommentSection, st
 
 export function isCouncilChairmanOrAdmin(user: any): boolean {
   const role = String(user?.role || "").toLowerCase().trim();
-  return ["admin", "superadmin", "voorzitter", "key-user"].includes(role);
+  return ["admin", "voorzitter"].includes(role);
 }

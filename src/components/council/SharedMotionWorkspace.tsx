@@ -109,6 +109,12 @@ export const SharedMotionWorkspace: React.FC<SharedMotionWorkspaceProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [motion, setMotion] = useState<SharedMotionDiscussionDto | null>(null);
+  const [localActorInfo, setLocalActorInfo] = useState<{
+    partyId: string;
+    partyName: string;
+    isInternal: boolean;
+  } | null>(actorInfo || null);
+  const effectiveActor = actorInfo || localActorInfo;
 
   // Layout state
   const [leftCollapsed, setLeftCollapsed] = useState(false);
@@ -187,17 +193,18 @@ export const SharedMotionWorkspace: React.FC<SharedMotionWorkspaceProps> = ({
   }, []);
 
   const syncOwnPollFromMotion = useCallback(
-    (m: SharedMotionDiscussionDto) => {
-      if (!actorInfo?.partyId) return;
+    (m: SharedMotionDiscussionDto, partyIdOverride?: string) => {
+      const targetPartyId = partyIdOverride || effectiveActor?.partyId;
+      if (!targetPartyId) return;
       const ownPoll = m.polls.find(
-        (p) => p.partyId.toLowerCase() === actorInfo.partyId.toLowerCase()
+        (p) => p.partyId.toLowerCase() === targetPartyId.toLowerCase()
       );
       if (ownPoll) {
         setMyStance(ownPoll.stance);
         setMyPollNote(ownPoll.note || "");
       }
     },
-    [actorInfo?.partyId]
+    [effectiveActor?.partyId]
   );
 
   const fetchMotion = useCallback(
@@ -211,10 +218,13 @@ export const SharedMotionWorkspace: React.FC<SharedMotionWorkspaceProps> = ({
         if (!res.ok) {
           throw new Error(data?.error || "Motie-overleg ophalen mislukt.");
         }
+        if (data?.actor) {
+          setLocalActorInfo(data.actor);
+        }
         const loaded: SharedMotionDiscussionDto | null = data?.motion || null;
         if (loaded) {
           setMotion(loaded);
-          syncOwnPollFromMotion(loaded);
+          syncOwnPollFromMotion(loaded, data?.actor?.partyId);
           if (!silent || forceReplaceForm || !isDirtyRef.current) {
             applyMotionToForm(loaded);
           } else {
@@ -277,11 +287,19 @@ export const SharedMotionWorkspace: React.FC<SharedMotionWorkspaceProps> = ({
             const incoming: SharedMotionDiscussionDto = msg.discussion;
             setMotion(incoming);
             syncOwnPollFromMotion(incoming);
+            if (Array.isArray(msg.participants)) {
+              setActivePresence(msg.participants);
+            }
             if (!isDirtyRef.current) {
               applyMotionToForm(incoming);
             }
-          } else if (msg.type === "motion:presence" && Array.isArray(msg.users)) {
-            setActivePresence(msg.users);
+          } else if (msg.type === "motion:presence") {
+            const list = Array.isArray(msg.participants)
+              ? msg.participants
+              : Array.isArray(msg.users)
+              ? msg.users
+              : null;
+            if (list) setActivePresence(list);
           } else if (msg.type === "motion:updated") {
             if (isDirtyRef.current) {
               setRemoteNewerAvailable(true);
@@ -982,7 +1000,7 @@ export const SharedMotionWorkspace: React.FC<SharedMotionWorkspaceProps> = ({
                       className="inline-flex items-center gap-1 rounded border border-border bg-muted/50 px-2 py-0.5 text-xs"
                     >
                       {p.partnerName}
-                      {actorInfo?.isInternal && (
+                      {effectiveActor?.isInternal && (
                         <button
                           type="button"
                           disabled={savingPartners}
@@ -1002,7 +1020,7 @@ export const SharedMotionWorkspace: React.FC<SharedMotionWorkspaceProps> = ({
                 </div>
               )}
 
-              {actorInfo?.isInternal && (
+              {effectiveActor?.isInternal && (
                 <div className="space-y-2.5 pt-2 border-t border-border">
                   {partnerStatus && partnerStatus.configuredPartners.length > 0 && (
                     <div className="space-y-1">
@@ -1212,7 +1230,7 @@ export const SharedMotionWorkspace: React.FC<SharedMotionWorkspaceProps> = ({
             {/* Own faction stance picker */}
             <div className="space-y-2 rounded-md border border-border bg-background/60 p-3">
               <div className="text-xs font-medium">
-                Standpunt {actorInfo?.partyName ? `(${actorInfo.partyName})` : "uw fractie"}
+                Standpunt {effectiveActor?.partyName ? `(${effectiveActor.partyName})` : "uw fractie"}
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {POLL_STANCES.map((st) => {
@@ -1284,7 +1302,7 @@ export const SharedMotionWorkspace: React.FC<SharedMotionWorkspaceProps> = ({
             </div>
 
             {/* Record local faction stance (internal users) */}
-            {actorInfo?.isInternal && (
+            {effectiveActor?.isInternal && (
               <div className="pt-2 border-t border-border">
                 {!showLocalPollForm ? (
                   <Button

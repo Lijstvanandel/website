@@ -15,19 +15,19 @@ interface MotieRadarSettingsModalProps {
 
 const DEFAULT_CONFIG: MotieRadarConfigDto = {
   periodMonths: 12,
-  minSupportPct: 75,
-  broadMultiFactionMinSupportPct: 65,
+  minSupportPct: 80,
+  broadMultiFactionMinSupportPct: 85,
   minMunicipalities: 3,
-  similarityThreshold: 0.42,
+  similarityThreshold: 0.52,
   maxDocFreqRatio: 0.25,
   customKeywords: [],
   customVetoTerms: [],
   weights: {
-    programMatch: 35,
-    crossPartyBreadth: 25,
-    nationalTrend: 20,
-    ruralRelevance: 15,
-    localNovelty: 5,
+    programMatch: 1.0,
+    crossPartyBreadth: 1.0,
+    nationalTrend: 1.0,
+    ruralRelevance: 1.0,
+    localNovelty: 1.0,
   },
 };
 
@@ -295,13 +295,13 @@ export const MotieRadarSettingsModal: React.FC<MotieRadarSettingsModalProps> = (
                     onChange={(e) =>
                       setConfig((prev) => ({
                         ...prev,
-                        minSupportPct: Math.max(50, Math.min(100, Number(e.target.value) || 75)),
+                        minSupportPct: Math.max(50, Math.min(100, Number(e.target.value) || 80)),
                       }))
                     }
                     className="tabular-nums"
                   />
                   <p className="text-[11px] text-muted-foreground">
-                    Poort 2: steunpercentage voor raadsbrede moties (standaard 75%).
+                    Poort 2: steunpercentage voor raadsbrede moties (standaard 80%).
                   </p>
                 </div>
 
@@ -322,14 +322,14 @@ export const MotieRadarSettingsModal: React.FC<MotieRadarSettingsModalProps> = (
                         ...prev,
                         similarityThreshold: Math.max(
                           0.25,
-                          Math.min(0.92, Number(e.target.value) || 0.42)
+                          Math.min(0.92, Number(e.target.value) || 0.52)
                         ),
                       }))
                     }
                     className="tabular-nums"
                   />
                   <p className="text-[11px] text-muted-foreground">
-                    Poort 3: hogere waarde = strengere groepering (0.25–0.92, standaard 0.42).
+                    Poort 3: hogere waarde = strengere groepering (0.25–0.92, standaard 0.52).
                   </p>
                 </div>
               </div>

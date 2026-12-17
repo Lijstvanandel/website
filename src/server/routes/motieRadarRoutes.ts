@@ -222,7 +222,17 @@ export function createMotieRadarRouter(ctx: ServerRouteContext): express.Router 
         }
 
         const initiatedBy = String(req.user?.username || req.user?.fullName || "admin");
-        const { job, isDuplicate } = enqueueRaadkijkerSync(syncType, { initiatedBy });
+        const { job, isDuplicate } = enqueueRaadkijkerSync(syncType, {
+          initiatedBy,
+          onSyncCompleted: async (_syncResult, reportProgress) => {
+            reportProgress(95, "5-poorts beslisboom herberekenen op nieuwe RaadKijker-data...");
+            const recomputed = await recomputeMotieRadarClusters();
+            reportProgress(
+              100,
+              `Synchronisatie & beslisboom voltooid (${recomputed.clustersSaved} landelijke clusters).`
+            );
+          },
+        });
 
         recordMotieRadarAudit(req, "sync_started", {
           syncType,
