@@ -48,7 +48,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "economie",
         chapterOrSection: "Hoofdstuk Economie, Toerisme & Ondernemen (p. 18–23)",
         keywords: [
-          "biz", "bedrijveninvesteringszone", "binnenstad", "centrum", "ondernemers", "detailhandel",
+          "biz", "bedrijveninvesteringszone", "binnenstad", "stadscentrum", "dorpscentrum", "winkelcentrum", "ondernemers", "detailhandel",
           "winkeliers", "steenwijk vestingstad", "horeca", "bedrijventerrein", "mkb", "toerisme", "recreatie", "economie"
         ],
         defaultStance: "positief",
@@ -61,8 +61,8 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "mobiliteit",
         chapterOrSection: "Hoofdstuk Verkeer, Vervoer & Openbare Ruimte (p. 24–28)",
         keywords: [
-          "verkeer", "mobiliteit", "randweg", "blokzijl", "parkeren", "parkeerregulering", "parkeertarieven",
-          "fietspad", "fietsenstalling", "station", "n333", "n334", "openbaar verkeer", "verkeersveiligheid", "bruggen", "giethoorn"
+          "verkeer", "mobiliteit", "randweg", "randweg blokzijl", "parkeren", "parkeerregulering", "parkeertarieven",
+          "fietspad", "fietsenstalling", "station", "n333", "n334", "openbaar verkeer", "verkeersveiligheid", "bruggen", "verkeer giethoorn", "autoluw giethoorn"
         ],
         defaultStance: "positief",
         stanceSummary: "BGL zet in op verkeersveiligheid in de kernen, verbetering van knelpunten zoals rond Blokzijl en Giethoorn, en toegankelijk parkeren.",
@@ -75,7 +75,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         chapterOrSection: "Hoofdstuk Duurzaamheid, Energie & Landschap (p. 29–33)",
         keywords: [
           "energie", "duurzaamheid", "zonnecarport", "zonnepanelen", "zonnepark", "windmolens", "windenergie",
-          "windturbines", "warmtetransitie", "res", "natuur", "landschap", "weerribben", "wieden"
+          "windturbines", "warmtetransitie", "res", "natuur", "natuurherstel", "natura 2000", "veenweide", "landschap", "weerribben", "wieden"
         ],
         defaultStance: "genuanceerd",
         stanceSummary: "BGL steunt pragmatische verduurzaming (zoals zon op daken en parkeerterreinen), maar stelt draagvlak van omwonenden en behoud van het landschap als harde voorwaarde.",
@@ -87,7 +87,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "sociaal",
         chapterOrSection: "Hoofdstuk Zorg, Welzijn, Jeugd & Sport (p. 12–17)",
         keywords: [
-          "zorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
+          "zorgverlening", "ouderenzorg", "thuiszorg", "eerstelijnszorg", "gezondheidszorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
           "mantelzorg", "ouderen", "sport", "sportvereniging", "veldverlichting", "dorpshuis", "leefbaarheid", "jongeren"
         ],
         defaultStance: "positief",
@@ -149,8 +149,8 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "economie",
         chapterOrSection: "Economie, Landbouw & Toerisme (p. 6–8)",
         keywords: [
-          "biz", "bedrijveninvesteringszone", "binnenstad", "centrum", "ondernemers", "detailhandel",
-          "winkeliers", "steenwijk vestingstad", "horeca", "bedrijventerrein", "mkb", "toerisme", "landbouw", "boeren", "agrarisch"
+          "biz", "bedrijveninvesteringszone", "binnenstad", "stadscentrum", "dorpscentrum", "winkelcentrum", "ondernemers", "detailhandel",
+          "winkeliers", "steenwijk vestingstad", "horeca", "bedrijventerrein", "mkb", "toerisme", "landbouw", "boeren", "agrarisch", "agrarische", "agrarische sector", "agrariërs", "vitaal platteland", "stikstof", "melkveehouderij"
         ],
         defaultStance: "positief",
         stanceSummary: "Het CDA steunt het lokale MKB, familiebedrijven, vitale winkelcentra (waaronder BIZ-samenwerking) en toekomstperspectief voor agrarische ondernemers.",
@@ -162,7 +162,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "sociaal",
         chapterOrSection: "Samenleving, Gezin, Zorg & Verenigingsleven (p. 8–10)",
         keywords: [
-          "zorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
+          "zorgverlening", "ouderenzorg", "thuiszorg", "eerstelijnszorg", "gezondheidszorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
           "mantelzorg", "ouderen", "sport", "sportvereniging", "veldverlichting", "dorpshuis", "leefbaarheid", "vrijwilligers", "jongeren"
         ],
         defaultStance: "positief",
@@ -175,7 +175,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "mobiliteit",
         chapterOrSection: "Bereikbaarheid, Verkeer & Infrastructuur (p. 10–11)",
         keywords: [
-          "verkeer", "mobiliteit", "randweg", "blokzijl", "parkeren", "parkeerregulering", "parkeertarieven",
+          "verkeer", "mobiliteit", "randweg", "randweg blokzijl", "parkeren", "parkeerregulering", "parkeertarieven",
           "fietspad", "fietsenstalling", "station", "n333", "n334", "openbaar verkeer", "verkeersveiligheid", "bruggen"
         ],
         defaultStance: "positief",
@@ -189,7 +189,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         chapterOrSection: "Duurzaamheid, Rentmeesterschap & Natuur (p. 11–12)",
         keywords: [
           "energie", "duurzaamheid", "zonnecarport", "zonnepanelen", "zonnepark", "windmolens", "windenergie",
-          "windturbines", "warmtetransitie", "res", "natuur", "landschap", "weerribben", "wieden"
+          "windturbines", "warmtetransitie", "res", "natuur", "natuurherstel", "natura 2000", "veenweide", "landbouwgrond", "landschap", "weerribben", "wieden"
         ],
         defaultStance: "genuanceerd",
         stanceSummary: "Vanuit rentmeesterschap steunt het CDA zon op daken en reststroken, maar wil het zuinig omgaan met goede landbouwgrond en eist lokaal draagvlak bij energieprojecten.",
@@ -238,7 +238,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         chapterOrSection: "Hoofdstuk Klimaat, Energie en Natuur (p. 10–14)",
         keywords: [
           "energie", "duurzaamheid", "zonnecarport", "zonnepanelen", "zonnepark", "windmolens", "windenergie",
-          "windturbines", "warmtetransitie", "res", "natuur", "landschap", "weerribben", "wieden", "biodiversiteit", "klimaat"
+          "windturbines", "warmtetransitie", "res", "natuur", "natuurherstel", "natura 2000", "stikstof", "veenweide", "landschap", "weerribben", "wieden", "biodiversiteit", "klimaat"
         ],
         defaultStance: "positief",
         stanceSummary: "D66 steunt een versnelde energietransitie (zowel grootschalige opwek met lokaal eigendom als zonnecarports en isolatie) en krachtig natuurherstel rond Weerribben-Wieden.",
@@ -250,7 +250,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "mobiliteit",
         chapterOrSection: "Hoofdstuk Duurzame Mobiliteit & Bereikbaarheid (p. 15–17)",
         keywords: [
-          "verkeer", "mobiliteit", "randweg", "blokzijl", "parkeren", "parkeerregulering", "parkeertarieven",
+          "verkeer", "mobiliteit", "randweg", "randweg blokzijl", "parkeren", "parkeerregulering", "parkeertarieven",
           "fietspad", "fietsenstalling", "station", "n333", "n334", "openbaar verkeer", "verkeersveiligheid", "autoluw", "ov"
         ],
         defaultStance: "genuanceerd",
@@ -263,7 +263,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "economie",
         chapterOrSection: "Hoofdstuk Duurzame Economie & Toerisme (p. 18–20)",
         keywords: [
-          "biz", "bedrijveninvesteringszone", "binnenstad", "centrum", "ondernemers", "detailhandel",
+          "biz", "bedrijveninvesteringszone", "binnenstad", "stadscentrum", "dorpscentrum", "winkelcentrum", "ondernemers", "detailhandel",
           "winkeliers", "steenwijk vestingstad", "horeca", "bedrijventerrein", "mkb", "toerisme", "recreatie"
         ],
         defaultStance: "positief",
@@ -276,7 +276,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "sociaal",
         chapterOrSection: "Hoofdstukken Onderwijs, Zorg, Cultuur & Inclusie (p. 21–25)",
         keywords: [
-          "zorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
+          "zorgverlening", "ouderenzorg", "thuiszorg", "eerstelijnszorg", "gezondheidszorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
           "onderwijs", "cultuur", "erfgoed", "monumenten", "lokale omroep", "publieke omroep", "rtv", "kunst", "sport", "jongeren", "asiel", "statushouders"
         ],
         defaultStance: "positief",
@@ -325,7 +325,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "sociaal",
         chapterOrSection: "Hoofdstuk Zorg, Welzijn, Armoedebestrijding & Gezin (p. 10–15)",
         keywords: [
-          "zorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
+          "zorgverlening", "ouderenzorg", "thuiszorg", "eerstelijnszorg", "gezondheidszorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
           "mantelzorg", "ouderen", "sport", "sportvereniging", "veldverlichting", "dorpshuis", "leefbaarheid", "jongeren"
         ],
         defaultStance: "positief",
@@ -338,8 +338,8 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "economie",
         chapterOrSection: "Hoofdstuk Economie, Werkgelegenheid & Toerisme (p. 16–19)",
         keywords: [
-          "biz", "bedrijveninvesteringszone", "binnenstad", "centrum", "ondernemers", "detailhandel",
-          "winkeliers", "steenwijk vestingstad", "horeca", "bedrijventerrein", "mkb", "toerisme", "recreatie", "landbouw"
+          "biz", "bedrijveninvesteringszone", "binnenstad", "stadscentrum", "dorpscentrum", "winkelcentrum", "ondernemers", "detailhandel",
+          "winkeliers", "steenwijk vestingstad", "horeca", "bedrijventerrein", "mkb", "toerisme", "recreatie", "landbouw", "agrarische", "agrariërs", "boeren", "vitaal platteland"
         ],
         defaultStance: "positief",
         stanceSummary: "CPB steunt lokale winkeliers, het MKB en agrariërs, een levendige binnenstad en balans tussen toerisme en leefbaarheid voor inwoners (zondagsrust en rust in de kernen).",
@@ -351,7 +351,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "mobiliteit",
         chapterOrSection: "Hoofdstuk Verkeer, Bereikbaarheid & Veiligheid (p. 20–23)",
         keywords: [
-          "verkeer", "mobiliteit", "randweg", "blokzijl", "parkeren", "parkeerregulering", "parkeertarieven",
+          "verkeer", "mobiliteit", "randweg", "randweg blokzijl", "parkeren", "parkeerregulering", "parkeertarieven",
           "fietspad", "fietsenstalling", "station", "n333", "n334", "openbaar verkeer", "verkeersveiligheid", "bruggen", "handhaving", "veiligheid", "boa"
         ],
         defaultStance: "positief",
@@ -388,7 +388,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "economie",
         chapterOrSection: "Hoofdstuk Ondernemen, Economie & Toerisme (p. 8–12)",
         keywords: [
-          "biz", "bedrijveninvesteringszone", "binnenstad", "centrum", "ondernemers", "detailhandel",
+          "biz", "bedrijveninvesteringszone", "binnenstad", "stadscentrum", "dorpscentrum", "winkelcentrum", "ondernemers", "detailhandel",
           "winkeliers", "steenwijk vestingstad", "horeca", "bedrijventerrein", "mkb", "toerisme", "recreatie", "economie", "regeldruk", "deregulering"
         ],
         defaultStance: "positief",
@@ -414,7 +414,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "mobiliteit",
         chapterOrSection: "Hoofdstuk Bereikbaarheid, Verkeer & Parkeren (p. 13–16)",
         keywords: [
-          "verkeer", "mobiliteit", "randweg", "blokzijl", "parkeren", "parkeerregulering", "parkeertarieven",
+          "verkeer", "mobiliteit", "randweg", "randweg blokzijl", "parkeren", "parkeerregulering", "parkeertarieven",
           "fietspad", "fietsenstalling", "station", "n333", "n334", "openbaar verkeer", "verkeersveiligheid", "bruggen", "auto"
         ],
         defaultStance: "positief",
@@ -455,7 +455,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         keywords: [
           "begroting", "voorjaarsnota", "kadernota", "jaarverslag", "ozb", "belasting", "heffing", "leges",
           "gemeenschappelijke regeling", "rekenkamer", "participatie", "informatiebeveiliging", "subsidie",
-          "zorg", "wmo", "jeugdzorg", "jeugdhulp", "participatiewet", "sport", "veldverlichting", "cultuur", "erfgoed", "lokale omroep"
+          "zorgverlening", "ouderenzorg", "thuiszorg", "eerstelijnszorg", "gezondheidszorg", "wmo", "jeugdzorg", "jeugdhulp", "participatiewet", "sport", "veldverlichting", "cultuur", "erfgoed", "lokale omroep"
         ],
         defaultStance: "genuanceerd",
         stanceSummary: "De VVD eist financiële discipline, een zo laag mogelijke OZB, kritische doorlichting van subsidies en gemeenschappelijke regelingen, en in het sociaal domein focus op werk boven uitkering.",
@@ -490,7 +490,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "sociaal",
         chapterOrSection: "Thema Samenleving, Zorg, Jeugd & Armoede (p. 6–9)",
         keywords: [
-          "zorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
+          "zorgverlening", "ouderenzorg", "thuiszorg", "eerstelijnszorg", "gezondheidszorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
           "schuldhulpverlening", "mantelzorg", "ouderen", "sport", "sportvereniging", "veldverlichting", "dorpshuis", "jongeren", "asiel", "opvang"
         ],
         defaultStance: "positief",
@@ -504,7 +504,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         chapterOrSection: "Thema Schepping, Duurzaamheid & Landbouw (p. 10–12)",
         keywords: [
           "energie", "duurzaamheid", "zonnecarport", "zonnepanelen", "zonnepark", "windmolens", "windenergie",
-          "windturbines", "warmtetransitie", "res", "natuur", "landschap", "weerribben", "wieden", "klimaat"
+          "windturbines", "warmtetransitie", "res", "natuur", "natuurherstel", "natura 2000", "boeren", "landbouw", "stikstof", "landschap", "weerribben", "wieden", "klimaat"
         ],
         defaultStance: "positief",
         stanceSummary: "Vanuit zorg voor de schepping steunt de ChristenUnie energiebesparing, bestrijding van energiearmoede, zon op daken en parkeerterreinen (zonnecarports) en natuurherstel samen met boeren.",
@@ -516,8 +516,8 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "bestuur_financien",
         chapterOrSection: "Thema's Economie, Verkeer, Cultuur & Dienstbaar Bestuur (p. 13–16)",
         keywords: [
-          "biz", "bedrijveninvesteringszone", "binnenstad", "centrum", "ondernemers", "detailhandel", "toerisme",
-          "verkeer", "mobiliteit", "randweg", "blokzijl", "parkeren", "fietspad", "verkeersveiligheid",
+          "biz", "bedrijveninvesteringszone", "binnenstad", "stadscentrum", "dorpscentrum", "winkelcentrum", "ondernemers", "detailhandel", "toerisme",
+          "verkeer", "mobiliteit", "randweg", "randweg blokzijl", "parkeren", "fietspad", "verkeersveiligheid",
           "begroting", "voorjaarsnota", "kadernota", "ozb", "belasting", "gemeenschappelijke regeling", "rekenkamer",
           "participatie", "handhaving", "veiligheid", "informatiebeveiliging", "subsidie", "cultuur", "erfgoed", "lokale omroep"
         ],
@@ -568,9 +568,9 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "economie",
         chapterOrSection: "Economie, Ondernemers, Verkeer & Bereikbaarheid (p. 4–5)",
         keywords: [
-          "biz", "bedrijveninvesteringszone", "binnenstad", "centrum", "ondernemers", "detailhandel",
+          "biz", "bedrijveninvesteringszone", "binnenstad", "stadscentrum", "dorpscentrum", "winkelcentrum", "ondernemers", "detailhandel",
           "winkeliers", "steenwijk vestingstad", "horeca", "bedrijventerrein", "mkb", "toerisme",
-          "verkeer", "mobiliteit", "randweg", "blokzijl", "parkeren", "parkeerregulering", "fietspad", "bruggen", "openbaar verkeer"
+          "verkeer", "mobiliteit", "randweg", "randweg blokzijl", "parkeren", "parkeerregulering", "fietspad", "bruggen", "openbaar verkeer"
         ],
         defaultStance: "genuanceerd",
         stanceSummary: "STEM steunt lokale ondernemers en praktische oplossingen voor verkeer en parkeren, mits plannen gedragen worden door de praktijk en niet van bovenaf worden opgelegd.",
@@ -583,7 +583,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         chapterOrSection: "Energie, Landschap & Sociaal Domein (p. 5–6)",
         keywords: [
           "energie", "duurzaamheid", "zonnecarport", "zonnepanelen", "zonnepark", "windmolens", "windenergie",
-          "zorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "sport", "veldverlichting", "cultuur", "lokale omroep"
+          "zorgverlening", "ouderenzorg", "thuiszorg", "eerstelijnszorg", "gezondheidszorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "sport", "veldverlichting", "cultuur", "lokale omroep"
         ],
         defaultStance: "genuanceerd",
         stanceSummary: "STEM steunt logische oplossingen zoals zon op daken en parkeerterreinen (zonnecarports) en praktische zorg en sportvoorzieningen, maar wijst megawindturbines en bureaucratie in de zorg af.",
@@ -618,7 +618,7 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         domain: "sociaal",
         chapterOrSection: "Hoofdstuk 2: Samenleving, Zorg, Jeugd, Cultuur & Onderwijs (p. 7–13)",
         keywords: [
-          "zorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
+          "zorgverlening", "ouderenzorg", "thuiszorg", "eerstelijnszorg", "gezondheidszorg", "wmo", "jeugdzorg", "jeugdhulp", "sociaal domein", "participatiewet", "armoede",
           "schuldhulpverlening", "mantelzorg", "ouderen", "sport", "sportvereniging", "veldverlichting", "dorpshuis",
           "cultuur", "erfgoed", "monumenten", "lokale omroep", "publieke omroep", "rtv", "kunst", "jongeren", "asiel", "opvang"
         ],
@@ -633,9 +633,9 @@ export const OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         chapterOrSection: "Hoofdstuk 3: Duurzame Economie, Klimaat, Natuur & Mobiliteit (p. 14–19)",
         keywords: [
           "energie", "duurzaamheid", "zonnecarport", "zonnepanelen", "zonnepark", "windmolens", "windenergie",
-          "windturbines", "warmtetransitie", "res", "natuur", "landschap", "weerribben", "wieden", "biodiversiteit", "klimaat",
-          "biz", "bedrijveninvesteringszone", "binnenstad", "centrum", "ondernemers", "detailhandel", "toerisme",
-          "verkeer", "mobiliteit", "randweg", "blokzijl", "parkeren", "parkeerregulering", "fietspad", "fietsenstalling", "station", "ov"
+          "windturbines", "warmtetransitie", "res", "natuur", "natuurherstel", "natura 2000", "stikstof", "veenweide", "landschap", "weerribben", "wieden", "biodiversiteit", "klimaat",
+          "biz", "bedrijveninvesteringszone", "binnenstad", "stadscentrum", "dorpscentrum", "winkelcentrum", "ondernemers", "detailhandel", "toerisme",
+          "verkeer", "mobiliteit", "randweg", "randweg blokzijl", "parkeren", "parkeerregulering", "fietspad", "fietsenstalling", "station", "ov"
         ],
         defaultStance: "positief",
         stanceSummary: "PRO (GroenLinks-PvdA) wil versnelling van duurzame energie (zon op dak/carport én lokaal eigendom), bescherming van natuur en biodiversiteit, voorrang voor fiets en OV, en een groene, circulaire economie.",
@@ -716,7 +716,7 @@ export const HOOGEVEEN_OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         id: "cda_hgv_sociaal",
         domain: "sociaal",
         chapterOrSection: "Zorg, Verenigingsleven & Noaberschap",
-        keywords: ["zorg", "wmo", "jeugdzorg", "jeugdhulp", "mantelzorg", "vrijwilligers", "sport", "sportvereniging", "dorpshuis", "sociaal domein"],
+        keywords: ["zorgverlening", "ouderenzorg", "thuiszorg", "wmo", "jeugdzorg", "jeugdhulp", "mantelzorg", "vrijwilligers", "sport", "sportvereniging", "dorpshuis", "sociaal domein"],
         defaultStance: "positief",
         stanceSummary: "CDA Hoogeveen zet in op ondersteuning van mantelzorgers, vrijwilligers, sportclubs en zorg dicht bij huis.",
         verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van CDA Hoogeveen in via Partij-instellingen.",
@@ -736,7 +736,7 @@ export const HOOGEVEEN_OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         id: "cu_hgv_sociaal",
         domain: "sociaal",
         chapterOrSection: "Omzien naar Elkaar & Sociaal Domein",
-        keywords: ["zorg", "wmo", "jeugdzorg", "jeugdhulp", "armoede", "schuldhulpverlening", "participatiewet", "mantelzorg", "sociaal domein"],
+        keywords: ["zorgverlening", "ouderenzorg", "thuiszorg", "wmo", "jeugdzorg", "jeugdhulp", "armoede", "schuldhulpverlening", "participatiewet", "mantelzorg", "sociaal domein"],
         defaultStance: "positief",
         stanceSummary: "ChristenUnie Hoogeveen stelt menselijke maat in de zorg, armoedebestrijding en ondersteuning van kwetsbare gezinnen voorop.",
         verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van ChristenUnie Hoogeveen in via Partij-instellingen.",
@@ -766,7 +766,7 @@ export const HOOGEVEEN_OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         id: "vvd_hgv_economie",
         domain: "economie",
         chapterOrSection: "Economie, Ondernemen & Bereikbaarheid",
-        keywords: ["economie", "ondernemers", "mkb", "bedrijventerrein", "centrum", "winkeliers", "horeca", "parkeren", "verkeer", "mobiliteit"],
+        keywords: ["economie", "ondernemers", "mkb", "bedrijventerrein", "stadscentrum", "dorpscentrum", "winkeliers", "horeca", "parkeren", "verkeer", "mobiliteit"],
         defaultStance: "positief",
         stanceSummary: "VVD Hoogeveen steunt ruimte voor ondernemers, minder regeldruk, sterke bedrijventerreinen en goede autobereikbaarheid.",
         verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van VVD Hoogeveen in via Partij-instellingen.",
@@ -806,7 +806,7 @@ export const HOOGEVEEN_OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         id: "pvda_hgv_sociaal",
         domain: "sociaal",
         chapterOrSection: "Bestaanszekerheid, Werk & Zorg",
-        keywords: ["armoede", "participatiewet", "werk", "zorg", "wmo", "jeugdzorg", "sociaal domein", "cultuur", "onderwijs"],
+        keywords: ["armoede", "participatiewet", "werkgelegenheid", "zorgverlening", "ouderenzorg", "thuiszorg", "wmo", "jeugdzorg", "sociaal domein", "cultuur", "onderwijs"],
         defaultStance: "positief",
         stanceSummary: "PvdA Hoogeveen wil investeren in armoedebestrijding, toegankelijke zorg en publieke voorzieningen voor alle inwoners.",
         verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van PvdA Hoogeveen in via Partij-instellingen.",
@@ -826,7 +826,7 @@ export const HOOGEVEEN_OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         id: "gl_hgv_energie",
         domain: "energie",
         chapterOrSection: "Klimaat, Energie & Groen",
-        keywords: ["energie", "duurzaamheid", "klimaat", "biodiversiteit", "natuur", "groen", "zonnepanelen", "windenergie", "warmtetransitie", "fietspad", "ov"],
+        keywords: ["energie", "duurzaamheid", "klimaat", "biodiversiteit", "natuur", "openbaar groen", "vergroening", "zonnepanelen", "windenergie", "warmtetransitie", "fietspad", "ov"],
         defaultStance: "positief",
         stanceSummary: "GroenLinks Hoogeveen pleit voor versnelling van klimaatbeleid, vergroening van wijken en prioriteit voor fiets en OV.",
         verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van GroenLinks Hoogeveen in via Partij-instellingen.",
@@ -866,7 +866,7 @@ export const HOOGEVEEN_OTHER_PARTIES_MANIFESTOS: OtherPartyManifesto[] = [
         id: "sp_hgv_sociaal_wonen",
         domain: "sociaal",
         chapterOrSection: "Wonen, Zorg & Bestaanszekerheid",
-        keywords: ["sociale huur", "wonen", "woningbouw", "armoede", "zorg", "wmo", "jeugdzorg", "participatiewet", "ozb", "heffing"],
+        keywords: ["sociale huur", "wonen", "woningbouw", "armoede", "zorgverlening", "ouderenzorg", "thuiszorg", "wmo", "jeugdzorg", "participatiewet", "ozb", "heffing"],
         defaultStance: "genuanceerd",
         stanceSummary: "SP Hoogeveen toetst voorstellen kritisch op betaalbaarheid voor gewone inwoners, sociale woningbouw en zeggenschap in de buurt.",
         verbatimQuote: "Vul hier het letterlijke citaat uit het lokale verkiezingsprogramma van SP Hoogeveen in via Partij-instellingen.",
