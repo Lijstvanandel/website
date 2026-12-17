@@ -156,9 +156,9 @@ export interface ClusterMotionDetailDto {
   votesSummary: {
     votes_for: number;
     votes_against: number;
-    abstentions?: number;
-    factions_for?: string[];
-    factions_against?: string[];
+    votes_abstain?: number;
+    parties_for?: Record<string, number>;
+    parties_against?: Record<string, number>;
   } | null;
   sourceUrl: string | null;
 }

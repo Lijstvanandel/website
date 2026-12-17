@@ -1923,8 +1923,10 @@ export function queryRadarClusters(
         [
           c.canonicalTitle,
           ...(c.decisionTrace?.gate3?.topTerms || []),
+          ...(c.decisionTrace?.gate3?.municipalities || []).map((m) => m.name),
           ...(c.decisionTrace?.gate4?.matchedThemeLabels || []),
           ...c.matchedStandpunten.map((s) => s.titel),
+          ...c.localPartyOverlaps.map((o) => o.partyName),
         ].join(" ")
       );
       return hay.includes(needle);

@@ -430,7 +430,7 @@ export const MotieRadarPanel: React.FC<MotieRadarPanelProps> = ({
               onChange={(e) => setMinMunicipalities(Number(e.target.value))}
               className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground tabular-nums"
             >
-              {[2, 3, 4, 5, 6, 8, 10].map((n) => (
+              {[2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
                 <option key={n} value={n}>
                   Minimaal {n} gemeenten
                 </option>
@@ -647,18 +647,23 @@ export const MotieRadarPanel: React.FC<MotieRadarPanelProps> = ({
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-border/70">
                   <div className="text-[11px] text-muted-foreground min-w-0">
                     {cluster.localPartyOverlaps.length > 0 ? (
-                      <span>
-                        Mogelijke lokale raakvlakken:{" "}
-                        <span className="text-foreground/80">
-                          {cluster.localPartyOverlaps
-                            .slice(0, 4)
-                            .map((o) => o.partyName)
-                            .join(", ")}
-                          {cluster.localPartyOverlaps.length > 4
-                            ? ` (+${cluster.localPartyOverlaps.length - 4})`
-                            : ""}
-                        </span>
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>Lokale raakvlakken:</span>
+                        {cluster.localPartyOverlaps.slice(0, 5).map((o) => (
+                          <span
+                            key={o.partyId}
+                            title={o.summary || `${o.partyName}: ${o.stance}`}
+                            className="inline-flex items-center rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[11px] text-foreground/85"
+                          >
+                            {o.partyName}
+                          </span>
+                        ))}
+                        {cluster.localPartyOverlaps.length > 5 && (
+                          <span className="text-muted-foreground">
+                            +{cluster.localPartyOverlaps.length - 5}
+                          </span>
+                        )}
+                      </div>
                     ) : (
                       <span>Bekijk de 5-poorts beslisboom voor alle voorbeeldgemeenten en onderbouwing.</span>
                     )}

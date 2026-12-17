@@ -540,6 +540,7 @@ export function createMotieRadarRouter(ctx: ServerRouteContext): express.Router 
         return res.status(200).json({
           motion: {
             ...result.motion,
+            fullText: result.motion.full_text || null,
             proposers: safeParseJson(result.motion.proposers_json),
             votesSummary: safeParseJson(result.motion.votes_summary_json),
           },

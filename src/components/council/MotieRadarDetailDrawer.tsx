@@ -177,13 +177,14 @@ export const MotieRadarDetailDrawer: React.FC<MotieRadarDetailDrawerProps> = ({
       }
 
       if (data?.motion) {
+        const resolvedFullText = data.motion.fullText ?? data.motion.full_text ?? null;
         setMotions((prev) =>
           prev.map((m) =>
             m.id === motionId
               ? {
                   ...m,
-                  fullText: data.motion.fullText || m.fullText,
-                  fullTextAvailable: Boolean(data.fullTextAvailable || data.motion.fullText),
+                  fullText: resolvedFullText || m.fullText,
+                  fullTextAvailable: Boolean(data.fullTextAvailable || resolvedFullText),
                   proposers: data.motion.proposers || m.proposers,
                   votesSummary: data.motion.votesSummary || m.votesSummary,
                 }
