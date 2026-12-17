@@ -1674,3 +1674,6 @@ export async function pullAllPartnerDeelpuntDocuments(): Promise<{
 
   return { totalSynced, partnerResults };
 }
+
+export * from "./sharedMotionService.js";
+

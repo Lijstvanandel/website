@@ -12,7 +12,9 @@ export type BackgroundJobType =
   | "NOTUBIZ_OVERIJSSEL_SYNC"
   | "WATERSCHAP_SYNC"
   | "MISSING_FILES_REPAIR"
-  | "BULK_CLASSIFICATION";
+  | "BULK_CLASSIFICATION"
+  | "RAADKIJKER_BULK_SYNC"
+  | "RAADKIJKER_INCREMENTAL_SYNC";
 
 export type BackgroundJobStatus =
   | "queued"

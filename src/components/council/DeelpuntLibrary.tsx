@@ -47,6 +47,7 @@ interface PartnerStatus {
 interface Props {
   token: string | null;
   user: any;
+  embedded?: boolean;
 }
 
 const CATEGORY_OPTIONS: Array<{ id: "all" | DeelpuntCategory; label: string }> = [
@@ -87,7 +88,7 @@ function formatDateTime(iso?: string): string {
   });
 }
 
-export default function DeelpuntLibrary({ token, user }: Props) {
+export default function DeelpuntLibrary({ token, user, embedded = false }: Props) {
   const [documents, setDocuments] = useState<DeelpuntDocumentSummary[]>([]);
   const [partnerStatus, setPartnerStatus] = useState<PartnerStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -135,12 +136,12 @@ export default function DeelpuntLibrary({ token, user }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch("/api/deelpunt/documents", {
+      const res = await fetch("/api/gedeelde-omgeving/documents", {
         headers: authHeaders,
         credentials: "include",
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Kon Deelpunt-bibliotheek niet laden.");
+      if (!res.ok) throw new Error(data.error || "Kon documentbibliotheek van de Gedeelde omgeving niet laden.");
       setDocuments(Array.isArray(data.documents) ? data.documents : []);
       if (data.partnerStatus) setPartnerStatus(data.partnerStatus);
     } catch (err: any) {
@@ -159,7 +160,7 @@ export default function DeelpuntLibrary({ token, user }: Props) {
     setSyncFeedback(null);
     setError(null);
     try {
-      const res = await fetch("/api/deelpunt/partners/sync", {
+      const res = await fetch("/api/gedeelde-omgeving/partners/sync", {
         method: "POST",
         headers: authHeaders,
         credentials: "include",
@@ -189,7 +190,7 @@ export default function DeelpuntLibrary({ token, user }: Props) {
       fd.append("category", uploadCategory);
       fd.append("shareWithPartners", String(uploadShareWithPartners));
 
-      const res = await fetch("/api/deelpunt/documents/upload", {
+      const res = await fetch("/api/gedeelde-omgeving/documents/upload", {
         method: "POST",
         headers: authHeaders,
         credentials: "include",
@@ -218,7 +219,7 @@ export default function DeelpuntLibrary({ token, user }: Props) {
     setCreating(true);
     setError(null);
     try {
-      const res = await fetch("/api/deelpunt/documents/create", {
+      const res = await fetch("/api/gedeelde-omgeving/documents/create", {
         method: "POST",
         headers: { ...authHeaders, "Content-Type": "application/json" },
         credentials: "include",
@@ -249,7 +250,7 @@ export default function DeelpuntLibrary({ token, user }: Props) {
     e.stopPropagation();
     setError(null);
     try {
-      const res = await fetch(`/api/deelpunt/documents/${encodeURIComponent(doc.docUid)}`, {
+      const res = await fetch(`/api/gedeelde-omgeving/documents/${encodeURIComponent(doc.docUid)}`, {
         method: "DELETE",
         headers: authHeaders,
         credentials: "include",
@@ -336,9 +337,11 @@ export default function DeelpuntLibrary({ token, user }: Props) {
                 </>
               )}
             </div>
-            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-              Deelpunt
-            </h2>
+            {!embedded && (
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                Gedeelde omgeving
+              </h2>
+            )}
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
               Deel moties, amendementen, onderzoeken en stukken tussen gekoppelde fracties, bekijk .docx en .pdf direct in de viewer en werk live samen met versiebeheer en commentaar.
             </p>
@@ -469,7 +472,7 @@ export default function DeelpuntLibrary({ token, user }: Props) {
             <FolderOpen className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto" />
             <div className="space-y-1">
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                {documents.length === 0 ? "Nog geen documenten in het Deelpunt" : "Geen documenten voor deze selectie"}
+                {documents.length === 0 ? "Nog geen documenten in de Gedeelde omgeving" : "Geen documenten voor deze selectie"}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                 Upload een motie, amendement of onderzoek (.docx of .pdf) of start direct een gezamenlijk document om samen te werken.
@@ -603,7 +606,7 @@ export default function DeelpuntLibrary({ token, user }: Props) {
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                Document uploaden naar Deelpunt
+                Document uploaden naar Gedeelde omgeving
               </h3>
               <button
                 type="button"

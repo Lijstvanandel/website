@@ -201,7 +201,7 @@ export default function DeelpuntDocumentWorkspace({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/deelpunt/documents/${encodeURIComponent(docUid)}`, {
+      const res = await fetch(`/api/gedeelde-omgeving/documents/${encodeURIComponent(docUid)}`, {
         headers: authHeaders,
         credentials: "include",
       });
@@ -249,7 +249,7 @@ export default function DeelpuntDocumentWorkspace({
     setPdfViewFallbackText(false);
 
     const vQuery = previewVersion !== null ? `?version=${previewVersion}` : "";
-    fetch(`/api/deelpunt/documents/${encodeURIComponent(doc.docUid)}/file${vQuery}`, {
+    fetch(`/api/gedeelde-omgeving/documents/${encodeURIComponent(doc.docUid)}/file${vQuery}`, {
       headers: authHeaders,
       credentials: "include",
     })
@@ -295,7 +295,7 @@ export default function DeelpuntDocumentWorkspace({
     const connect = () => {
       if (closedByUnmount) return;
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws/deelpunt`);
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws/gedeelde-omgeving`);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -522,7 +522,7 @@ export default function DeelpuntDocumentWorkspace({
     setError(null);
     try {
       const htmlToSave = editorRef.current ? editorRef.current.innerHTML : latestHtmlRef.current || doc.contentHtml;
-      const res = await fetch(`/api/deelpunt/documents/${encodeURIComponent(doc.docUid)}/versions`, {
+      const res = await fetch(`/api/gedeelde-omgeving/documents/${encodeURIComponent(doc.docUid)}/versions`, {
         method: "POST",
         headers: { ...authHeaders, "Content-Type": "application/json" },
         credentials: "include",
@@ -559,7 +559,7 @@ export default function DeelpuntDocumentWorkspace({
       const fd = new FormData();
       fd.append("file", newVersionFile);
       if (newVersionSummary.trim()) fd.append("changeSummary", newVersionSummary.trim());
-      const res = await fetch(`/api/deelpunt/documents/${encodeURIComponent(doc.docUid)}/versions/upload`, {
+      const res = await fetch(`/api/gedeelde-omgeving/documents/${encodeURIComponent(doc.docUid)}/versions/upload`, {
         method: "POST",
         headers: authHeaders,
         credentials: "include",
@@ -591,7 +591,7 @@ export default function DeelpuntDocumentWorkspace({
     setError(null);
     try {
       const res = await fetch(
-        `/api/deelpunt/documents/${encodeURIComponent(doc.docUid)}/versions/${versionNumber}/restore`,
+        `/api/gedeelde-omgeving/documents/${encodeURIComponent(doc.docUid)}/versions/${versionNumber}/restore`,
         {
           method: "POST",
           headers: authHeaders,
@@ -622,7 +622,7 @@ export default function DeelpuntDocumentWorkspace({
     if (format) params.set("format", format);
     if (versionNumber !== undefined) params.set("version", String(versionNumber));
     try {
-      const res = await fetch(`/api/deelpunt/documents/${encodeURIComponent(doc.docUid)}/file?${params.toString()}`, {
+      const res = await fetch(`/api/gedeelde-omgeving/documents/${encodeURIComponent(doc.docUid)}/file?${params.toString()}`, {
         headers: authHeaders,
         credentials: "include",
       });
@@ -648,7 +648,7 @@ export default function DeelpuntDocumentWorkspace({
     setSubmittingComment(true);
     setError(null);
     try {
-      const res = await fetch(`/api/deelpunt/documents/${encodeURIComponent(doc.docUid)}/comments`, {
+      const res = await fetch(`/api/gedeelde-omgeving/documents/${encodeURIComponent(doc.docUid)}/comments`, {
         method: "POST",
         headers: { ...authHeaders, "Content-Type": "application/json" },
         credentials: "include",
@@ -680,7 +680,7 @@ export default function DeelpuntDocumentWorkspace({
     if (!doc) return;
     try {
       const res = await fetch(
-        `/api/deelpunt/documents/${encodeURIComponent(doc.docUid)}/comments/${encodeURIComponent(commentId)}`,
+        `/api/gedeelde-omgeving/documents/${encodeURIComponent(doc.docUid)}/comments/${encodeURIComponent(commentId)}`,
         {
           method: "DELETE",
           headers: authHeaders,
@@ -741,7 +741,7 @@ export default function DeelpuntDocumentWorkspace({
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                Deelpunt bibliotheek
+                Gedeelde omgeving · Documenten
               </button>
               <span className="text-slate-300 dark:text-slate-700">/</span>
               <span className="text-xs font-medium text-slate-500 dark:text-slate-400">

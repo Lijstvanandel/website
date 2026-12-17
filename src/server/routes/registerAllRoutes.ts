@@ -31,6 +31,7 @@ import { createCouncilArchiveAuditRouter } from "./councilArchiveAuditRoutes.js"
 import { createPartySettingsRouter } from "./partySettingsRoutes.js";
 import { createNotubizClipsRouter } from "./notubizClipsRoutes.js";
 import { createDeelpuntRouter } from "./deelpuntRoutes.js";
+import { createMotieRadarRouter } from "./motieRadarRoutes.js";
 
 /**
  * Mounts all 18 modular domain routers onto the Express application in deterministic
@@ -183,4 +184,7 @@ export function registerAllDomainRoutes(
 
   // 21. Deelpunt: Cross-Municipality SharePoint Document Library & Federation Sync
   app.use(createDeelpuntRouter(ctx));
+
+  // 22. Motie-Radar: RaadKijker Open Data Streaming Sync & On-Demand Motion Cache
+  app.use(createMotieRadarRouter(ctx));
 }

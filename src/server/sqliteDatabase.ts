@@ -90,6 +90,209 @@ const TABLE_DEFINITIONS: { [table: string]: string } = {
   kv_store: "CREATE TABLE IF NOT EXISTS kv_store (key TEXT PRIMARY KEY, value TEXT)",
 };
 
+// Dedicated relational tables & indexes for Motie-Radar (RaadKijker open data pipeline)
+export const RAADKIJKER_SCHEMA_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS rk_sync_runs (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    progress_stage TEXT,
+    stats_json TEXT,
+    last_modified_since TEXT,
+    error_message TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS rk_municipalities (
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    slug TEXT,
+    province TEXT,
+    population INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS rk_motions (
+    id TEXT PRIMARY KEY,
+    municipality_code TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary_text TEXT,
+    type TEXT,
+    result TEXT,
+    meeting_date TEXT,
+    party TEXT,
+    full_text TEXT,
+    proposers_json TEXT,
+    votes_summary_json TEXT,
+    source_url TEXT,
+    fetched_full_at TEXT,
+    raw_updated_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS rk_local_docs (
+    id TEXT PRIMARY KEY,
+    municipality_code TEXT NOT NULL,
+    title TEXT NOT NULL,
+    type TEXT,
+    meeting_date TEXT,
+    source_url TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS rk_radar_clusters (
+    id TEXT PRIMARY KEY,
+    canonical_title TEXT NOT NULL,
+    theme_category TEXT,
+    direction_status TEXT,
+    matched_standpunten_json TEXT,
+    local_party_overlaps_json TEXT,
+    municipality_count INTEGER DEFAULT 0,
+    avg_support_pct REAL DEFAULT 0,
+    cross_party_breadth_score REAL DEFAULT 0,
+    rural_relevance_score REAL DEFAULT 0,
+    program_match_score REAL DEFAULT 0,
+    total_score REAL DEFAULT 0,
+    steenwijkerland_status TEXT,
+    steenwijkerland_matches_json TEXT,
+    decision_trace_json TEXT,
+    representative_motion_id TEXT,
+    motion_ids_json TEXT,
+    computed_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS rk_radar_config (
+    id INTEGER PRIMARY KEY DEFAULT 1,
+    config_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  "CREATE INDEX IF NOT EXISTS idx_rk_sync_runs_status_started ON rk_sync_runs(status, started_at DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_sync_runs_type_finished ON rk_sync_runs(type, status, finished_at DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_municipalities_slug ON rk_municipalities(slug)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_municipalities_name ON rk_municipalities(name)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_motions_municipality_date ON rk_motions(municipality_code, meeting_date DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_motions_type_result_date ON rk_motions(type, result, meeting_date DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_motions_meeting_date ON rk_motions(meeting_date DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_local_docs_municipality_date ON rk_local_docs(municipality_code, meeting_date DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_radar_clusters_score ON rk_radar_clusters(total_score DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_radar_clusters_status ON rk_radar_clusters(steenwijkerland_status)",
+];
+
+/**
+ * Idempotently creates all Motie-Radar / RaadKijker relational tables & indexes.
+ * Safe to invoke on both the production SQLite database and isolated test instances.
+ */
+export function ensureRaadkijkerSchema(targetDb?: any): void {
+  const db = targetDb || sqliteDb;
+  if (!db) return;
+  for (const stmt of RAADKIJKER_SCHEMA_STATEMENTS) {
+    db.run(stmt);
+  }
+}
+
+export const SHARED_MOTION_SCHEMA_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS shared_motion_discussions (
+    id TEXT PRIMARY KEY,
+    source_cluster_id TEXT,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'nieuw_uit_radar',
+    origin_summary_json TEXT,
+    draft_constaterende TEXT NOT NULL DEFAULT '',
+    draft_overwegende TEXT NOT NULL DEFAULT '',
+    draft_verzoekt TEXT NOT NULL DEFAULT '',
+    draft_toelichting TEXT NOT NULL DEFAULT '',
+    shared_with_partners_json TEXT NOT NULL DEFAULT '[]',
+    created_by_user_id TEXT NOT NULL,
+    created_by_party TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS shared_motion_polls (
+    id TEXT PRIMARY KEY,
+    discussion_id TEXT NOT NULL,
+    party_id TEXT NOT NULL,
+    party_name TEXT NOT NULL,
+    stance TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    updated_by_user_id TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(discussion_id, party_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS shared_motion_comments (
+    id TEXT PRIMARY KEY,
+    discussion_id TEXT NOT NULL,
+    section TEXT NOT NULL DEFAULT 'algemeen',
+    author_user_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    author_party TEXT NOT NULL,
+    body TEXT NOT NULL,
+    resolved INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS shared_motion_revisions (
+    id TEXT PRIMARY KEY,
+    discussion_id TEXT NOT NULL,
+    editor_user_id TEXT NOT NULL,
+    editor_name TEXT NOT NULL,
+    editor_party TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    change_summary TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  )`,
+  "CREATE INDEX IF NOT EXISTS idx_shared_motion_discussions_updated ON shared_motion_discussions(updated_at DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_shared_motion_discussions_status ON shared_motion_discussions(status)",
+  "CREATE INDEX IF NOT EXISTS idx_shared_motion_polls_discussion ON shared_motion_polls(discussion_id)",
+  "CREATE INDEX IF NOT EXISTS idx_shared_motion_comments_discussion ON shared_motion_comments(discussion_id, created_at ASC)",
+  "CREATE INDEX IF NOT EXISTS idx_shared_motion_revisions_discussion ON shared_motion_revisions(discussion_id, created_at DESC)",
+];
+
+/**
+ * Idempotently creates all Gedeelde omgeving / Motie-overleg relational tables & indexes.
+ * Safe to invoke on both the production SQLite database and isolated test instances.
+ */
+export function ensureSharedMotionSchema(targetDb?: any): void {
+  const db = targetDb || sqliteDb;
+  if (!db) return;
+  for (const stmt of SHARED_MOTION_SCHEMA_STATEMENTS) {
+    db.run(stmt);
+  }
+}
+
+/**
+ * Marks any RaadKijker sync runs stuck in 'running' for longer than maxAgeMinutes (default 30)
+ * as 'failed' so a server crash or PM2 restart never permanently blocks future syncs.
+ */
+export function recoverStaleRaadkijkerSyncRuns(
+  targetDb?: any,
+  maxAgeMinutes = 30,
+  nowMs: number = Date.now()
+): number {
+  const db = targetDb || sqliteDb;
+  if (!db) return 0;
+  try {
+    const cutoffIso = new Date(nowMs - Math.max(1, maxAgeMinutes) * 60 * 1000).toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+    const staleRows = db.exec(
+      "SELECT id FROM rk_sync_runs WHERE status = 'running' AND started_at < ?",
+      [cutoffIso]
+    );
+    const ids: string[] =
+      staleRows.length > 0 && Array.isArray(staleRows[0].values)
+        ? staleRows[0].values.map((r: any[]) => String(r[0]))
+        : [];
+    if (ids.length === 0) return 0;
+
+    db.run(
+      "UPDATE rk_sync_runs SET status = 'failed', finished_at = ?, error_message = COALESCE(error_message, ?) WHERE status = 'running' AND started_at < ?",
+      [
+        nowIso,
+        `Afgebroken: synchronisatie stond langer dan ${maxAgeMinutes} minuten op actief (mogelijke serverherstart).`,
+        cutoffIso,
+      ]
+    );
+    if (!targetDb || targetDb === sqliteDb) {
+      schedulePersist();
+    }
+    return ids.length;
+  } catch (err) {
+    console.warn("[SQLITE] Kon verlopen rk_sync_runs niet herstellen:", err);
+    return 0;
+  }
+}
+
 /**
  * Initialize SQLite database engine with atomic persistence & schema migration
  */
@@ -119,6 +322,12 @@ export async function initDatabase() {
 
   for (const table of Object.keys(TABLE_DEFINITIONS)) {
     sqliteDb.run(TABLE_DEFINITIONS[table]);
+  }
+  ensureRaadkijkerSchema(sqliteDb);
+  ensureSharedMotionSchema(sqliteDb);
+  const recoveredRuns = recoverStaleRaadkijkerSyncRuns(sqliteDb, 30);
+  if (recoveredRuns > 0) {
+    console.warn(`[SQLITE] ${recoveredRuns} vastgelopen RaadKijker sync-run(s) automatisch op 'failed' gezet.`);
   }
 
   // Migrate legacy customDossiers from kv_store if customDossiers table is empty

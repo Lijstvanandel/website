@@ -125,4 +125,51 @@ export async function logNavbarSearch(params: {
   }
 }
 
+/**
+ * Helper to record a Motie-Radar inspection/action event to the council audit log
+ */
+export async function logMotieRadarAction(params: {
+  action: string;
+  clusterId?: string;
+  motionId?: string;
+  query?: string;
+  metadata?: Record<string, unknown>;
+}) {
+  const cleanAction = String(params.action || "").trim();
+  if (!cleanAction) return;
+
+  const token =
+    localStorage.getItem("auth_token") ||
+    sessionStorage.getItem("auth_token") ||
+    localStorage.getItem("token") ||
+    sessionStorage.getItem("token");
+
+  try {
+    fetch("/api/council/audit/search", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        query: params.query || `motie-radar:${cleanAction}`,
+        totalHits: 1,
+        tookMs: 0,
+        filters: {
+          source: "motie_radar",
+          action: cleanAction,
+          ...(params.clusterId ? { clusterId: params.clusterId } : {}),
+          ...(params.motionId ? { motionId: params.motionId } : {}),
+          ...(params.metadata || {}),
+        },
+      }),
+    }).catch(() => {
+      // Fire-and-forget background audit
+    });
+  } catch {
+    // Ignore network failure
+  }
+}
+
+
 

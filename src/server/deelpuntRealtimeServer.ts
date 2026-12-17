@@ -6,10 +6,18 @@ import { parseCookieHeader, SESSION_COOKIE_NAME } from "./middleware/authMiddlew
 import { getOwnSiteIdentity } from "./partnerFederation.js";
 import {
   applyLiveDeelpuntContentPatch,
+  canActorAccessMotionDiscussion,
   getDeelpuntDocument,
+  getRawSharedMotionDiscussion,
+  getSharedMotionDiscussionForActor,
   pushDeelpuntChangeToPartners,
   registerDeelpuntRealtimeNotifier,
+  registerSharedMotionRealtimeNotifier,
+  resolveSharedMotionActorFromUser,
+  sanitizeDiscussionForActor,
   type DeelpuntSyncEvent,
+  type SharedMotionActor,
+  type SharedMotionRealtimeEvent,
 } from "./deelpuntService.js";
 
 const ALLOWED_COUNCIL_ROLES = new Set([
@@ -38,7 +46,10 @@ interface AuthedUserInfo {
   id: string;
   name: string;
   role: string;
+  partyId: string;
   partyName: string;
+  isInternal: boolean;
+  isAdmin: boolean;
   color: string;
 }
 
@@ -47,6 +58,7 @@ interface DeelpuntWsClient {
   clientId: string;
   user: AuthedUserInfo | null;
   docUid: string | null;
+  motionDiscussionId: string | null;
   mode: "viewing" | "editing";
   joinedAt: string;
   authTimer?: ReturnType<typeof setTimeout>;
@@ -63,6 +75,17 @@ function pickUserColor(userId: string): string {
     hash = (hash * 31 + userId.charCodeAt(i)) >>> 0;
   }
   return PRESENCE_PALETTE[hash % PRESENCE_PALETTE.length];
+}
+
+function toSharedMotionActor(user: AuthedUserInfo): SharedMotionActor {
+  return {
+    userId: user.id,
+    name: user.name,
+    partyId: user.partyId,
+    partyName: user.partyName,
+    isInternal: user.isInternal,
+    isAdmin: user.isAdmin,
+  };
 }
 
 function verifyCouncilToken(
@@ -93,15 +116,18 @@ function verifyCouncilToken(
     if (!ALLOWED_COUNCIL_ROLES.has(String(user.role || "").toLowerCase().trim())) {
       return { ok: false, code: 4403, reason: "Alleen toegankelijk voor raadsleden, fractieleden of bestuur" };
     }
-    const own = getOwnSiteIdentity();
+    const actor = resolveSharedMotionActorFromUser(user);
     return {
       ok: true,
       user: {
-        id: String(user.id),
-        name: String(user.name || user.username || "Raadslid"),
+        id: actor.userId,
+        name: actor.name,
         role: String(user.role),
-        partyName: own.siteName,
-        color: pickUserColor(String(user.id)),
+        partyId: actor.partyId,
+        partyName: actor.partyName,
+        isInternal: actor.isInternal,
+        isAdmin: actor.isAdmin,
+        color: pickUserColor(actor.userId),
       },
     };
   } catch {
@@ -125,6 +151,7 @@ export function attachDeelpuntWebSocketServer(
 ): { wss: WebSocketServer; broadcastRoomEvent: (docUid: string, event: any) => void; close: () => void } {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 }); // 1 MB max WS frame
   const rooms = new Map<string, Set<DeelpuntWsClient>>();
+  const motionRooms = new Map<string, Set<DeelpuntWsClient>>();
   const partnerPushTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   const getRoomPresence = (docUid: string) => {
@@ -143,8 +170,33 @@ export function attachDeelpuntWebSocketServer(
       }));
   };
 
+  const getMotionRoomPresence = (discussionId: string) => {
+    const members = motionRooms.get(discussionId);
+    if (!members) return [];
+    return Array.from(members)
+      .filter((c) => c.user)
+      .map((c) => ({
+        clientId: c.clientId,
+        userId: c.user!.id,
+        name: c.user!.name,
+        partyId: c.user!.partyId,
+        partyName: c.user!.partyName,
+        color: c.user!.color,
+        joinedAt: c.joinedAt,
+      }));
+  };
+
   const broadcastToRoom = (docUid: string, payload: any, excludeClientId?: string) => {
     const members = rooms.get(docUid);
+    if (!members || members.size === 0) return;
+    for (const member of members) {
+      if (excludeClientId && member.clientId === excludeClientId) continue;
+      safeSend(member.ws, payload);
+    }
+  };
+
+  const broadcastToMotionRoom = (discussionId: string, payload: any, excludeClientId?: string) => {
+    const members = motionRooms.get(discussionId);
     if (!members || members.size === 0) return;
     for (const member of members) {
       if (excludeClientId && member.clientId === excludeClientId) continue;
@@ -171,6 +223,25 @@ export function attachDeelpuntWebSocketServer(
     }
   };
 
+  const leaveCurrentMotionRoom = (client: DeelpuntWsClient) => {
+    if (!client.motionDiscussionId) return;
+    const prevId = client.motionDiscussionId;
+    client.motionDiscussionId = null;
+    const set = motionRooms.get(prevId);
+    if (set) {
+      set.delete(client);
+      if (set.size === 0) {
+        motionRooms.delete(prevId);
+      } else {
+        broadcastToMotionRoom(prevId, {
+          type: "motion:presence",
+          discussionId: prevId,
+          participants: getMotionRoomPresence(prevId),
+        });
+      }
+    }
+  };
+
   const schedulePartnerLivePush = (docUid: string) => {
     const existing = partnerPushTimers.get(docUid);
     if (existing) clearTimeout(existing);
@@ -188,7 +259,7 @@ export function attachDeelpuntWebSocketServer(
     broadcastToRoom(docUid, event);
   };
 
-  // Wire REST & Partner Federation mutations straight into active WebSocket rooms
+  // Wire REST & Partner Federation document mutations straight into active WebSocket rooms
   registerDeelpuntRealtimeNotifier((event: DeelpuntSyncEvent) => {
     if (event.type === "doc:updated" && event.payload?.doc) {
       broadcastToRoom(event.docUid, {
@@ -229,6 +300,64 @@ export function attachDeelpuntWebSocketServer(
     }
   });
 
+  // Wire Shared Motion Discussion mutations strictly to authorized clients in that discussion room
+  registerSharedMotionRealtimeNotifier((event: SharedMotionRealtimeEvent) => {
+    const members = motionRooms.get(event.discussionId);
+    if (!members || members.size === 0) return;
+
+    const latestDiscussion = getRawSharedMotionDiscussion(event.discussionId);
+    if (!latestDiscussion) return;
+
+    for (const member of Array.from(members)) {
+      if (!member.user) continue;
+      const actor = toSharedMotionActor(member.user);
+
+      // Re-verify per-discussion authorization on every broadcast (handles partner removal immediately)
+      if (!canActorAccessMotionDiscussion(latestDiscussion, actor)) {
+        leaveCurrentMotionRoom(member);
+        safeSend(member.ws, {
+          type: "motion:access_revoked",
+          discussionId: event.discussionId,
+          error: "Toegang tot dit motie-overleg is ingetrokken.",
+        });
+        continue;
+      }
+
+      if (event.type === "motion:updated") {
+        safeSend(member.ws, {
+          type: "motion:updated",
+          discussionId: event.discussionId,
+          discussion: sanitizeDiscussionForActor(latestDiscussion, actor),
+          revision: event.payload?.revision || null,
+          editorName: event.payload?.editorName || null,
+          editorParty: event.payload?.editorParty || null,
+        });
+      } else if (event.type === "motion:poll_updated") {
+        safeSend(member.ws, {
+          type: "motion:poll_updated",
+          discussionId: event.discussionId,
+          poll: event.payload?.poll,
+          polls: event.payload?.polls,
+          pollSummary: event.payload?.pollSummary,
+        });
+      } else if (event.type === "motion:comment_added") {
+        safeSend(member.ws, {
+          type: "motion:comment_added",
+          discussionId: event.discussionId,
+          comment: event.payload?.comment,
+        });
+      } else if (event.type === "motion:comment_resolved") {
+        safeSend(member.ws, {
+          type: "motion:comment_resolved",
+          discussionId: event.discussionId,
+          commentId: event.payload?.commentId,
+          resolved: event.payload?.resolved,
+          comment: event.payload?.comment,
+        });
+      }
+    }
+  });
+
   const handleUpgrade = (req: http.IncomingMessage, socket: any, head: Buffer) => {
     let pathname = "";
     try {
@@ -237,7 +366,7 @@ export function attachDeelpuntWebSocketServer(
     } catch {
       return;
     }
-    if (pathname !== "/ws/deelpunt") {
+    if (pathname !== "/ws/deelpunt" && pathname !== "/ws/gedeelde-omgeving") {
       return; // Leave other upgrade paths (if any) untouched
     }
 
@@ -278,6 +407,7 @@ export function attachDeelpuntWebSocketServer(
       clientId: `ws_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`,
       user: initialUser,
       docUid: null,
+      motionDiscussionId: null,
       mode: "viewing",
       joinedAt: new Date().toISOString(),
     };
@@ -379,6 +509,50 @@ export function attachDeelpuntWebSocketServer(
         return;
       }
 
+      // 3b. Join shared motion discussion room (strict per-discussion authorization)
+      if (msg.type === "motion:join") {
+        const discussionId = String(msg.discussionId || "").trim();
+        if (!discussionId) return;
+        const actor = toSharedMotionActor(client.user);
+        const access = getSharedMotionDiscussionForActor(discussionId, actor);
+        if (!access.ok) {
+          safeSend(ws, {
+            type: "error",
+            code: access.status,
+            discussionId,
+            error: access.error,
+          });
+          return;
+        }
+
+        leaveCurrentMotionRoom(client);
+        client.motionDiscussionId = discussionId;
+        if (!motionRooms.has(discussionId)) {
+          motionRooms.set(discussionId, new Set());
+        }
+        motionRooms.get(discussionId)!.add(client);
+
+        safeSend(ws, {
+          type: "motion:state",
+          discussionId,
+          clientId: client.clientId,
+          discussion: access.discussion,
+          participants: getMotionRoomPresence(discussionId),
+        });
+
+        broadcastToMotionRoom(discussionId, {
+          type: "motion:presence",
+          discussionId,
+          participants: getMotionRoomPresence(discussionId),
+        });
+        return;
+      }
+
+      if (msg.type === "motion:leave") {
+        leaveCurrentMotionRoom(client);
+        return;
+      }
+
       // 4. Switch viewing / editing presence mode
       if (msg.type === "presence:mode" && client.docUid) {
         client.mode = msg.mode === "editing" ? "editing" : "viewing";
@@ -438,11 +612,13 @@ export function attachDeelpuntWebSocketServer(
     ws.on("close", () => {
       if (client.authTimer) clearTimeout(client.authTimer);
       leaveCurrentRoom(client);
+      leaveCurrentMotionRoom(client);
     });
 
     ws.on("error", () => {
       if (client.authTimer) clearTimeout(client.authTimer);
       leaveCurrentRoom(client);
+      leaveCurrentMotionRoom(client);
     });
   });
 
@@ -455,3 +631,4 @@ export function attachDeelpuntWebSocketServer(
 
   return { wss, broadcastRoomEvent, close };
 }
+

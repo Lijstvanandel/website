@@ -3,7 +3,8 @@ import { Navigate, Link, useSearchParams, useParams } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { usePartySettings } from "@/context/PartySettingsContext";
 import { DossierOverview } from "@/components/council/DossierOverview";
-import DeelpuntLibrary from "@/components/council/DeelpuntLibrary";
+import { SharedEnvironmentHub } from "@/components/council/SharedEnvironmentHub";
+import { MotieRadarPanel } from "@/components/council/MotieRadarPanel";
 import {
   FileText,
   Calendar,
@@ -50,6 +51,7 @@ import {
   ChevronUp,
   Users,
   Share2,
+  Radar,
 } from "lucide-react";
 import { safeLocalStorage, safeSessionStorage } from "@/lib/safeStorage";
 import { indexedDbStorage } from "@/lib/indexedDbStorage";
@@ -311,13 +313,15 @@ export default function Raadspaneel() {
 
   const initialDossierSlug = slug || searchParams.get("dossier") || null;
   const tabParam = searchParams.get("tab");
-  type PanelTabType = "dossiers" | "agenda" | "deelpunt" | "toezeggingen" | "vragenformulator" | "overijssel" | "waterschap" | "onderzoeken" | "approvals";
+  type PanelTabType = "dossiers" | "agenda" | "motie-radar" | "gedeelde-omgeving" | "toezeggingen" | "vragenformulator" | "overijssel" | "waterschap" | "onderzoeken" | "approvals";
 
   const activePanelTab: PanelTabType =
     tabParam === "approvals" && isKeyUserOrAdmin
       ? "approvals"
-      : tabParam === "deelpunt" && isCouncilOrAdmin
-      ? "deelpunt"
+      : tabParam === "motie-radar" && isCouncilOrAdmin
+      ? "motie-radar"
+      : (tabParam === "gedeelde-omgeving" || tabParam === "deelpunt") && isCouncilOrAdmin
+      ? "gedeelde-omgeving"
       : tabParam === "toezeggingen" && isCouncilOrAdmin
       ? "toezeggingen"
       : tabParam === "onderzoeken" && isCouncilOrAdmin
@@ -332,6 +336,11 @@ export default function Raadspaneel() {
       ? "agenda"
       : "dossiers";
 
+  const [selectedSharedMotionId, setSelectedSharedMotionId] = useState<string | null>(
+    () => searchParams.get("motion") || null
+  );
+  const [selectedRadarClusterId, setSelectedRadarClusterId] = useState<string | null>(null);
+
   const setActivePanelTab = (tab: PanelTabType) => {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
@@ -339,6 +348,9 @@ export default function Raadspaneel() {
       const currentTopic = searchParams.get("topic") || localStorage.getItem(`osl_last_selected_topic_id_${activeMunicipality}`) || localStorage.getItem(`lva_last_selected_topic_id_${activeMunicipality}`);
       if (tab === "agenda" && currentTopic) {
         next.set("topic", currentTopic);
+      }
+      if (tab !== "gedeelde-omgeving") {
+        next.delete("motion");
       }
       return next;
     }, { preventScrollReset: true });
@@ -2059,16 +2071,31 @@ export default function Raadspaneel() {
 
           {isCouncilOrAdmin && (
             <button
-              id="tab-btn-panel-deelpunt"
-              onClick={() => setActivePanelTab("deelpunt")}
+              id="tab-btn-panel-motie-radar"
+              onClick={() => setActivePanelTab("motie-radar")}
               className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
-                activePanelTab === "deelpunt"
+                activePanelTab === "motie-radar"
+                  ? "bg-accent text-accent-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground hover:bg-card border border-border/70"
+              }`}
+            >
+              <Radar className="w-4 h-4" />
+              Motie-Radar
+            </button>
+          )}
+
+          {isCouncilOrAdmin && (
+            <button
+              id="tab-btn-panel-gedeelde-omgeving"
+              onClick={() => setActivePanelTab("gedeelde-omgeving")}
+              className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
+                activePanelTab === "gedeelde-omgeving"
                   ? "bg-accent text-accent-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground hover:bg-card border border-border/70"
               }`}
             >
               <Share2 className="w-4 h-4" />
-              Deelpunt
+              Gedeelde omgeving
             </button>
           )}
 
@@ -2285,8 +2312,46 @@ export default function Raadspaneel() {
           </div>
         ) : activePanelTab === "dossiers" ? (
           <DossierOverview initialDossierSlug={initialDossierSlug} forcedMunicipality={activeMunicipality} />
-        ) : activePanelTab === "deelpunt" && isCouncilOrAdmin ? (
-          <DeelpuntLibrary token={token} user={user} />
+        ) : activePanelTab === "motie-radar" && isCouncilOrAdmin ? (
+          <MotieRadarPanel
+            token={token || undefined}
+            user={user}
+            initialClusterId={selectedRadarClusterId}
+            onClearInitialCluster={() => setSelectedRadarClusterId(null)}
+            onNavigateToSharedMotion={(motionId) => {
+              setSelectedSharedMotionId(motionId);
+              setSearchParams(
+                (prev) => {
+                  const next = new URLSearchParams(prev);
+                  next.set("tab", "gedeelde-omgeving");
+                  next.set("motion", motionId);
+                  return next;
+                },
+                { preventScrollReset: true }
+              );
+            }}
+          />
+        ) : activePanelTab === "gedeelde-omgeving" && isCouncilOrAdmin ? (
+          <SharedEnvironmentHub
+            token={token || ""}
+            user={user}
+            initialMotionId={selectedSharedMotionId}
+            onClearInitialMotion={() => {
+              setSelectedSharedMotionId(null);
+              setSearchParams(
+                (prev) => {
+                  const next = new URLSearchParams(prev);
+                  next.delete("motion");
+                  return next;
+                },
+                { preventScrollReset: true }
+              );
+            }}
+            onOpenRadarCluster={(clusterId) => {
+              setSelectedRadarClusterId(clusterId);
+              setActivePanelTab("motie-radar");
+            }}
+          />
         ) : activePanelTab === "toezeggingen" && isCouncilOrAdmin ? (
           <ToezeggingenManager
             municipality={activeMunicipality}

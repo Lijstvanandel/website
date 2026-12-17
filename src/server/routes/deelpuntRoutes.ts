@@ -1,30 +1,45 @@
+import crypto from "node:crypto";
 import express from "express";
 import fs from "fs";
 import path from "path";
 import multer from "multer";
 import type { ServerRouteContext } from "../serverContext.js";
 import { getOwnSiteIdentity, verifyFederationSignature } from "../partnerFederation.js";
+import { saveVaultItem } from "../vaultDatabase.js";
 import {
   addDeelpuntComment,
+  addSharedMotionComment,
+  applyIncomingFederatedMotionSync,
   applyIncomingPartnerDeelpuntSync,
   commitDeelpuntVersion,
   createBlankDeelpuntDocx,
   createDeelpuntDocumentFromUpload,
+  createSharedMotionDiscussion,
   deleteDeelpuntComment,
   deleteDeelpuntDocument,
   ensureDeelpuntStorageDir,
   ensureLocalBinaryForDocument,
+  exportSharedMotionText,
   generateDocxBufferFromHtml,
   generatePdfBufferFromHtml,
   getDeelpuntDocument,
   getDeelpuntPartnerStatus,
+  getSharedMotionDiscussionForActor,
   listDeelpuntDocuments,
+  listSharedMotionDiscussionsForActor,
+  listSharedMotionRevisions,
+  normalizePartySlug,
   pullAllPartnerDeelpuntDocuments,
   resolveDeelpuntFilePath,
+  resolveSharedMotionActorFromUser,
   restoreDeelpuntVersion,
+  setSharedMotionCommentResolved,
+  updateSharedMotionDiscussion,
   uploadNewDeelpuntVersion,
+  upsertSharedMotionPoll,
   type DeelpuntAuthor,
   type DeelpuntCategory,
+  type SharedMotionActor,
 } from "../deelpuntService.js";
 
 function getAuthorFromReq(req: any): DeelpuntAuthor {
@@ -51,6 +66,30 @@ function safeDownloadFilename(base: string, ext: ".docx" | ".pdf"): string {
     .slice(0, 100);
   const withoutExt = clean.replace(/\.(docx|pdf)$/i, "") || "document";
   return `${withoutExt}${ext}`;
+}
+
+function recordSharedWorkspaceAudit(
+  req: any,
+  action: string,
+  details: Record<string, unknown> = {}
+): void {
+  try {
+    const actor = resolveSharedMotionActorFromUser(req?.user || {});
+    saveVaultItem("auditLogs", {
+      id: `gomg-${crypto.randomUUID()}`,
+      type: "gedeelde_omgeving",
+      action,
+      actor: String(req?.user?.username || req?.user?.name || actor.name || "onbekend"),
+      actorId: String(req?.user?.id || actor.userId || ""),
+      actorParty: actor.partyId,
+      role: String(req?.user?.role || ""),
+      details,
+      ip: String(req?.ip || req?.socket?.remoteAddress || ""),
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn("[GEDEELDE-OMGEVING AUDIT WARN]:", err);
+  }
 }
 
 export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
@@ -110,7 +149,7 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
   };
 
   // ==========================================================================
-  // PARTNER FEDERATION ENDPOINTS (/api/federation/deelpunt/*)
+  // PARTNER FEDERATION ENDPOINTS (/api/federation/deelpunt/* & /api/federation/gedeelde-omgeving/*)
   // ==========================================================================
 
   router.get("/api/federation/deelpunt/documents", requireFederationAuth, (req: any, res: any) => {
@@ -163,11 +202,56 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     return res.json({ success: true, docUid: result.docUid });
   });
 
+  // Federated shared motion discussions (strict privacy boundary: isInternal = false, sourceClusterId = null)
+  router.get("/api/federation/gedeelde-omgeving/motions", requireFederationAuth, (req: any, res: any) => {
+    const own = getOwnSiteIdentity();
+    const senderId = String(req.headers["x-partner-id"] || "").trim();
+    const senderSlug = normalizePartySlug(senderId);
+    if (!senderSlug) {
+      return res.status(400).json({ error: "Ontbrekende X-Partner-Id header." });
+    }
+    const partnerActor: SharedMotionActor = {
+      userId: `federation:${senderSlug}`,
+      name: String(req.headers["x-partner-name"] || senderId),
+      partyId: senderSlug,
+      partyName: String(req.headers["x-partner-name"] || senderId),
+      isInternal: false,
+      isAdmin: false,
+    };
+    const motions = listSharedMotionDiscussionsForActor(partnerActor);
+    return res.json({
+      site: {
+        id: own.siteId,
+        name: own.siteName,
+        baseUrl: own.baseUrl || ctx.resolveRequestOrigin(req),
+      },
+      motions,
+    });
+  });
+
+  router.post("/api/federation/gedeelde-omgeving/motions/sync", requireFederationAuth, (req: any, res: any) => {
+    const senderSiteId = String(req.headers["x-partner-id"] || "").trim();
+    if (!senderSiteId) {
+      return res.status(400).json({ error: "Ontbrekende X-Partner-Id header." });
+    }
+    const result = applyIncomingFederatedMotionSync(req.body || {}, senderSiteId);
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error || "Ongeldige motie-overleg synchronisatie-payload." });
+    }
+    return res.json({ success: true, discussionId: result.discussionId });
+  });
+
   // ==========================================================================
-  // COUNCIL / BOARD DEELPUNT LIBRARY API (/api/deelpunt/*)
+  // SHARED WORKSPACE SUB-ROUTER
+  // Mounted under BOTH /api/deelpunt/* (100% backward compatible)
+  // AND /api/gedeelde-omgeving/* (clean alias)
   // ==========================================================================
 
-  router.get("/api/deelpunt/documents", requireAuth, requireCouncilOrAdmin, (_req: any, res: any) => {
+  const workspaceRouter = express.Router();
+
+  // --- EXISTING DOCUMENT LIBRARY ROUTES ---
+
+  workspaceRouter.get("/documents", requireAuth, requireCouncilOrAdmin, (_req: any, res: any) => {
     const docs = listDeelpuntDocuments().map((d) => ({
       docUid: d.docUid,
       title: d.title,
@@ -197,11 +281,11 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     });
   });
 
-  router.get("/api/deelpunt/partners/status", requireAuth, requireCouncilOrAdmin, (_req: any, res: any) => {
+  workspaceRouter.get("/partners/status", requireAuth, requireCouncilOrAdmin, (_req: any, res: any) => {
     res.json(getDeelpuntPartnerStatus());
   });
 
-  router.post("/api/deelpunt/partners/sync", requireAuth, requireCouncilOrAdmin, async (_req: any, res: any) => {
+  workspaceRouter.post("/partners/sync", requireAuth, requireCouncilOrAdmin, async (_req: any, res: any) => {
     try {
       const result = await pullAllPartnerDeelpuntDocuments();
       res.json({
@@ -214,7 +298,7 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     }
   });
 
-  router.get("/api/deelpunt/documents/:docUid", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
+  workspaceRouter.get("/documents/:docUid", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
     const doc = getDeelpuntDocument(req.params.docUid);
     if (!doc) {
       return res.status(404).json({ error: "Document niet gevonden." });
@@ -222,8 +306,8 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     res.json({ document: doc });
   });
 
-  router.post(
-    "/api/deelpunt/documents/upload",
+  workspaceRouter.post(
+    "/documents/upload",
     requireAuth,
     requireCouncilOrAdmin,
     handleUploadMiddleware,
@@ -248,7 +332,7 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     }
   );
 
-  router.post("/api/deelpunt/documents/create", requireAuth, requireCouncilOrAdmin, async (req: any, res: any) => {
+  workspaceRouter.post("/documents/create", requireAuth, requireCouncilOrAdmin, async (req: any, res: any) => {
     try {
       const doc = await createBlankDeelpuntDocx({
         title: req.body?.title,
@@ -264,8 +348,8 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     }
   });
 
-  router.post(
-    "/api/deelpunt/documents/:docUid/versions",
+  workspaceRouter.post(
+    "/documents/:docUid/versions",
     requireAuth,
     requireCouncilOrAdmin,
     async (req: any, res: any) => {
@@ -288,8 +372,8 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     }
   );
 
-  router.post(
-    "/api/deelpunt/documents/:docUid/versions/upload",
+  workspaceRouter.post(
+    "/documents/:docUid/versions/upload",
     requireAuth,
     requireCouncilOrAdmin,
     handleUploadMiddleware,
@@ -313,8 +397,8 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     }
   );
 
-  router.post(
-    "/api/deelpunt/documents/:docUid/versions/:versionNumber/restore",
+  workspaceRouter.post(
+    "/documents/:docUid/versions/:versionNumber/restore",
     requireAuth,
     requireCouncilOrAdmin,
     async (req: any, res: any) => {
@@ -337,8 +421,8 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
   );
 
   // Serve original binary inline (for PDF viewer) or as download, or on-the-fly export to .docx/.pdf
-  router.get(
-    "/api/deelpunt/documents/:docUid/file",
+  workspaceRouter.get(
+    "/documents/:docUid/file",
     requireAuth,
     requireCouncilOrAdmin,
     async (req: any, res: any) => {
@@ -434,8 +518,8 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     }
   );
 
-  router.post(
-    "/api/deelpunt/documents/:docUid/comments",
+  workspaceRouter.post(
+    "/documents/:docUid/comments",
     requireAuth,
     requireCouncilOrAdmin,
     (req: any, res: any) => {
@@ -454,8 +538,8 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     }
   );
 
-  router.delete(
-    "/api/deelpunt/documents/:docUid/comments/:commentId",
+  workspaceRouter.delete(
+    "/documents/:docUid/comments/:commentId",
     requireAuth,
     requireCouncilOrAdmin,
     (req: any, res: any) => {
@@ -470,8 +554,8 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     }
   );
 
-  router.delete(
-    "/api/deelpunt/documents/:docUid",
+  workspaceRouter.delete(
+    "/documents/:docUid",
     requireAuth,
     requireCouncilOrAdmin,
     (req: any, res: any) => {
@@ -486,5 +570,216 @@ export function createDeelpuntRouter(ctx: ServerRouteContext): express.Router {
     }
   );
 
+  // --- PARTNERFRACTIE MOTIE-OVERLEG ROUTES ---
+
+  workspaceRouter.get("/motions", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
+    try {
+      const actor = resolveSharedMotionActorFromUser(req.user);
+      const motions = listSharedMotionDiscussionsForActor(actor, {
+        status: req.query?.status ? String(req.query.status) : undefined,
+        q: req.query?.q ? String(req.query.q) : undefined,
+      });
+      return res.json({
+        motions,
+        actor: {
+          partyId: actor.partyId,
+          partyName: actor.partyName,
+          isInternal: actor.isInternal,
+        },
+        partnerStatus: getDeelpuntPartnerStatus(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Ophalen van motie-overleggen mislukt." });
+    }
+  });
+
+  workspaceRouter.post("/motions", requireAuth, requireCouncilOrAdmin, async (req: any, res: any) => {
+    try {
+      const actor = resolveSharedMotionActorFromUser(req.user);
+      const discussion = await createSharedMotionDiscussion(
+        {
+          sourceClusterId: req.body?.sourceClusterId ?? null,
+          title: req.body?.title,
+          status: req.body?.status,
+          partnerIds: Array.isArray(req.body?.partnerIds) ? req.body.partnerIds : [],
+          draftConstaterende: req.body?.draftConstaterende,
+          draftOverwegende: req.body?.draftOverwegende,
+          draftVerzoekt: req.body?.draftVerzoekt,
+          draftToelichting: req.body?.draftToelichting,
+        },
+        actor
+      );
+      recordSharedWorkspaceAudit(req, "motion_created", {
+        discussionId: discussion.id,
+        title: discussion.title,
+        status: discussion.status,
+        fromRadar: Boolean(req.body?.sourceClusterId),
+        sharedWithPartners: discussion.sharedWithPartners.map((p) => p.partnerId),
+      });
+      return res.status(201).json({ motion: discussion });
+    } catch (err: any) {
+      const msg = err?.message || "Starten van motie-overleg mislukt.";
+      const status = msg.includes("Alleen interne") ? 403 : msg.includes("niet gevonden") ? 404 : 400;
+      return res.status(status).json({ error: msg });
+    }
+  });
+
+  workspaceRouter.get("/motions/:id", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
+    const actor = resolveSharedMotionActorFromUser(req.user);
+    const result = getSharedMotionDiscussionForActor(req.params.id, actor);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({ motion: result.discussion });
+  });
+
+  workspaceRouter.patch("/motions/:id", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
+    const actor = resolveSharedMotionActorFromUser(req.user);
+    const result = updateSharedMotionDiscussion(
+      req.params.id,
+      {
+        title: req.body?.title,
+        status: req.body?.status,
+        draftConstaterende: req.body?.draftConstaterende,
+        draftOverwegende: req.body?.draftOverwegende,
+        draftVerzoekt: req.body?.draftVerzoekt,
+        draftToelichting: req.body?.draftToelichting,
+        partnerIds: req.body?.partnerIds,
+        changeSummary: req.body?.changeSummary,
+      },
+      actor
+    );
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+
+    if (result.previousStatus !== result.discussion.status) {
+      recordSharedWorkspaceAudit(req, "motion_status_changed", {
+        discussionId: result.discussion.id,
+        fromStatus: result.previousStatus,
+        toStatus: result.discussion.status,
+      });
+    }
+    if (result.partnersChanged) {
+      recordSharedWorkspaceAudit(req, "motion_partners_updated", {
+        discussionId: result.discussion.id,
+        sharedWithPartners: result.discussion.sharedWithPartners.map((p) => p.partnerId),
+      });
+    }
+    if (result.previousStatus === result.discussion.status && !result.partnersChanged) {
+      recordSharedWorkspaceAudit(req, "motion_updated", {
+        discussionId: result.discussion.id,
+        revisionId: result.revision.id,
+        changeSummary: result.revision.changeSummary,
+      });
+    }
+
+    return res.json({ motion: result.discussion, revision: result.revision });
+  });
+
+  workspaceRouter.get("/motions/:id/revisions", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
+    const actor = resolveSharedMotionActorFromUser(req.user);
+    const result = listSharedMotionRevisions(req.params.id, actor);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json({ revisions: result.revisions });
+  });
+
+  workspaceRouter.get("/motions/:id/export", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
+    const actor = resolveSharedMotionActorFromUser(req.user);
+    const access = getSharedMotionDiscussionForActor(req.params.id, actor);
+    if (!access.ok) {
+      return res.status(access.status).json({ error: access.error });
+    }
+    const rawFormat = String(req.query?.format || "markdown").toLowerCase().trim();
+    const format: "markdown" | "txt" = rawFormat === "txt" ? "txt" : "markdown";
+    const exported = exportSharedMotionText(access.discussion, format);
+    res.setHeader("Content-Type", exported.contentType);
+    res.setHeader("Content-Disposition", `attachment; filename="${exported.filename}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-store");
+    return res.send(exported.content);
+  });
+
+  workspaceRouter.put("/motions/:id/poll", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
+    const actor = resolveSharedMotionActorFromUser(req.user);
+    const result = upsertSharedMotionPoll(
+      req.params.id,
+      {
+        partyId: req.body?.partyId,
+        partyName: req.body?.partyName,
+        stance: req.body?.stance,
+        note: req.body?.note,
+      },
+      actor
+    );
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    recordSharedWorkspaceAudit(req, "motion_poll_updated", {
+      discussionId: req.params.id,
+      partyId: result.poll.partyId,
+      partyName: result.poll.partyName,
+      stance: result.poll.stance,
+    });
+    return res.json({
+      poll: result.poll,
+      polls: result.polls,
+      pollSummary: result.pollSummary,
+    });
+  });
+
+  workspaceRouter.post("/motions/:id/comments", requireAuth, requireCouncilOrAdmin, (req: any, res: any) => {
+    const actor = resolveSharedMotionActorFromUser(req.user);
+    const result = addSharedMotionComment(
+      req.params.id,
+      {
+        section: req.body?.section,
+        body: req.body?.body,
+      },
+      actor
+    );
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    recordSharedWorkspaceAudit(req, "motion_comment_added", {
+      discussionId: req.params.id,
+      commentId: result.comment.id,
+      section: result.comment.section,
+    });
+    return res.status(201).json({ comment: result.comment });
+  });
+
+  workspaceRouter.patch(
+    "/motions/:id/comments/:commentId",
+    requireAuth,
+    requireCouncilOrAdmin,
+    (req: any, res: any) => {
+      const actor = resolveSharedMotionActorFromUser(req.user);
+      const resolved = Boolean(req.body?.resolved);
+      const result = setSharedMotionCommentResolved(
+        req.params.id,
+        req.params.commentId,
+        resolved,
+        actor
+      );
+      if (!result.ok) {
+        return res.status(result.status).json({ error: result.error });
+      }
+      recordSharedWorkspaceAudit(req, "motion_comment_resolved", {
+        discussionId: req.params.id,
+        commentId: result.comment.id,
+        resolved: result.comment.resolved,
+      });
+      return res.json({ comment: result.comment });
+    }
+  );
+
+  // Mount workspaceRouter on BOTH /api/deelpunt (legacy/compatible) and /api/gedeelde-omgeving (clean alias)
+  router.use("/api/deelpunt", workspaceRouter);
+  router.use("/api/gedeelde-omgeving", workspaceRouter);
+
   return router;
 }
+
