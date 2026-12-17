@@ -1543,9 +1543,74 @@ export interface FetchMotionDetailsResult {
   error?: string;
 }
 
+function extractFullTextFromApiV2(payload: any): string | null {
+  const candidates = [
+    payload?.full_text,
+    payload?.text,
+    payload?.body,
+    payload?.content,
+    payload?.tekst,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string") {
+      const trimmed = candidate.trim();
+      if (trimmed) return trimmed;
+    } else if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      const direct =
+        typeof candidate.full_text === "string"
+          ? candidate.full_text
+          : typeof candidate.text === "string"
+            ? candidate.text
+            : typeof candidate.body === "string"
+              ? candidate.body
+              : "";
+      if (direct.trim()) return direct.trim();
+      const parts: string[] = [];
+      for (const [k, v] of Object.entries(candidate)) {
+        if (typeof v === "string" && v.trim()) {
+          parts.push(`${k}: ${v.trim()}`);
+        } else if (Array.isArray(v)) {
+          const joined = v
+            .filter((entry) => typeof entry === "string" && entry.trim())
+            .map((entry) => entry.trim())
+            .join("\n");
+          if (joined) parts.push(`${k}:\n${joined}`);
+        }
+      }
+      if (parts.length > 0) return parts.join("\n\n");
+    }
+  }
+  return null;
+}
+
+function extractProposersJsonFromApiV2(payload: any): string | null {
+  const rawProposers = payload?.proposers ?? payload?.indieners ?? payload?.sponsors ?? null;
+  if (!rawProposers) return null;
+  if (Array.isArray(rawProposers)) {
+    return rawProposers.length > 0 ? JSON.stringify(rawProposers) : null;
+  }
+  if (typeof rawProposers === "string") {
+    return rawProposers.trim() ? JSON.stringify([rawProposers.trim()]) : null;
+  }
+  if (typeof rawProposers === "object") {
+    return Object.keys(rawProposers).length > 0 ? JSON.stringify([rawProposers]) : null;
+  }
+  return null;
+}
+
+function extractSourceUrlFromApiV2(payload: any): string | null {
+  const fileUrl =
+    Array.isArray(payload?.files) && payload.files.length > 0
+      ? payload.files[0]?.url ?? payload.files[0]?.source_url ?? ""
+      : "";
+  const raw = String(
+    payload?.source_document_url ?? payload?.source_url ?? payload?.url ?? fileUrl ?? ""
+  );
+  return sanitizeSourceUrl(raw);
+}
+
 function extractVotesSummaryFromApiV2(payload: any): VotesSummary | null {
   const votesRaw = payload?.votes || payload?.stemmen || payload?.voting;
-  if (!votesRaw) return null;
 
   if (Array.isArray(votesRaw) && votesRaw.length > 0) {
     const summary: VotesSummary = {
@@ -1575,7 +1640,7 @@ function extractVotesSummaryFromApiV2(payload: any): VotesSummary | null {
     }
   }
 
-  if (typeof votesRaw === "object" && !Array.isArray(votesRaw)) {
+  if (votesRaw && typeof votesRaw === "object" && !Array.isArray(votesRaw)) {
     const votesFor = Number(votesRaw.votes_for ?? votesRaw.for ?? votesRaw.voor ?? 0) || 0;
     const votesAgainst = Number(votesRaw.votes_against ?? votesRaw.against ?? votesRaw.tegen ?? 0) || 0;
     const votesAbstain = Number(votesRaw.votes_abstain ?? votesRaw.abstain ?? votesRaw.onthouden ?? 0) || 0;
@@ -1594,6 +1659,20 @@ function extractVotesSummaryFromApiV2(payload: any): VotesSummary | null {
             : {},
       };
     }
+  }
+
+  // RaadKijker API v2 also exposes top-level votes_for / votes_against / votes_abstain counts
+  const topFor = Number(payload?.votes_for ?? 0) || 0;
+  const topAgainst = Number(payload?.votes_against ?? 0) || 0;
+  const topAbstain = Number(payload?.votes_abstain ?? 0) || 0;
+  if (topFor + topAgainst + topAbstain > 0) {
+    return {
+      votes_for: topFor,
+      votes_against: topAgainst,
+      votes_abstain: topAbstain,
+      parties_for: {},
+      parties_against: {},
+    };
   }
 
   return null;
@@ -1660,20 +1739,8 @@ export async function fetchMotionFullDetails(
   }
 
   const payload = res.data?.data ?? res.data?.motion ?? res.data;
-  const fullText =
-    String(
-      payload?.full_text ??
-        payload?.text ??
-        payload?.body ??
-        payload?.content ??
-        payload?.tekst ??
-        ""
-    ).trim() || null;
-
-  const rawProposers = payload?.proposers ?? payload?.indieners ?? payload?.sponsors ?? null;
-  const proposersJson = rawProposers
-    ? JSON.stringify(Array.isArray(rawProposers) ? rawProposers : [rawProposers])
-    : null;
+  const fullText = extractFullTextFromApiV2(payload);
+  const proposersJson = extractProposersJsonFromApiV2(payload);
 
   const votesSummary = extractVotesSummaryFromApiV2(payload);
   const votesSummaryJson = votesSummary ? JSON.stringify(votesSummary) : null;
@@ -1703,9 +1770,11 @@ export async function fetchMotionFullDetails(
     existing?.meeting_date ||
     null;
   const party =
-    String(payload?.party ?? payload?.fractie ?? existing?.party ?? "").trim() || null;
+    String(
+      payload?.proposer_party ?? payload?.party ?? payload?.fractie ?? existing?.party ?? ""
+    ).trim() || null;
   const sourceUrl =
-    sanitizeSourceUrl(String(payload?.source_url ?? payload?.url ?? "")) ||
+    extractSourceUrlFromApiV2(payload) ||
     existing?.source_url ||
     `${RAADKIJKER_BASE_URL}/moties/${encodeURIComponent(cleanId)}`;
   const rawUpdatedAt =
@@ -1947,13 +2016,14 @@ export async function runIncrementalSync(
 
         const summaryText =
           String(item?.summary ?? item?.summary_text ?? item?.samenvatting ?? "").trim() || null;
-        const party = String(item?.party ?? item?.fractie ?? "").trim() || null;
-        const fullText = String(item?.full_text ?? "").trim() || null;
-        const proposersJson = item?.proposers ? JSON.stringify(item.proposers) : null;
+        const party =
+          String(item?.proposer_party ?? item?.party ?? item?.fractie ?? "").trim() || null;
+        const fullText = extractFullTextFromApiV2(item);
+        const proposersJson = extractProposersJsonFromApiV2(item);
         const votesSummary = extractVotesSummaryFromApiV2(item);
         const votesSummaryJson = votesSummary ? JSON.stringify(votesSummary) : null;
         const sourceUrl =
-          sanitizeSourceUrl(String(item?.source_url ?? item?.url ?? "")) ||
+          extractSourceUrlFromApiV2(item) ||
           `${RAADKIJKER_BASE_URL}/moties/${encodeURIComponent(id)}`;
 
         batchParams.push([
