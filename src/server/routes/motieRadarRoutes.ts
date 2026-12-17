@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import express from "express";
+import multer from "multer";
 import type { ServerRouteContext } from "../serverContext.js";
 import {
   enqueueRaadkijkerSync,
@@ -22,6 +24,23 @@ import {
   FreeLlmNotConfiguredError,
   isFreeLlmConfigured,
 } from "../optionalFreeLlmService.js";
+import {
+  ConfidentialityConfirmationRequiredError,
+  createPendingAmendmentScanRow,
+  detectConfidentialitySignals,
+  findCachedAmendmentScan,
+  GeminiApiKeyMissingError,
+  GeminiQuotaExceededError,
+  getAmendmentScanById,
+  InsufficientProposalTextError,
+  listAmendmentScansForTopic,
+  MIN_PROPOSAL_TEXT_CHARS,
+  resolveTopicDocumentText,
+  runAmendmentScan,
+} from "../amendmentScannerService.js";
+import { validateUploadedFileBuffer } from "../uploadValidation.js";
+import { parsePdfBuffer } from "../documentTextExtractor.js";
+import { globalBackgroundJobQueue } from "../backgroundJobQueue.js";
 import { saveVaultItem } from "../vaultDatabase.js";
 
 function safeParseJson<T = any>(raw: string | null | undefined): T | null {
@@ -565,6 +584,392 @@ export function createMotieRadarRouter(ctx: ServerRouteContext): express.Router 
         return res.status(500).json({
           error: err?.message || "Kon motiedetails niet ophalen.",
         });
+      }
+    }
+  );
+
+  // ============================================================================
+  // AMENDEMENTEN-SCANNER OP RAADSVOORSTELLEN (RAADKIJKER + GEMINI API)
+  // ============================================================================
+
+  const amendmentPdfUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: 25 * 1024 * 1024, // 25 MB max
+      files: 1,
+    },
+  });
+
+  const handleOptionalPdfUpload: express.RequestHandler = (req, res, next) => {
+    const contentType = String(req.headers["content-type"] || "").toLowerCase();
+    if (!contentType.includes("multipart/form-data")) {
+      return next();
+    }
+    amendmentPdfUpload.any()(req, res, (err: any) => {
+      if (err) {
+        if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
+          return res.status(413).json({
+            error: "Het geüploade PDF-bestand is te groot (maximaal 25 MB toegestaan).",
+          });
+        }
+        return res.status(400).json({
+          error: err?.message || "Bestandsupload kon niet worden verwerkt.",
+        });
+      }
+      return next();
+    });
+  };
+
+  function getUploadedPdfFile(req: any): Express.Multer.File | null {
+    if (req.file) return req.file as Express.Multer.File;
+    if (Array.isArray(req.files) && req.files.length > 0) {
+      return req.files[0] as Express.Multer.File;
+    }
+    return null;
+  }
+
+  async function executeAmendmentScanRequest(
+    req: any,
+    res: any,
+    explicitTopicId: string | null
+  ) {
+    try {
+      const confirmedPublic = parseOptionalBool(req.body?.confirmedPublic) === true;
+      const forceRescan = parseOptionalBool(req.body?.forceRescan) === true;
+      const topicId =
+        explicitTopicId ||
+        (typeof req.body?.topicId === "string" && req.body.topicId.trim()
+          ? req.body.topicId.trim()
+          : null);
+      const uploadedFile = getUploadedPdfFile(req);
+      const documentId =
+        typeof req.body?.documentId === "string" && req.body.documentId.trim()
+          ? req.body.documentId.trim()
+          : null;
+
+      let sourceType: "topic_document" | "uploaded_pdf";
+      let sourceFilename: string;
+      let proposalText = "";
+      let pdfBuffer: Buffer | undefined;
+      let sourceSha256 = "";
+
+      if (uploadedFile) {
+        const origName = String(uploadedFile.originalname || "raadsvoorstel.pdf").trim();
+        const ext = path.extname(origName).toLowerCase();
+        if (ext !== ".pdf") {
+          return res.status(400).json({
+            error: "Alleen PDF-bestanden (.pdf) worden ondersteund voor de Amendementen-Scanner.",
+          });
+        }
+        const validation = validateUploadedFileBuffer(uploadedFile.buffer, origName, "document");
+        if (!validation.valid) {
+          return res.status(400).json({
+            error: validation.reason || "Geüpload bestand is geen geldige PDF.",
+          });
+        }
+
+        sourceType = "uploaded_pdf";
+        sourceFilename = path.basename(origName);
+        pdfBuffer = uploadedFile.buffer;
+        sourceSha256 = crypto.createHash("sha256").update(pdfBuffer).digest("hex");
+        proposalText = (await parsePdfBuffer(pdfBuffer)).trim();
+      } else if (topicId && documentId) {
+        const dbJson = ctx.getDb();
+        const rawTopics = Array.isArray(dbJson?.councilAgendaTopics) ? dbJson.councilAgendaTopics : [];
+        const decodedTopicId = decodeURIComponent(topicId);
+        const topic = rawTopics.find(
+          (t: any) => String(t.id) === topicId || String(t.id) === decodedTopicId
+        );
+        if (!topic) {
+          return res.status(404).json({ error: "Agendapunt niet gevonden." });
+        }
+
+        const resolved = await resolveTopicDocumentText(topic, documentId);
+        sourceType = "topic_document";
+        sourceFilename = resolved.filename;
+        proposalText = resolved.text.trim();
+        sourceSha256 = resolved.sha256;
+      } else {
+        return res.status(400).json({
+          error: "Selecteer een gekoppeld raadsdocument of upload een Raadsvoorstel-PDF.",
+        });
+      }
+
+      if (proposalText.length < MIN_PROPOSAL_TEXT_CHARS) {
+        return res.status(422).json({
+          error: `Dit document bevat te weinig leesbare tekst (${proposalText.length} tekens; minimaal ${MIN_PROPOSAL_TEXT_CHARS} vereist). Mogelijk is de PDF een gescande afbeelding zonder tekstlaag (OCR).`,
+          code: "INSUFFICIENT_TEXT",
+          extractedChars: proposalText.length,
+        });
+      }
+
+      // Confidentiality protection BEFORE sending anything to Gemini
+      const confCheck = detectConfidentialitySignals(proposalText, sourceFilename);
+      if (confCheck.hasSignals && !confirmedPublic) {
+        recordMotieRadarAudit(req, "amendment_scan_confidentiality_blocked", {
+          topicId,
+          sourceFilename,
+          severity: confCheck.severity,
+          isAttachmentReferenceOnly: confCheck.isAttachmentReferenceOnly,
+        });
+        return res.status(409).json({
+          requiresPublicConfirmation: true,
+          confidentialityWarning: confCheck,
+          sourceFilename,
+          sourceSha256,
+          error: confCheck.summary,
+        });
+      }
+
+      // Check SQLite cache on (topic_id, source_sha256) before spending Gemini quota
+      if (!forceRescan) {
+        const cached = findCachedAmendmentScan(topicId, sourceSha256);
+        if (cached) {
+          recordMotieRadarAudit(req, "amendment_scan_cache_hit", {
+            scanId: cached.id,
+            topicId,
+            sourceFilename,
+          });
+          return res.status(200).json({
+            ok: true,
+            fromCache: true,
+            scanId: cached.id,
+            scan: cached,
+            attribution: {
+              label: "Bron: RaadKijker — de officiële gemeentelijke bron is altijd leidend.",
+              url: RAADKIJKER_BASE_URL,
+            },
+          });
+        }
+      }
+
+      // Verify GEMINI_API_KEY upfront so the user receives immediate feedback instead of a delayed async failure
+      if (!String(process.env.GEMINI_API_KEY || "").trim()) {
+        return res.status(503).json({
+          error:
+            "GEMINI_API_KEY ontbreekt op de server. Stel een gratis Google Gemini API-sleutel in via .env om de Amendementen-Scanner te gebruiken.",
+          code: "GEMINI_API_KEY_MISSING",
+        });
+      }
+
+      const scanId = `amscan_${crypto.randomUUID()}`;
+      const pendingScan = createPendingAmendmentScanRow({
+        scanId,
+        topicId,
+        sourceType,
+        sourceFilename,
+        sourceSha256,
+        createdByUserId: req.user?.id ? String(req.user.id) : null,
+      });
+
+      recordMotieRadarAudit(req, "amendment_scan_started", {
+        scanId,
+        topicId,
+        sourceType,
+        sourceFilename,
+        confirmedPublic,
+        forceRescan,
+      });
+
+      const runTask = () =>
+        runAmendmentScan(
+          {
+            scanId,
+            topicId,
+            sourceType,
+            sourceFilename,
+            sourceSha256,
+            proposalText,
+            pdfBuffer,
+            confirmedPublic: true,
+            forceRescan: true,
+            createdByUserId: req.user?.id ? String(req.user.id) : null,
+          },
+          {
+            onProgress: (p) => {
+              // Progress is tracked live in-memory by amendmentScannerService & surfaced via GET /amendment-scans/:scanId
+              void p;
+            },
+          }
+        );
+
+      if (parseOptionalBool(req.query?.sync) === true) {
+        const completed = await runTask();
+        return res.status(200).json({
+          ok: true,
+          fromCache: false,
+          scanId: completed.id,
+          scan: completed,
+          attribution: {
+            label: "Bron: RaadKijker — de officiële gemeentelijke bron is altijd leidend.",
+            url: RAADKIJKER_BASE_URL,
+          },
+        });
+      }
+
+      // Queue asynchronously on backgroundJobQueue for clean lifecycle management & zero proxy timeout risk
+      globalBackgroundJobQueue.enqueue(
+        "AMENDMENT_SCAN",
+        `amendment-scan-${scanId}`,
+        async (job) => {
+          globalBackgroundJobQueue.updateProgress(job.id, 15, "1. Raadsvoorstel ontleden...");
+          const completed = await runAmendmentScan(
+            {
+              scanId,
+              topicId,
+              sourceType,
+              sourceFilename,
+              sourceSha256,
+              proposalText,
+              pdfBuffer,
+              confirmedPublic: true,
+              forceRescan: true,
+              createdByUserId: req.user?.id ? String(req.user.id) : null,
+            },
+            {
+              onProgress: (p) => {
+                globalBackgroundJobQueue.updateProgress(job.id, p.percent, `${p.stageLabel}: ${p.detail}`);
+              },
+            }
+          );
+          globalBackgroundJobQueue.updateProgress(
+            job.id,
+            100,
+            `Scan voltooid (${completed.matches.length} geverifieerde amendementen).`
+          );
+          return completed;
+        },
+        {
+          initiatedBy: String(req.user?.username || req.user?.fullName || "raadslid"),
+          initialAction: `Amendementen-Scanner gestart voor ${sourceFilename}`,
+        }
+      );
+
+      return res.status(202).json({
+        ok: true,
+        fromCache: false,
+        scanId,
+        scan: pendingScan,
+        attribution: {
+          label: "Bron: RaadKijker — de officiële gemeentelijke bron is altijd leidend.",
+          url: RAADKIJKER_BASE_URL,
+        },
+      });
+    } catch (err: any) {
+      if (err instanceof ConfidentialityConfirmationRequiredError) {
+        return res.status(409).json({
+          requiresPublicConfirmation: true,
+          confidentialityWarning: err.check,
+          sourceFilename: err.sourceFilename,
+          sourceSha256: err.sourceSha256,
+          error: err.message,
+        });
+      }
+      if (err instanceof InsufficientProposalTextError) {
+        return res.status(422).json({
+          error: err.message,
+          code: "INSUFFICIENT_TEXT",
+          extractedChars: err.extractedChars,
+        });
+      }
+      if (err instanceof GeminiApiKeyMissingError) {
+        return res.status(503).json({
+          error: err.message,
+          code: "GEMINI_API_KEY_MISSING",
+        });
+      }
+      if (err instanceof GeminiQuotaExceededError) {
+        return res.status(429).json({
+          error: err.message,
+          code: "GEMINI_QUOTA_EXCEEDED",
+          retryAfterMs: err.retryAfterMs,
+        });
+      }
+      console.error("[AMENDEMENTEN-SCANNER ROUTE FOUT]:", err);
+      return res.status(500).json({
+        error: err?.message || "Fout bij het starten van de Amendementen-Scanner.",
+      });
+    }
+  }
+
+  // POST /api/council/topics/:topicId/amendment-scan
+  router.post(
+    "/api/council/topics/:topicId/amendment-scan",
+    ctx.requireAuth,
+    ctx.requireCouncilOrAdmin,
+    handleOptionalPdfUpload,
+    async (req: any, res: any) => {
+      const topicId = String(req.params?.topicId || "").trim();
+      if (!topicId || topicId.length > 200) {
+        return res.status(400).json({ error: "Ongeldig agendapunt-ID." });
+      }
+      return executeAmendmentScanRequest(req, res, topicId);
+    }
+  );
+
+  // POST /api/council/amendment-scan/upload
+  router.post(
+    "/api/council/amendment-scan/upload",
+    ctx.requireAuth,
+    ctx.requireCouncilOrAdmin,
+    handleOptionalPdfUpload,
+    async (req: any, res: any) => {
+      return executeAmendmentScanRequest(req, res, null);
+    }
+  );
+
+  // GET /api/council/topics/:topicId/amendment-scans
+  router.get(
+    "/api/council/topics/:topicId/amendment-scans",
+    ctx.requireAuth,
+    ctx.requireCouncilOrAdmin,
+    (req: any, res: any) => {
+      try {
+        const topicId = String(req.params?.topicId || "").trim();
+        if (!topicId || topicId.length > 200) {
+          return res.status(400).json({ error: "Ongeldig agendapunt-ID." });
+        }
+        const scans = listAmendmentScansForTopic(topicId);
+        return res.json({
+          scans,
+          geminiConfigured: Boolean(String(process.env.GEMINI_API_KEY || "").trim()),
+          attribution: {
+            label: "Bron: RaadKijker — de officiële gemeentelijke bron is altijd leidend.",
+            url: RAADKIJKER_BASE_URL,
+          },
+        });
+      } catch (err: any) {
+        console.error("[AMENDEMENTEN-SCANNER LIST FOUT]:", err);
+        return res.status(500).json({ error: "Kon eerdere amendement-scans niet ophalen." });
+      }
+    }
+  );
+
+  // GET /api/council/amendment-scans/:scanId
+  router.get(
+    "/api/council/amendment-scans/:scanId",
+    ctx.requireAuth,
+    ctx.requireCouncilOrAdmin,
+    (req: any, res: any) => {
+      try {
+        const scanId = String(req.params?.scanId || "").trim();
+        if (!scanId || scanId.length > 128 || !/^[a-zA-Z0-9._:-]+$/.test(scanId)) {
+          return res.status(400).json({ error: "Ongeldig scan-ID." });
+        }
+        const scan = getAmendmentScanById(scanId);
+        if (!scan) {
+          return res.status(404).json({ error: "Amendement-scan niet gevonden." });
+        }
+        return res.json({
+          scan,
+          attribution: {
+            label: "Bron: RaadKijker — de officiële gemeentelijke bron is altijd leidend.",
+            url: RAADKIJKER_BASE_URL,
+          },
+        });
+      } catch (err: any) {
+        console.error("[AMENDEMENTEN-SCANNER DETAIL FOUT]:", err);
+        return res.status(500).json({ error: "Kon scanstatus niet ophalen." });
       }
     }
   );

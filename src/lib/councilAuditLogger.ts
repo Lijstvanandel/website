@@ -171,5 +171,52 @@ export async function logMotieRadarAction(params: {
   }
 }
 
+/**
+ * Helper to record an Amendment Scanner event to the council audit log
+ */
+export async function logAmendmentScanAction(params: {
+  action: string;
+  topicId?: string | null;
+  scanId?: string | null;
+  amendmentId?: string | null;
+  metadata?: Record<string, unknown>;
+}) {
+  const cleanAction = String(params.action || "").trim();
+  if (!cleanAction) return;
+
+  const token =
+    localStorage.getItem("auth_token") ||
+    sessionStorage.getItem("auth_token") ||
+    localStorage.getItem("token") ||
+    sessionStorage.getItem("token");
+
+  try {
+    fetch("/api/council/audit/search", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        query: `amendment-scanner:${cleanAction}`,
+        totalHits: 1,
+        tookMs: 0,
+        filters: {
+          source: "amendment_scanner",
+          action: cleanAction,
+          ...(params.topicId ? { topicId: params.topicId } : {}),
+          ...(params.scanId ? { scanId: params.scanId } : {}),
+          ...(params.amendmentId ? { amendmentId: params.amendmentId } : {}),
+          ...(params.metadata || {}),
+        },
+      }),
+    }).catch(() => {
+      // Fire-and-forget background audit
+    });
+  } catch {
+    // Ignore network failure
+  }
+}
+
 
 

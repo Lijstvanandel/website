@@ -83,6 +83,7 @@ import {
 } from "@/types/council";
 import { StructuredContributionModal } from "@/components/council/StructuredContributionModal";
 import { SupportDossierPanel } from "@/components/SupportDossierPanel";
+import { TopicAmendmentScannerPanel } from "@/components/council/TopicAmendmentScannerPanel";
 import { SecureDocumentViewer } from "@/components/SecureDocumentViewer";
 import { TopicStandpuntenSection } from "@/components/council/TopicStandpuntenSection";
 import { OverijsselNotubizManager } from "@/components/council/OverijsselNotubizManager";
@@ -3284,6 +3285,25 @@ export default function Raadspaneel() {
                       setRaadsvergaderingText(next);
                       await handleDirectSaveContribution(selectedTopic.id, { bijdrageRaadsvergadering: next });
                     }
+                  }}
+                />
+
+                {/* ⚖️ Amendementen-Scanner op Raadsvoorstellen (RaadKijker + Gemini Anti-Hallucinatie) */}
+                <TopicAmendmentScannerPanel
+                  topic={selectedTopic}
+                  token={token}
+                  onNavigateToSharedMotion={(motionId) => {
+                    setSelectedSharedMotionId(motionId);
+                    setSearchParams(
+                      (prev) => {
+                        const next = new URLSearchParams(prev);
+                        next.set("tab", "gedeelde-omgeving");
+                        next.set("motion", motionId);
+                        return next;
+                      },
+                      { preventScrollReset: true }
+                    );
+                    setActivePanelTab("gedeelde-omgeving");
                   }}
                 />
 

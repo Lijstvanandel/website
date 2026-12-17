@@ -159,16 +159,36 @@ export const RAADKIJKER_SCHEMA_STATEMENTS: readonly string[] = [
     config_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS rk_amendment_scans (
+    id TEXT PRIMARY KEY,
+    topic_id TEXT,
+    source_type TEXT NOT NULL,
+    source_filename TEXT NOT NULL,
+    source_sha256 TEXT NOT NULL,
+    proposal_anatomy_json TEXT,
+    queries_used_json TEXT,
+    candidates_scanned INTEGER NOT NULL DEFAULT 0,
+    matches_json TEXT,
+    rejected_summary_json TEXT,
+    status TEXT NOT NULL,
+    error_message TEXT,
+    created_by_user_id TEXT,
+    created_at TEXT NOT NULL,
+    finished_at TEXT
+  )`,
   "CREATE INDEX IF NOT EXISTS idx_rk_sync_runs_status_started ON rk_sync_runs(status, started_at DESC)",
   "CREATE INDEX IF NOT EXISTS idx_rk_sync_runs_type_finished ON rk_sync_runs(type, status, finished_at DESC)",
   "CREATE INDEX IF NOT EXISTS idx_rk_municipalities_slug ON rk_municipalities(slug)",
   "CREATE INDEX IF NOT EXISTS idx_rk_municipalities_name ON rk_municipalities(name)",
   "CREATE INDEX IF NOT EXISTS idx_rk_motions_municipality_date ON rk_motions(municipality_code, meeting_date DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_motions_type_date ON rk_motions(type, meeting_date DESC)",
   "CREATE INDEX IF NOT EXISTS idx_rk_motions_type_result_date ON rk_motions(type, result, meeting_date DESC)",
   "CREATE INDEX IF NOT EXISTS idx_rk_motions_meeting_date ON rk_motions(meeting_date DESC)",
   "CREATE INDEX IF NOT EXISTS idx_rk_local_docs_municipality_date ON rk_local_docs(municipality_code, meeting_date DESC)",
   "CREATE INDEX IF NOT EXISTS idx_rk_radar_clusters_score ON rk_radar_clusters(total_score DESC)",
   "CREATE INDEX IF NOT EXISTS idx_rk_radar_clusters_status ON rk_radar_clusters(steenwijkerland_status)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_amendment_scans_topic_created ON rk_amendment_scans(topic_id, created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS idx_rk_amendment_scans_cache ON rk_amendment_scans(topic_id, source_sha256, status)",
 ];
 
 /**

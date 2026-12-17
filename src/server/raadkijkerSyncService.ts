@@ -42,6 +42,7 @@ export const RAADKIJKER_API_V2_MAX_LIMIT = 100;
 export const RAADKIJKER_STALE_RUN_MINUTES = 30;
 const SQLITE_BATCH_SIZE = 500;
 const LOCAL_RETENTION_MONTHS = 24;
+const AMENDMENT_RETENTION_MONTHS = 48;
 const MAX_INCREMENTAL_PAGES = 200;
 const MAX_429_RETRIES = 3;
 const MAX_RETRY_AFTER_MS = 60_000;
@@ -66,6 +67,7 @@ export interface RaadkijkerSyncStats {
   motionsKept: number;
   motionsLocalKept: number;
   motionsNationalKept: number;
+  amendmentsKept?: number;
   votesScanned: number;
   votesMatched: number;
   motionsWithVotesUpdated: number;
@@ -587,10 +589,16 @@ export function normalizeIsoDate(raw: string): string | null {
   return null;
 }
 
-function isMotionType(rawType: string): boolean {
+export function isMotionType(rawType: string): boolean {
   const clean = String(rawType || "").trim().toLowerCase();
   if (!clean) return true; // moties.csv.gz rows without explicit type column are motions
   return clean === "motie" || clean === "motion" || clean.includes("motie") || clean.includes("motion");
+}
+
+export function isAmendmentType(rawType: string): boolean {
+  const clean = String(rawType || "").trim().toLowerCase();
+  if (!clean) return false;
+  return clean === "amendement" || clean === "amendment" || clean.includes("amendement") || clean.includes("amendment");
 }
 
 function isAdoptedResult(rawResult: string): boolean {
@@ -958,6 +966,7 @@ export async function runBulkSync(
   const syncMonths = resolveSyncMonths(deps?.syncMonths);
   const nationalCutoffDate = subtractMonthsIsoDate(nowFn(), syncMonths);
   const localCutoffDate = subtractMonthsIsoDate(nowFn(), LOCAL_RETENTION_MONTHS);
+  const amendmentCutoffDate = subtractMonthsIsoDate(nowFn(), AMENDMENT_RETENTION_MONTHS);
 
   const stats: RaadkijkerSyncStats = {
     targetMunicipalityName,
@@ -1254,17 +1263,24 @@ export async function runBulkSync(
           isTargetMunicipality(municipalityCode, rawMuniName) &&
           (!meetingDate || meetingDate >= localCutoffDate);
 
+        const amendmentMatch =
+          !localMatch &&
+          isAmendmentType(type) &&
+          Boolean(!meetingDate || meetingDate >= amendmentCutoffDate);
+
         const nationalMatch =
           !localMatch &&
+          !amendmentMatch &&
           isMotionType(type) &&
           isAdoptedResult(result) &&
           Boolean(meetingDate && meetingDate >= nationalCutoffDate);
 
-        if (!localMatch && !nationalMatch) return;
+        if (!localMatch && !amendmentMatch && !nationalMatch) return;
 
         keptMotionIds.add(id);
         stats.motionsKept += 1;
         if (localMatch) stats.motionsLocalKept += 1;
+        else if (amendmentMatch) stats.amendmentsKept = (stats.amendmentsKept || 0) + 1;
         else stats.motionsNationalKept += 1;
 
         const summaryText = cell(row, motieCols.summary_text) || null;
@@ -1869,6 +1885,7 @@ export async function runIncrementalSync(
   const syncMonths = resolveSyncMonths(deps?.syncMonths);
   const nationalCutoffDate = subtractMonthsIsoDate(nowFn(), syncMonths);
   const localCutoffDate = subtractMonthsIsoDate(nowFn(), LOCAL_RETENTION_MONTHS);
+  const amendmentCutoffDate = subtractMonthsIsoDate(nowFn(), AMENDMENT_RETENTION_MONTHS);
 
   // Resolve target municipality code from already stored rk_municipalities
   const muniRows = queryRows<{ code: string; name: string; slug: string | null }>(
@@ -2002,16 +2019,22 @@ export async function runIncrementalSync(
           (municipalityName && normalizeMunicipalityKey(municipalityName) === targetMuniKey);
 
         const localMatch = Boolean(isTargetMuni && (!meetingDate || meetingDate >= localCutoffDate));
+        const amendmentMatch =
+          !localMatch &&
+          isAmendmentType(type) &&
+          Boolean(!meetingDate || meetingDate >= amendmentCutoffDate);
         const nationalMatch =
           !localMatch &&
+          !amendmentMatch &&
           isMotionType(type) &&
           isAdoptedResult(result) &&
           Boolean(meetingDate && meetingDate >= nationalCutoffDate);
 
-        if (!localMatch && !nationalMatch) continue;
+        if (!localMatch && !amendmentMatch && !nationalMatch) continue;
 
         stats.motionsKept += 1;
         if (localMatch) stats.motionsLocalKept += 1;
+        else if (amendmentMatch) stats.amendmentsKept = (stats.amendmentsKept || 0) + 1;
         else stats.motionsNationalKept += 1;
 
         const summaryText =
@@ -2262,3 +2285,168 @@ export function enqueueRaadkijkerSync(
     }
   );
 }
+
+/**
+ * Targeted RaadKijker API v2 live fallback for amendments:
+ * GET /api/v2/motions?type=amendment&q=<term>&limit=<max 50>
+ * Respects the shared fair-use rate limiter (40/min, 4,000/day) and upserts all returned
+ * amendments directly into the local SQLite `rk_motions` cache without overwriting cached `full_text`.
+ */
+export async function searchRaadkijkerAmendmentsApiV2(
+  query: string,
+  limit = 50,
+  deps?: RaadkijkerSyncDeps
+): Promise<{
+  items: RaadkijkerMotionRow[];
+  missingApiKey: boolean;
+  error?: string;
+}> {
+  const cleanQuery = String(query || "").trim();
+  if (cleanQuery.length < 3) {
+    return { items: [], missingApiKey: false };
+  }
+
+  const apiKey = String(deps?.apiKey ?? process.env.RAADKIJKER_API_KEY ?? "").trim();
+  if (!apiKey) {
+    return { items: [], missingApiKey: true };
+  }
+
+  const { db, persist } = resolveDb(deps);
+  const nowFn = deps?.nowFn ?? (() => Date.now());
+  const nowIso = new Date(nowFn()).toISOString();
+  const cappedLimit = Math.max(1, Math.min(50, Math.round(limit || 50)));
+
+  const params = new URLSearchParams();
+  params.set("type", "amendment");
+  params.set("q", cleanQuery.slice(0, 120));
+  params.set("limit", String(cappedLimit));
+
+  const url = `${RAADKIJKER_API_V2_BASE}/motions?${params.toString()}`;
+  const res = await fetchRaadkijkerApiV2Json<any>(url, apiKey, deps);
+  if (!res.ok || !res.data) {
+    return {
+      items: [],
+      missingApiKey: false,
+      error: `RaadKijker API v2 zoekopdracht mislukt (HTTP ${res.status}).`,
+    };
+  }
+
+  const rawItems: any[] = Array.isArray(res.data)
+    ? res.data
+    : Array.isArray(res.data?.data)
+      ? res.data.data
+      : Array.isArray(res.data?.items)
+        ? res.data.items
+        : Array.isArray(res.data?.motions)
+          ? res.data.motions
+          : [];
+
+  if (rawItems.length === 0) {
+    return { items: [], missingApiKey: false };
+  }
+
+  const batchParams: Array<any[]> = [];
+  const muniUpserts: Array<{ code: string; name: string }> = [];
+  const fetchedIds: string[] = [];
+
+  for (const item of rawItems) {
+    const id = String(item?.id ?? item?.motion_id ?? "").trim();
+    const title = String(item?.title ?? item?.titel ?? "").trim();
+    if (!id || !title) continue;
+
+    const rawType = String(item?.type ?? "amendment").trim() || "amendment";
+    if (!isAmendmentType(rawType)) continue;
+
+    const municipalityCode =
+      String(
+        item?.municipality_code ?? item?.municipality?.code ?? item?.gemeente_code ?? "onbekend"
+      ).trim() || "onbekend";
+    const municipalityName = String(
+      item?.municipality_name ?? item?.municipality?.name ?? item?.gemeente_naam ?? ""
+    ).trim();
+
+    if (municipalityCode !== "onbekend" && municipalityName) {
+      muniUpserts.push({ code: municipalityCode, name: municipalityName });
+    }
+
+    const summaryText =
+      String(item?.summary ?? item?.summary_text ?? item?.samenvatting ?? "").trim() || null;
+    const result = String(item?.result ?? item?.uitslag ?? "").trim() || null;
+    const meetingDate = normalizeIsoDate(String(item?.meeting_date ?? item?.date ?? ""));
+    const party =
+      String(item?.proposer_party ?? item?.party ?? item?.fractie ?? "").trim() || null;
+    const fullText = extractFullTextFromApiV2(item);
+    const proposersJson = extractProposersJsonFromApiV2(item);
+    const votesSummary = extractVotesSummaryFromApiV2(item);
+    const votesSummaryJson = votesSummary ? JSON.stringify(votesSummary) : null;
+    const sourceUrl =
+      extractSourceUrlFromApiV2(item) ||
+      `${RAADKIJKER_BASE_URL}/moties/${encodeURIComponent(id)}`;
+    const modAt = String(item?.modified_at ?? item?.updated_at ?? "").trim() || nowIso;
+
+    fetchedIds.push(id);
+    batchParams.push([
+      id,
+      municipalityCode,
+      title,
+      summaryText,
+      "amendment",
+      result,
+      meetingDate,
+      party,
+      fullText,
+      proposersJson,
+      votesSummaryJson,
+      sourceUrl,
+      fullText ? nowIso : null,
+      modAt,
+    ]);
+  }
+
+  if (batchParams.length > 0) {
+    runInTransaction(db, () => {
+      if (muniUpserts.length > 0) {
+        const muniStmt = db.prepare(
+          `INSERT INTO rk_municipalities (code, name, slug)
+           VALUES (?, ?, ?)
+           ON CONFLICT(code) DO UPDATE SET
+             name = COALESCE(NULLIF(excluded.name, ''), rk_municipalities.name)`
+        );
+        try {
+          const seenMuni = new Set<string>();
+          for (const m of muniUpserts) {
+            if (seenMuni.has(m.code)) continue;
+            seenMuni.add(m.code);
+            muniStmt.run([m.code, m.name, normalizeMunicipalityKey(m.name)]);
+          }
+        } finally {
+          muniStmt.free();
+        }
+      }
+
+      const stmt = db.prepare(UPSERT_MOTION_CACHE_SAFE_SQL);
+      try {
+        for (const p of batchParams) {
+          stmt.run(p);
+        }
+      } finally {
+        stmt.free();
+      }
+    });
+    persist();
+  }
+
+  const savedRows: RaadkijkerMotionRow[] = [];
+  if (fetchedIds.length > 0) {
+    const placeholders = fetchedIds.map(() => "?").join(", ");
+    const rows = queryRows<RaadkijkerMotionRow>(
+      db,
+      `SELECT * FROM rk_motions WHERE id IN (${placeholders})`,
+      fetchedIds
+    );
+    savedRows.push(...rows);
+  }
+
+  return { items: savedRows, missingApiKey: false };
+}
+

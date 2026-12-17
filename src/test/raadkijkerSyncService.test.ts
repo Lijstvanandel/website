@@ -123,8 +123,12 @@ describe("RaadKijker Data-pipeline, Streaming Sync & API v2 (Fase 1)", () => {
       "m-hgv-rejected,GM0118,Motie parkeertarief verhogen,Duurder,motie,verworpen,2026-03-01,PvdA,https://raadkijker.nl/moties/m-hgv-rejected",
       // 5. National adopted motion older than 18m -> MUST DROP
       "m-zw-old,GM0193,Motie oude subsidie,Oud,motie,aangenomen,2024-06-01,D66,https://raadkijker.nl/moties/m-zw-old",
-      // 6. National non-motion (amendement) -> MUST DROP
-      "a-zw-amend,GM0193,Amendement begroting,Amendement,amendement,aangenomen,2026-04-01,D66,https://raadkijker.nl/moties/a-zw-amend",
+      // 6. National amendment within 48m (even if rejected) -> MUST KEEP for Amendementen-Scanner
+      "a-zw-amend,GM0193,Amendement begroting,Amendement,amendement,verworpen,2026-04-01,D66,https://raadkijker.nl/moties/a-zw-amend",
+      // 7. National amendment older than 48m -> MUST DROP
+      "a-zw-old,GM0193,Oud amendement 2020,Oud,amendement,aangenomen,2020-04-01,D66,https://raadkijker.nl/moties/a-zw-old",
+      // 8. Non-motion / non-amendment document type -> MUST DROP
+      "o-zw-other,GM0193,Initiatiefvoorstel overig,Overig,initiatiefvoorstel,aangenomen,2026-04-01,D66,https://raadkijker.nl/moties/o-zw-other",
     ].join("\n");
 
     const stemmenCsv = [
@@ -171,21 +175,24 @@ describe("RaadKijker Data-pipeline, Streaming Sync & API v2 (Fase 1)", () => {
     expect(stats.targetMunicipalityCode).toBe("GM1708");
     expect(stats.municipalitiesLoaded).toBe(3);
     expect(stats.councillorsIndexed).toBe(6);
-    expect(stats.motionsScanned).toBe(6);
-    expect(stats.motionsKept).toBe(2);
+    expect(stats.motionsScanned).toBe(8);
+    expect(stats.motionsKept).toBe(3);
     expect(stats.motionsLocalKept).toBe(1);
     expect(stats.motionsNationalKept).toBe(1);
+    expect(stats.amendmentsKept).toBe(1);
     expect(stats.votesScanned).toBe(8);
     expect(stats.votesMatched).toBe(6);
     expect(stats.localDocsScanned).toBe(3);
     expect(stats.localDocsKept).toBe(1);
     expect(lastModifiedSince).toBe("2026-06-15T12:00:00.000Z");
 
-    // Verify kept motions and aggregated votes_summary_json
+    // Verify kept motions + recent amendment and aggregated votes_summary_json
     const motions = queryAll(db, "SELECT * FROM rk_motions ORDER BY id ASC");
-    expect(motions.map((m) => m.id)).toEqual(["m-hgv-adopted", "m-sw-recent"]);
+    expect(motions.map((m) => m.id)).toEqual(["a-zw-amend", "m-hgv-adopted", "m-sw-recent"]);
+    expect(motions[0].type).toBe("amendement");
+    expect(motions[0].result).toBe("verworpen");
 
-    const adoptedVotes = JSON.parse(motions[0].votes_summary_json);
+    const adoptedVotes = JSON.parse(motions[1].votes_summary_json);
     expect(adoptedVotes).toEqual({
       votes_for: 2,
       votes_against: 1,
@@ -194,8 +201,8 @@ describe("RaadKijker Data-pipeline, Streaming Sync & API v2 (Fase 1)", () => {
       parties_against: { ChristenUnie: 1 },
     });
 
-    expect(motions[1].title).toBe('Motie behoud dorpshuis, inclusief "kantine"');
-    expect(motions[1].summary_text).toBe("Korte\ntoelichting");
+    expect(motions[2].title).toBe('Motie behoud dorpshuis, inclusief "kantine"');
+    expect(motions[2].summary_text).toBe("Korte\ntoelichting");
 
     // Verify local docs strictly limited to Steenwijkerland within 24m
     const docs = queryAll(db, "SELECT * FROM rk_local_docs");

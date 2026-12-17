@@ -42,6 +42,7 @@ export const ALLOWED_OFFICIAL_DOMAINS = [
   "overheid.nl",
   "alphenaandenrijn.nl",
   "raadkijker.nl",
+  "generativelanguage.googleapis.com",
 ] as const;
 
 function parseIpv4ToUint32(ip: string): number | null {
@@ -918,6 +919,8 @@ export interface SafeOutboundPostJsonOptions {
   headers?: Record<string, string>;
   timeoutMs?: number;
   maxBytes?: number;
+  /** Optional strict hostname/domain allowlist (e.g. ["generativelanguage.googleapis.com"]). */
+  allowedHosts?: readonly string[];
   /** Permit http://localhost or http://127.0.0.1 / [::1] ONLY for server-side env-configured local endpoints (e.g. Ollama). Never enable for user-supplied URLs. */
   allowLoopbackHttp?: boolean;
 }
@@ -965,6 +968,10 @@ export async function safeOutboundPostJson(
 
   let pinnedIp: string;
   let pinnedFamily: 4 | 6;
+
+  if (options.allowedHosts && options.allowedHosts.length > 0 && !isHostInAllowlist(host, options.allowedHosts)) {
+    throw new Error(`Uitgaand domein geblokkeerd door allowlist: ${host}`);
+  }
 
   if (isLoopback && allowLoopbackHttp) {
     if (host === "::1" || host === "[::1]") {
