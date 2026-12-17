@@ -839,6 +839,67 @@ async function defaultFetchGzipStream(url: string, signal?: AbortSignal): Promis
   return res.stream;
 }
 
+export function normalizeRaadkijkerApiKey(raw: unknown): string {
+  let cleaned = String(raw ?? "").replace(/[\r\n]/g, "").trim();
+  while (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned;
+}
+
+function formatRaadkijkerHttpError(
+  context: string,
+  status: number,
+  rawText?: string,
+  headers?: Headers
+): string {
+  const body = String(rawText || "").trim();
+  const lower = body.toLowerCase();
+  const cfMitigated = String(headers?.get?.("cf-mitigated") || "").toLowerCase();
+
+  let jsonDetail = "";
+  if (body.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(body);
+      if (typeof parsed?.detail === "string") jsonDetail = parsed.detail.trim();
+      else if (typeof parsed?.error === "string") jsonDetail = parsed.error.trim();
+      else if (typeof parsed?.message === "string") jsonDetail = parsed.message.trim();
+    } catch {
+      // ignore non-JSON body
+    }
+  }
+
+  if (status === 401 || status === 403) {
+    if (
+      /invalid|revoked|unauthorized|api.?key/i.test(jsonDetail) ||
+      /invalid or revoked api key/i.test(lower)
+    ) {
+      return `${context} (HTTP ${status}: RaadKijker weigert RAADKIJKER_API_KEY — controleer de sleutel in uw server-.env op typfouten, spaties of aanhalingstekens).`;
+    }
+    if (
+      cfMitigated === "challenge" ||
+      lower.includes("just a moment") ||
+      lower.includes("attention required") ||
+      lower.includes("cloudflare") ||
+      lower.includes("<html")
+    ) {
+      return `${context} (HTTP ${status}: Cloudflare op raadkijker.nl blokkeert dit serververzoek). Open de officiële RaadKijker-link om de tekst direct in te zien.`;
+    }
+    if (jsonDetail) {
+      return `${context} (HTTP ${status}: ${jsonDetail.slice(0, 140)}).`;
+    }
+  }
+
+  if (jsonDetail) {
+    return `${context} (HTTP ${status}: ${jsonDetail.slice(0, 140)}).`;
+  }
+  return `${context} (HTTP ${status}).`;
+}
+
 async function defaultFetchJson(
   url: string,
   headers: Record<string, string>,
@@ -849,6 +910,8 @@ async function defaultFetchJson(
     maxBytes: 10 * 1024 * 1024,
     timeoutMs: 30_000,
     headers: {
+      // Honest API client User-Agent (avoids Cloudflare WAF 403 triggered by fake Mozilla/5.0 UA on VPS IPs)
+      "User-Agent": "MotieRadar-RaadKijkerClient/1.0 (+https://raadkijker.nl/open-data)",
       Accept: "application/json",
       ...headers,
     },
@@ -881,7 +944,7 @@ async function fetchRaadkijkerApiV2Json<T = any>(
   url: string,
   apiKey: string,
   deps?: RaadkijkerSyncDeps
-): Promise<{ ok: boolean; status: number; data: T | null; rawText?: string }> {
+): Promise<{ ok: boolean; status: number; data: T | null; rawText?: string; headers?: Headers }> {
   const rateLimiter = deps?.rateLimiter ?? sharedRaadkijkerRateLimiter;
   const fetchJson = deps?.fetchJson ?? defaultFetchJson;
   const sleepFn =
@@ -915,11 +978,11 @@ async function fetchRaadkijkerApiV2Json<T = any>(
 
     if (!res.ok) {
       const rawText = await res.text().catch(() => "");
-      return { ok: false, status: res.status, data: null, rawText };
+      return { ok: false, status: res.status, data: null, rawText, headers: res.headers };
     }
 
     const data = await res.json<T>();
-    return { ok: true, status: res.status, data };
+    return { ok: true, status: res.status, data, headers: res.headers };
   }
 
   throw new RaadkijkerRateLimitError(
@@ -1722,7 +1785,7 @@ export async function fetchMotionFullDetails(
     };
   }
 
-  const apiKey = String(deps?.apiKey ?? process.env.RAADKIJKER_API_KEY ?? "").trim();
+  const apiKey = normalizeRaadkijkerApiKey(deps?.apiKey ?? process.env.RAADKIJKER_API_KEY);
   if (!apiKey) {
     return {
       motion: existing,
@@ -1742,7 +1805,12 @@ export async function fetchMotionFullDetails(
         fullTextAvailable: Boolean(existing.full_text && existing.full_text.trim().length > 0),
         missingApiKey: false,
         fromCache: true,
-        error: `RaadKijker API v2 kon volledige tekst niet ophalen (HTTP ${res.status}).`,
+        error: formatRaadkijkerHttpError(
+          "RaadKijker API v2 kon volledige tekst niet ophalen",
+          res.status,
+          res.rawText,
+          res.headers
+        ),
       };
     }
     return {
@@ -1750,7 +1818,12 @@ export async function fetchMotionFullDetails(
       fullTextAvailable: false,
       missingApiKey: false,
       fromCache: false,
-      error: `Motie niet gevonden bij RaadKijker (HTTP ${res.status}).`,
+      error: formatRaadkijkerHttpError(
+        "Motie niet gevonden bij RaadKijker",
+        res.status,
+        res.rawText,
+        res.headers
+      ),
     };
   }
 
@@ -1864,7 +1937,7 @@ export async function runIncrementalSync(
 
   recoverStaleRaadkijkerSyncRuns(db, RAADKIJKER_STALE_RUN_MINUTES, nowFn());
 
-  const apiKey = String(deps?.apiKey ?? process.env.RAADKIJKER_API_KEY ?? "").trim();
+  const apiKey = normalizeRaadkijkerApiKey(deps?.apiKey ?? process.env.RAADKIJKER_API_KEY);
   if (!apiKey) {
     throw new Error(
       "RAADKIJKER_API_KEY ontbreekt. Stel een gratis API-sleutel in via .env om incrementeel te synchroniseren, of gebruik de wekelijkse bulk-sync."
@@ -1964,7 +2037,12 @@ export async function runIncrementalSync(
       const res = await fetchRaadkijkerApiV2Json<any>(url, apiKey, deps);
       if (!res.ok || !res.data) {
         throw new Error(
-          `RaadKijker API v2 incrementele sync mislukt (HTTP ${res.status}): ${(res.rawText || "").slice(0, 200)}`
+          formatRaadkijkerHttpError(
+            "RaadKijker API v2 incrementele sync mislukt",
+            res.status,
+            res.rawText,
+            res.headers
+          )
         );
       }
 
@@ -2181,7 +2259,7 @@ export function getRaadkijkerStatus(deps?: RaadkijkerSyncDeps) {
     },
     bulkSyncEnabled: String(process.env.RAADKIJKER_BULK_SYNC_ENABLED ?? "true").toLowerCase() !== "false",
     syncMonths: resolveSyncMonths(deps?.syncMonths),
-    apiKeyConfigured: Boolean(String(deps?.apiKey ?? process.env.RAADKIJKER_API_KEY ?? "").trim()),
+    apiKeyConfigured: Boolean(normalizeRaadkijkerApiKey(deps?.apiKey ?? process.env.RAADKIJKER_API_KEY)),
     quota: rateLimiter.getSnapshot(),
     counts: {
       municipalities: queryCount(db, "rk_municipalities"),
@@ -2306,7 +2384,7 @@ export async function searchRaadkijkerAmendmentsApiV2(
     return { items: [], missingApiKey: false };
   }
 
-  const apiKey = String(deps?.apiKey ?? process.env.RAADKIJKER_API_KEY ?? "").trim();
+  const apiKey = normalizeRaadkijkerApiKey(deps?.apiKey ?? process.env.RAADKIJKER_API_KEY);
   if (!apiKey) {
     return { items: [], missingApiKey: true };
   }
@@ -2327,7 +2405,12 @@ export async function searchRaadkijkerAmendmentsApiV2(
     return {
       items: [],
       missingApiKey: false,
-      error: `RaadKijker API v2 zoekopdracht mislukt (HTTP ${res.status}).`,
+      error: formatRaadkijkerHttpError(
+        "RaadKijker API v2 zoekopdracht mislukt",
+        res.status,
+        res.rawText,
+        res.headers
+      ),
     };
   }
 

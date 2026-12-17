@@ -366,8 +366,27 @@ function requestWithPinnedIp(params: {
       }
 
       if (status < 200 || status >= 300) {
-        res.resume();
-        finish({ status, headers: res.headers });
+        const errorCap = Math.min(params.maxBytes, 16 * 1024);
+        const errChunks: Buffer[] = [];
+        let errBytes = 0;
+        res.on("data", (chunk: Buffer | string) => {
+          const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          if (errBytes < errorCap) {
+            const remaining = errorCap - errBytes;
+            errChunks.push(bufChunk.byteLength > remaining ? bufChunk.subarray(0, remaining) : bufChunk);
+            errBytes += Math.min(bufChunk.byteLength, remaining);
+          }
+          if (errBytes >= errorCap) {
+            res.destroy();
+            finish({ status, headers: res.headers, buffer: Buffer.concat(errChunks) });
+          }
+        });
+        res.on("end", () => {
+          finish({ status, headers: res.headers, buffer: Buffer.concat(errChunks) });
+        });
+        res.on("error", () => {
+          finish({ status, headers: res.headers, buffer: errChunks.length > 0 ? Buffer.concat(errChunks) : undefined });
+        });
         return;
       }
 

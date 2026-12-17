@@ -30,9 +30,11 @@ import {
   detectConfidentialitySignals,
   findCachedAmendmentScan,
   GeminiApiKeyMissingError,
+  GeminiBillingRequiredError,
   GeminiQuotaExceededError,
   getAmendmentScanById,
   InsufficientProposalTextError,
+  isAmendmentScannerGeminiConfigured,
   listAmendmentScansForTopic,
   MIN_PROPOSAL_TEXT_CHARS,
   resolveTopicDocumentText,
@@ -743,11 +745,11 @@ export function createMotieRadarRouter(ctx: ServerRouteContext): express.Router 
         }
       }
 
-      // Verify GEMINI_API_KEY upfront so the user receives immediate feedback instead of a delayed async failure
-      if (!String(process.env.GEMINI_API_KEY || "").trim()) {
+      // Verify a Gemini API key (free-tier or default) upfront so the user receives immediate feedback
+      if (!isAmendmentScannerGeminiConfigured()) {
         return res.status(503).json({
           error:
-            "GEMINI_API_KEY ontbreekt op de server. Stel een gratis Google Gemini API-sleutel in via .env om de Amendementen-Scanner te gebruiken.",
+            "Geen Gemini API-sleutel gevonden op de server. Stel een gratis Google Gemini API-sleutel in via GEMINI_FREE_API_KEY (of GEMINI_API_KEY) in .env om de Amendementen-Scanner te gebruiken.",
           code: "GEMINI_API_KEY_MISSING",
         });
       }
@@ -885,6 +887,13 @@ export function createMotieRadarRouter(ctx: ServerRouteContext): express.Router 
           retryAfterMs: err.retryAfterMs,
         });
       }
+      if (err instanceof GeminiBillingRequiredError) {
+        return res.status(402).json({
+          error: err.message,
+          code: "GEMINI_BILLING_REQUIRED",
+          keySource: err.keySource,
+        });
+      }
       console.error("[AMENDEMENTEN-SCANNER ROUTE FOUT]:", err);
       return res.status(500).json({
         error: err?.message || "Fout bij het starten van de Amendementen-Scanner.",
@@ -932,7 +941,7 @@ export function createMotieRadarRouter(ctx: ServerRouteContext): express.Router 
         const scans = listAmendmentScansForTopic(topicId);
         return res.json({
           scans,
-          geminiConfigured: Boolean(String(process.env.GEMINI_API_KEY || "").trim()),
+          geminiConfigured: isAmendmentScannerGeminiConfigured(),
           attribution: {
             label: "Bron: RaadKijker — de officiële gemeentelijke bron is altijd leidend.",
             url: RAADKIJKER_BASE_URL,

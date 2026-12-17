@@ -619,7 +619,9 @@ export const TopicAmendmentScannerPanel: React.FC<TopicAmendmentScannerPanelProp
             <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <div>
-                <strong>GEMINI_API_KEY ontbreekt op de server.</strong> Configureer een gratis Gemini API-sleutel in{" "}
+                <strong>Geen Gemini API-sleutel geconfigureerd op de server.</strong> Configureer een gratis Gemini API-sleutel via{" "}
+                <code className="px-1 py-0.5 rounded bg-background/60">GEMINI_FREE_API_KEY</code> of{" "}
+                <code className="px-1 py-0.5 rounded bg-background/60">GEMINI_API_KEY</code> in{" "}
                 <code className="px-1 py-0.5 rounded bg-background/60">.env</code> om raadsvoorstellen te scannen.
               </div>
             </div>

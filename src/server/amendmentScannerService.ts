@@ -212,7 +212,7 @@ export class InsufficientProposalTextError extends Error {
 export class GeminiApiKeyMissingError extends Error {
   constructor() {
     super(
-      "GEMINI_API_KEY ontbreekt op de server. Stel een gratis Google Gemini API-sleutel in via .env om de Amendementen-Scanner te gebruiken."
+      "Geen Gemini API-sleutel gevonden op de server. Stel een gratis Google Gemini API-sleutel in via GEMINI_FREE_API_KEY (of GEMINI_API_KEY) in .env om de Amendementen-Scanner te gebruiken."
     );
     this.name = "GeminiApiKeyMissingError";
   }
@@ -225,6 +225,16 @@ export class GeminiQuotaExceededError extends Error {
     super(message);
     this.name = "GeminiQuotaExceededError";
     this.retryAfterMs = retryAfterMs;
+  }
+}
+
+export class GeminiBillingRequiredError extends Error {
+  public readonly keySource: string;
+
+  constructor(message: string, keySource = "GEMINI_API_KEY") {
+    super(message);
+    this.name = "GeminiBillingRequiredError";
+    this.keySource = keySource;
   }
 }
 
@@ -527,6 +537,84 @@ export function prepareProposalTextForGemini(rawText: string): string {
 
 const GEMINI_API_HOST = "generativelanguage.googleapis.com";
 
+export type GeminiKeySource =
+  | "explicit"
+  | "GEMINI_AMENDMENT_API_KEY"
+  | "GEMINI_FREE_API_KEY"
+  | "GEMINI_API_KEY"
+  | "none";
+
+export function normalizeGeminiApiKey(raw: unknown): string {
+  let key = String(raw ?? "")
+    .replace(/[\r\n]/g, "")
+    .trim();
+  if (
+    (key.startsWith('"') && key.endsWith('"')) ||
+    (key.startsWith("'") && key.endsWith("'"))
+  ) {
+    key = key.slice(1, -1).trim();
+  }
+  return key;
+}
+
+/**
+ * Resolves the Gemini API key for the Amendementen-Scanner, prioritizing dedicated
+ * free-tier environment variables over the general GEMINI_API_KEY so a depleted
+ * paid/prepayment project key never blocks free-tier amendment scanning.
+ */
+export function resolveAmendmentScannerGeminiApiKey(
+  explicitKey?: string,
+  env: Record<string, string | undefined> = process.env
+): { apiKey: string; source: GeminiKeySource } {
+  const fromExplicit = normalizeGeminiApiKey(explicitKey);
+  if (fromExplicit) {
+    return { apiKey: fromExplicit, source: "explicit" };
+  }
+  const fromAmendment = normalizeGeminiApiKey(env.GEMINI_AMENDMENT_API_KEY);
+  if (fromAmendment) {
+    return { apiKey: fromAmendment, source: "GEMINI_AMENDMENT_API_KEY" };
+  }
+  const fromFree = normalizeGeminiApiKey(env.GEMINI_FREE_API_KEY);
+  if (fromFree) {
+    return { apiKey: fromFree, source: "GEMINI_FREE_API_KEY" };
+  }
+  const fromDefault = normalizeGeminiApiKey(env.GEMINI_API_KEY);
+  if (fromDefault) {
+    return { apiKey: fromDefault, source: "GEMINI_API_KEY" };
+  }
+  return { apiKey: "", source: "none" };
+}
+
+export function isAmendmentScannerGeminiConfigured(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return resolveAmendmentScannerGeminiApiKey(undefined, env).apiKey.length > 0;
+}
+
+export function formatGeminiHttpError(
+  status: number,
+  rawBody: string,
+  keySource: GeminiKeySource
+): string {
+  const sourceLabel =
+    keySource === "explicit" || keySource === "none" ? "GEMINI_API_KEY" : keySource;
+  const trimmedBody = String(rawBody || "").trim();
+
+  if (status === 402 || /prepayment credits are depleted/i.test(trimmedBody)) {
+    return (
+      `De actieve Gemini API-sleutel (${sourceLabel}) hoort bij een Google AI Studio-project met prepaid/betaalde facturering waarvan het tegoed op is (HTTP 402). ` +
+      `Gratis gebruik wordt door Google per API-sleutel/project bepaald, niet per model. ` +
+      `Maak op https://aistudio.google.com/apikey een gratis sleutel aan op een project zónder billing/prepayment en stel deze op de server in als GEMINI_FREE_API_KEY (of vervang GEMINI_API_KEY), of selecteer een gratis sleutel in Settings > Secrets.`
+    );
+  }
+
+  if (status === 401 || status === 403) {
+    return `Gemini API weigerde toegang (HTTP ${status}). Controleer of ${sourceLabel} geldig is op de server.`;
+  }
+
+  return `Gemini API gaf een fout terug (HTTP ${status}): ${trimmedBody.slice(0, 300)}`;
+}
+
 export async function callGeminiStructuredJson(
   args: GeminiStructuredCallArgs,
   deps?: AmendmentScannerDeps
@@ -535,7 +623,7 @@ export async function callGeminiStructuredJson(
     return deps.geminiInvoker(args);
   }
 
-  const apiKey = String(deps?.geminiApiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
+  const { apiKey, source: keySource } = resolveAmendmentScannerGeminiApiKey(deps?.geminiApiKey);
   if (!apiKey) {
     throw new GeminiApiKeyMissingError();
   }
@@ -588,15 +676,28 @@ export async function callGeminiStructuredJson(
     );
   }
 
-  if (res.status === 401 || res.status === 403) {
-    throw new Error(
-      `Gemini API weigerde toegang (HTTP ${res.status}). Controleer of GEMINI_API_KEY geldig is in .env.`
+  if (res.status === 402) {
+    const errText = await res.text().catch(() => "");
+    throw new GeminiBillingRequiredError(
+      formatGeminiHttpError(res.status, errText, keySource),
+      keySource
     );
   }
 
+  if (res.status === 401 || res.status === 403) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(formatGeminiHttpError(res.status, errText, keySource));
+  }
+
   if (!res.ok) {
-    const errText = (await res.text().catch(() => "")).slice(0, 300);
-    throw new Error(`Gemini API gaf een fout terug (HTTP ${res.status}): ${errText}`);
+    const errText = await res.text().catch(() => "");
+    if (/prepayment credits are depleted/i.test(errText)) {
+      throw new GeminiBillingRequiredError(
+        formatGeminiHttpError(402, errText, keySource),
+        keySource
+      );
+    }
+    throw new Error(formatGeminiHttpError(res.status, errText, keySource));
   }
 
   const payload = await res.json<any>();

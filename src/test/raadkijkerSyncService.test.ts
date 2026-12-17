@@ -13,6 +13,7 @@ import {
   RaadkijkerRateLimitError,
   fetchMotionFullDetails,
   getRaadkijkerStatus,
+  normalizeRaadkijkerApiKey,
   parseCsvStream,
   runBulkSync,
   runIncrementalSync,
@@ -453,5 +454,52 @@ describe("RaadKijker Data-pipeline, Streaming Sync & API v2 (Fase 1)", () => {
     expect(status.targetMunicipality.name).toBe("Steenwijkerland");
     expect(status.counts.syncRuns).toBe(2);
     expect(status.attribution.label).toBe("Bron: RaadKijker");
+  });
+
+  it("normalizes quoted/whitespace API keys and distinguishes invalid-key vs Cloudflare HTTP 403 responses", async () => {
+    expect(normalizeRaadkijkerApiKey(`  "rk_test123"\r\n `)).toBe("rk_test123");
+    expect(normalizeRaadkijkerApiKey(`'rk_test456'`)).toBe("rk_test456");
+
+    db.run(
+      `INSERT INTO rk_motions (id, municipality_code, title, type, result, meeting_date)
+       VALUES ('541854', '0599', '6. Motie 74 Onderzoek P+R- voorzieningen', 'motie', 'aangenomen', '2026-11-10')`
+    );
+
+    const limiter = new RaadkijkerRateLimiter({ maxPerMinute: 40, maxPerDay: 4000, nowFn: () => fixedNowMs });
+
+    const invalidKeyRes = await fetchMotionFullDetails("541854", {
+      db,
+      apiKey: " 'rk_bad_key' ",
+      rateLimiter: limiter,
+      fetchJson: async (_url, headers): Promise<FetchJsonResult> => {
+        expect(headers["X-API-Key"]).toBe("rk_bad_key");
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({ detail: "Invalid or revoked API key" }),
+          text: async () => JSON.stringify({ detail: "Invalid or revoked API key" }),
+        };
+      },
+    });
+    expect(invalidKeyRes.fullTextAvailable).toBe(false);
+    expect(invalidKeyRes.error).toContain("HTTP 403");
+    expect(invalidKeyRes.error).toContain("weigert RAADKIJKER_API_KEY");
+
+    const cfRes = await fetchMotionFullDetails("541854", {
+      db,
+      apiKey: "rk_valid_key",
+      rateLimiter: limiter,
+      fetchJson: async (): Promise<FetchJsonResult> => ({
+        ok: false,
+        status: 403,
+        headers: new Headers({ "content-type": "text/html", "cf-mitigated": "challenge" }),
+        json: async () => ({}),
+        text: async () => "<html><title>Just a moment...</title></html>",
+      }),
+    });
+    expect(cfRes.fullTextAvailable).toBe(false);
+    expect(cfRes.error).toContain("HTTP 403");
+    expect(cfRes.error).toContain("Cloudflare");
   });
 });

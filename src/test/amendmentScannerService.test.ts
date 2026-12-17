@@ -5,6 +5,9 @@ import {
   ConfidentialityConfirmationRequiredError,
   InsufficientProposalTextError,
   detectConfidentialitySignals,
+  formatGeminiHttpError,
+  normalizeGeminiApiKey,
+  resolveAmendmentScannerGeminiApiKey,
   runAmendmentScan,
   verifyJudgeEvaluations,
   verifyQuoteInSourceText,
@@ -624,5 +627,39 @@ Want de druk op de passantenkom is de afgelopen seizoenen toegenomen en vraagt o
       verifyQuoteInSourceText("volledig verzonnen citaat dat nergens voorkomt", source)
     ).toBe(false);
     expect(verifyQuoteInSourceText("SPUK", source)).toBe(false); // too short (< 3 tokens)
+  });
+
+  it("prioritizes dedicated free-tier Gemini keys over GEMINI_API_KEY and formats HTTP 402 clearly", () => {
+    expect(normalizeGeminiApiKey(' "AIza-free-key-123" \r\n')).toBe("AIza-free-key-123");
+
+    expect(
+      resolveAmendmentScannerGeminiApiKey(undefined, {
+        GEMINI_API_KEY: "paid-key",
+        GEMINI_FREE_API_KEY: "free-key",
+        GEMINI_AMENDMENT_API_KEY: "amendment-free-key",
+      })
+    ).toEqual({ apiKey: "amendment-free-key", source: "GEMINI_AMENDMENT_API_KEY" });
+
+    expect(
+      resolveAmendmentScannerGeminiApiKey(undefined, {
+        GEMINI_API_KEY: "paid-key",
+        GEMINI_FREE_API_KEY: "'free-key'",
+      })
+    ).toEqual({ apiKey: "free-key", source: "GEMINI_FREE_API_KEY" });
+
+    expect(
+      resolveAmendmentScannerGeminiApiKey(undefined, {
+        GEMINI_API_KEY: "default-key",
+      })
+    ).toEqual({ apiKey: "default-key", source: "GEMINI_API_KEY" });
+
+    const err402 = formatGeminiHttpError(
+      402,
+      '{"error":{"code":402,"message":"Your prepayment credits are depleted."}}',
+      "GEMINI_API_KEY"
+    );
+    expect(err402).toContain("HTTP 402");
+    expect(err402).toContain("GEMINI_FREE_API_KEY");
+    expect(err402).toContain("aistudio.google.com/apikey");
   });
 });
