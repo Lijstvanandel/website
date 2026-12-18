@@ -6,6 +6,7 @@ import {
 } from "./sqliteDatabase.js";
 import {
   normalizeMunicipalityKey,
+  normalizeRaadkijkerSourceUrl,
   resolveTargetMunicipalityName,
   type RaadkijkerMotionRow,
   type VotesSummary,
@@ -1850,7 +1851,17 @@ function hydrateClusterRow(row: Record<string, any>): RadarClusterRecord {
     programMatchScore: Number(row.program_match_score || 0),
     totalScore: Number(row.total_score || 0),
     steenwijkerlandStatus: (row.steenwijkerland_status || "nieuw") as SteenwijkerlandStatus,
-    steenwijkerlandMatches: safeJson<WorkerLocalMatchResult[]>(row.steenwijkerland_matches_json, []),
+    steenwijkerlandMatches: safeJson<WorkerLocalMatchResult[]>(
+      row.steenwijkerland_matches_json,
+      []
+    ).map((item) =>
+      item.sourceType === "rk_motion"
+        ? {
+            ...item,
+            sourceUrl: normalizeRaadkijkerSourceUrl(item.sourceUrl, item.id),
+          }
+        : item
+    ),
     decisionTrace: safeJson<ClusterDecisionTrace>(row.decision_trace_json, {} as ClusterDecisionTrace),
     representativeMotionId: String(row.representative_motion_id || ""),
     motionIds: safeJson<string[]>(row.motion_ids_json, []),
@@ -1962,6 +1973,7 @@ export interface ClusterMotionDetailItem {
   proposers: any;
   votesSummary: VotesSummary | null;
   sourceUrl: string | null;
+  documentUrl: string | null;
 }
 
 export function getRadarClusterDetail(
@@ -2012,7 +2024,8 @@ export function getRadarClusterDetail(
     fullText: m.full_text || null,
     proposers: safeJson(m.proposers_json, null),
     votesSummary: parseVotesSummary(m.votes_summary_json),
-    sourceUrl: m.source_url || null,
+    sourceUrl: normalizeRaadkijkerSourceUrl(m.source_url, String(m.id)),
+    documentUrl: m.document_url || null,
   }));
 
   return { cluster, motions };

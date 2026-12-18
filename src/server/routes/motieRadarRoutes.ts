@@ -7,6 +7,7 @@ import {
   enqueueRaadkijkerSync,
   fetchMotionFullDetails,
   getRaadkijkerStatus,
+  normalizeRaadkijkerSourceUrl,
   RAADKIJKER_BASE_URL,
   RaadkijkerRateLimitError,
   type RaadkijkerSyncType,
@@ -558,9 +559,17 @@ export function createMotieRadarRouter(ctx: ServerRouteContext): express.Router 
           });
         }
 
+        const normalizedSourceUrl = normalizeRaadkijkerSourceUrl(
+          result.motion.source_url,
+          result.motion.id
+        );
+
         return res.status(200).json({
           motion: {
             ...result.motion,
+            source_url: normalizedSourceUrl,
+            sourceUrl: normalizedSourceUrl,
+            documentUrl: result.motion.document_url || null,
             fullText: result.motion.full_text || null,
             proposers: safeParseJson(result.motion.proposers_json),
             votesSummary: safeParseJson(result.motion.votes_summary_json),

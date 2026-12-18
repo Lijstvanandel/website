@@ -123,6 +123,7 @@ export const RAADKIJKER_SCHEMA_STATEMENTS: readonly string[] = [
     proposers_json TEXT,
     votes_summary_json TEXT,
     source_url TEXT,
+    document_url TEXT,
     fetched_full_at TEXT,
     raw_updated_at TEXT
   )`,
@@ -200,6 +201,35 @@ export function ensureRaadkijkerSchema(targetDb?: any): void {
   if (!db) return;
   for (const stmt of RAADKIJKER_SCHEMA_STATEMENTS) {
     db.run(stmt);
+  }
+
+  // Idempotent column migration: add document_url to existing rk_motions tables
+  try {
+    const colInfo = db.exec("PRAGMA table_info(rk_motions)");
+    const colNames = new Set<string>(
+      (colInfo?.[0]?.values || []).map((row: any[]) => String(row[1] || "").toLowerCase())
+    );
+    if (!colNames.has("document_url")) {
+      db.run("ALTER TABLE rk_motions ADD COLUMN document_url TEXT");
+    }
+  } catch {
+    // Column already exists or table unavailable
+  }
+
+  // Idempotently repair legacy broken plural /moties/ URLs to RaadKijker's real /motie/{id} route
+  try {
+    db.run(
+      `UPDATE rk_motions
+       SET source_url = REPLACE(source_url, 'https://raadkijker.nl/moties/', 'https://raadkijker.nl/motie/')
+       WHERE source_url LIKE 'https://raadkijker.nl/moties/%'`
+    );
+    db.run(
+      `UPDATE rk_motions
+       SET source_url = REPLACE(source_url, 'https://www.raadkijker.nl/moties/', 'https://raadkijker.nl/motie/')
+       WHERE source_url LIKE 'https://www.raadkijker.nl/moties/%'`
+    );
+  } catch {
+    // Ignore non-fatal URL repair errors
   }
 }
 

@@ -161,6 +161,7 @@ export interface ClusterMotionDetailDto {
     parties_against?: Record<string, number>;
   } | null;
   sourceUrl: string | null;
+  documentUrl?: string | null;
 }
 
 export interface RadarStatusResponse {
@@ -376,6 +377,15 @@ export function toSafeHttpUrl(raw?: string | null): string | null {
   try {
     const parsed = new URL(s);
     if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      const host = parsed.hostname.toLowerCase();
+      if (
+        (host === "raadkijker.nl" || host === "www.raadkijker.nl") &&
+        /^\/moties\/[^/]+/i.test(parsed.pathname)
+      ) {
+        parsed.protocol = "https:";
+        parsed.hostname = "raadkijker.nl";
+        parsed.pathname = parsed.pathname.replace(/^\/moties\//i, "/motie/");
+      }
       return parsed.toString();
     }
   } catch {

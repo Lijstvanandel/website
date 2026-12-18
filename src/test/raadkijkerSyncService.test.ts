@@ -11,9 +11,11 @@ import {
   RAADKIJKER_DUMP_URLS,
   RaadkijkerRateLimiter,
   RaadkijkerRateLimitError,
+  buildRaadkijkerMotionUrl,
   fetchMotionFullDetails,
   getRaadkijkerStatus,
   normalizeRaadkijkerApiKey,
+  normalizeRaadkijkerSourceUrl,
   parseCsvStream,
   runBulkSync,
   runIncrementalSync,
@@ -501,5 +503,168 @@ describe("RaadKijker Data-pipeline, Streaming Sync & API v2 (Fase 1)", () => {
     expect(cfRes.fullTextAvailable).toBe(false);
     expect(cfRes.error).toContain("HTTP 403");
     expect(cfRes.error).toContain("Cloudflare");
+  });
+
+  it("uses singular /motie/{id} URLs, repairs legacy /moties/ rows in SQLite, and stores bron_document_url", async () => {
+    expect(buildRaadkijkerMotionUrl("518481")).toBe("https://raadkijker.nl/motie/518481");
+    expect(normalizeRaadkijkerSourceUrl("https://raadkijker.nl/moties/518481")).toBe(
+      "https://raadkijker.nl/motie/518481"
+    );
+    expect(normalizeRaadkijkerSourceUrl("https://www.raadkijker.nl/moties/518481")).toBe(
+      "https://raadkijker.nl/motie/518481"
+    );
+
+    db.run(
+      `INSERT INTO rk_motions (id, municipality_code, title, type, result, meeting_date, source_url)
+       VALUES ('518481', '0275', 'M5 VVD – Grip op externe inhuur', 'motie', 'aangenomen', '2026-11-03', 'https://raadkijker.nl/moties/518481')`
+    );
+
+    ensureRaadkijkerSchema(db);
+    const repaired = queryAll(db, "SELECT source_url FROM rk_motions WHERE id = '518481'")[0];
+    expect(repaired.source_url).toBe("https://raadkijker.nl/motie/518481");
+
+    const gemeentenCsv = "code,naam,provincie,inwoners\nGM0275,Rheden,Gelderland,43500\n";
+    const motiesCsv =
+      "id,gemeente_code,titel,samenvatting,type,uitslag,datum,partij,bron_document_url\n" +
+      "518481,GM0275,M5 VVD – Grip op externe inhuur,Beperk externe inhuur,motie,aangenomen,2026-11-03,VVD,https://fsn1.your-objectstorage.com/woozi-dev/documents/rheden-m5.pdf\n";
+
+    await runBulkSync({
+      db,
+      nowFn: () => fixedNowMs,
+      syncMonths: 12,
+      sleepFn: async () => {},
+      fetchStream: async (url) => {
+        if (url === RAADKIJKER_DUMP_URLS.gemeenten) return gzippedStreamFromCsv(gemeentenCsv);
+        if (url === RAADKIJKER_DUMP_URLS.raadsleden) return gzippedStreamFromCsv("id,gemeente_code,naam,partij\n");
+        if (url === RAADKIJKER_DUMP_URLS.moties) return gzippedStreamFromCsv(motiesCsv);
+        if (url === RAADKIJKER_DUMP_URLS.stemmen) return gzippedStreamFromCsv("motie_id,raadslid_id,stem\n");
+        if (url === RAADKIJKER_DUMP_URLS.documenten) return gzippedStreamFromCsv("id,gemeente_code,titel,type,datum\n");
+        throw new Error(`Unexpected URL ${url}`);
+      },
+    });
+
+    const syncedRow = queryAll(db, "SELECT source_url, document_url FROM rk_motions WHERE id = '518481'")[0];
+    expect(syncedRow.source_url).toBe("https://raadkijker.nl/motie/518481");
+    expect(syncedRow.document_url).toBe(
+      "https://fsn1.your-objectstorage.com/woozi-dev/documents/rheden-m5.pdf"
+    );
+  });
+
+  it("falls back to API v1 on Cloudflare HTTP 403 and then to direct PDF extraction when both APIs are blocked", async () => {
+    const limiter = new RaadkijkerRateLimiter({ maxPerMinute: 40, maxPerDay: 4000, nowFn: () => fixedNowMs });
+
+    // Case 1: API v2 blocked by Cloudflare 403 -> API v1 succeeds with Dutch schema
+    db.run(
+      `INSERT INTO rk_motions (id, municipality_code, title, type, result, meeting_date, source_url)
+       VALUES ('518481', '0275', 'M5 VVD – Grip op externe inhuur', 'motie', 'aangenomen', '2026-11-03', 'https://raadkijker.nl/moties/518481')`
+    );
+
+    const v1Urls: string[] = [];
+    const v1FallbackRes = await fetchMotionFullDetails("518481", {
+      db,
+      apiKey: "rk_valid_key",
+      rateLimiter: limiter,
+      fetchJson: async (url): Promise<FetchJsonResult> => {
+        v1Urls.push(url);
+        if (url.includes("/api/v2/motions/518481")) {
+          return {
+            ok: false,
+            status: 403,
+            headers: new Headers({ "content-type": "text/html", "cf-mitigated": "challenge" }),
+            json: async () => ({}),
+            text: async () => "<html><title>Just a moment...</title></html>",
+          };
+        }
+        if (url.includes("/api/v1/moties/518481")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ "content-type": "application/json" }),
+            json: async () => ({
+              id: 518481,
+              titel: "M5 VVD – Grip op externe inhuur",
+              document_tekst:
+                "Constaterende dat de kosten voor externe inhuur stijgen; verzoekt het college een plafond in te stellen.",
+              bron_document_url: "https://fsn1.your-objectstorage.com/woozi-dev/documents/rheden-m5.pdf",
+              stemmen_voor: 26,
+              stemmen_tegen: 1,
+            }),
+            text: async () => "",
+          };
+        }
+        throw new Error(`Unexpected URL ${url}`);
+      },
+    });
+
+    expect(v1Urls.some((u) => u.includes("/api/v2/motions/518481"))).toBe(true);
+    expect(v1Urls.some((u) => u.includes("/api/v1/moties/518481"))).toBe(true);
+    expect(v1FallbackRes.fullTextAvailable).toBe(true);
+    expect(v1FallbackRes.motion?.full_text).toContain("kosten voor externe inhuur");
+    expect(v1FallbackRes.motion?.source_url).toBe("https://raadkijker.nl/motie/518481");
+    expect(v1FallbackRes.motion?.document_url).toBe(
+      "https://fsn1.your-objectstorage.com/woozi-dev/documents/rheden-m5.pdf"
+    );
+
+    // Case 2: Both API v2 and API v1 blocked by Cloudflare 403 -> direct PDF extraction succeeds
+    db.run(
+      `INSERT INTO rk_motions (id, municipality_code, title, type, result, meeting_date, source_url, document_url)
+       VALUES ('518482', '0275', 'M6 – Direct PDF fallback', 'motie', 'aangenomen', '2026-11-03', 'https://raadkijker.nl/moties/518482', 'https://fsn1.your-objectstorage.com/woozi-dev/documents/rheden-m6.pdf')`
+    );
+
+    let pdfRequestedUrl: string | null = null;
+    const pdfFallbackRes = await fetchMotionFullDetails("518482", {
+      db,
+      apiKey: "rk_valid_key",
+      rateLimiter: limiter,
+      fetchJson: async (): Promise<FetchJsonResult> => ({
+        ok: false,
+        status: 403,
+        headers: new Headers({ "content-type": "text/html", "cf-mitigated": "challenge" }),
+        json: async () => ({}),
+        text: async () => "<html><title>Just a moment...</title></html>",
+      }),
+      fetchPdfText: async (docUrl) => {
+        pdfRequestedUrl = docUrl;
+        return "De raad van de gemeente Rheden, in vergadering bijeen, verzoekt het college grip te houden op externe inhuur.";
+      },
+    });
+
+    expect(pdfRequestedUrl).toBe("https://fsn1.your-objectstorage.com/woozi-dev/documents/rheden-m6.pdf");
+    expect(pdfFallbackRes.fullTextAvailable).toBe(true);
+    expect(pdfFallbackRes.motion?.full_text).toContain("grip te houden op externe inhuur");
+    expect(pdfFallbackRes.motion?.source_url).toBe("https://raadkijker.nl/motie/518482");
+
+    // Confirm persisted in SQLite cache
+    const cachedRow = queryAll(db, "SELECT full_text, source_url FROM rk_motions WHERE id = '518482'")[0];
+    expect(cachedRow.full_text).toContain("grip te houden op externe inhuur");
+    expect(cachedRow.source_url).toBe("https://raadkijker.nl/motie/518482");
+
+    // Case 3: Invalid API key 403 must NOT trigger v1 or PDF fallback
+    let fallbackCalled = false;
+    db.run(
+      `INSERT INTO rk_motions (id, municipality_code, title, type, result, meeting_date, document_url)
+       VALUES ('518483', '0275', 'M7 – Invalid key test', 'motie', 'aangenomen', '2026-11-03', 'https://fsn1.your-objectstorage.com/woozi-dev/documents/rheden-m7.pdf')`
+    );
+    const badKeyRes = await fetchMotionFullDetails("518483", {
+      db,
+      apiKey: "rk_invalid",
+      rateLimiter: limiter,
+      fetchJson: async (url): Promise<FetchJsonResult> => {
+        if (url.includes("/api/v1/")) fallbackCalled = true;
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({ detail: "Invalid API key" }),
+          text: async () => JSON.stringify({ detail: "Invalid API key" }),
+        };
+      },
+      fetchPdfText: async () => {
+        fallbackCalled = true;
+        return "Should not be called";
+      },
+    });
+    expect(badKeyRes.fullTextAvailable).toBe(false);
+    expect(fallbackCalled).toBe(false);
   });
 });

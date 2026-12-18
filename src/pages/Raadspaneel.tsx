@@ -599,6 +599,17 @@ export default function Raadspaneel() {
     } catch (_e) {
       // ignore
     }
+    if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+      window.requestAnimationFrame(() => {
+        const detailEl = document.getElementById("agenda-topic-detail-section");
+        if (detailEl) {
+          const rect = detailEl.getBoundingClientRect();
+          if (rect.top > window.innerHeight * 0.65) {
+            detailEl.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        }
+      });
+    }
   }, [setSearchParams, activeMunicipality]);
 
   // Single Source of Truth: update any topic in the authoritative topics array and sync IndexedDB & activeDoc immediately
@@ -2737,11 +2748,11 @@ export default function Raadspaneel() {
           </div>
         </div>
 
-        {/* Main 2-Column Interface: Left List, Right Detail & Notes */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Main Agenda Layout: Mobile vertical list + detail; Laptop/PC responsive tile grid above full-width detail */}
+        <div className="grid grid-cols-1 gap-6 items-start">
           
-          {/* Left Column: Agenda List (5 Cols) */}
-          <div id="agenda-topics-found-section" className="lg:col-span-5 space-y-3">
+          {/* Agenda Topics Overview */}
+          <div id="agenda-topics-found-section" className="space-y-3">
             <div className="flex items-center justify-between text-xs font-semibold text-muted-foreground px-1">
               <span>Gevonden onderwerpen ({filteredTopics.length})</span>
               <span>Klik om stukken in te zien</span>
@@ -2766,7 +2777,7 @@ export default function Raadspaneel() {
               </div>
             ) : (
               <div
-                className="space-y-2.5 max-h-[720px] overflow-y-auto pr-1"
+                className="space-y-2.5 max-h-[720px] overflow-y-auto pr-1 lg:space-y-0 lg:max-h-none lg:overflow-visible lg:pr-0 lg:grid lg:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 lg:gap-3"
                 onScroll={(e) => {
                   const target = e.currentTarget;
                   if (target.scrollTop + target.clientHeight >= target.scrollHeight - 150) {
@@ -2789,7 +2800,7 @@ export default function Raadspaneel() {
                     <div
                       key={topic.id}
                       onClick={() => handleSelectTopic(topic.id)}
-                      className={`p-4 rounded-2xl border text-left cursor-pointer transition-all duration-200 relative group ${
+                      className={`p-4 rounded-2xl border text-left cursor-pointer transition-all duration-200 relative group lg:flex lg:flex-col lg:h-full ${
                         isSelected
                           ? "bg-accent/10 border-accent shadow-sm ring-1 ring-accent"
                           : "bg-card hover:bg-muted/40 border-border"
@@ -2883,9 +2894,9 @@ export default function Raadspaneel() {
                       )}
 
                       {/* Footer Info: Assignment & Read Progress */}
-                      <div className="flex items-center justify-between pt-2.5 border-t border-border/50 text-[11px] gap-2">
+                      <div className="flex items-center justify-between pt-2.5 border-t border-border/50 text-[11px] gap-2 lg:mt-auto">
                         {/* Assignee */}
-                        <div className="flex items-center gap-1.5 truncate text-foreground/85">
+                        <div className="flex items-center gap-1.5 min-w-0 truncate text-foreground/85">
                           <UserCheck className="w-3.5 h-3.5 text-accent shrink-0" />
                           <span className="truncate">
                             {topic.assignedName ? (
@@ -2924,7 +2935,7 @@ export default function Raadspaneel() {
                                 title="Parkeer dit onderwerp (reden verplicht)"
                               >
                                 <PauseCircle className="w-3 h-3 text-amber-500" />
-                                <span className="hidden sm:inline">Parkeer</span>
+                                <span className="hidden sm:inline 2xl:hidden">Parkeer</span>
                               </button>
                             )
                           )}
@@ -2972,7 +2983,7 @@ export default function Raadspaneel() {
                 })}
 
                 {filteredTopics.length > visibleTopicsCount && (
-                  <div className="pt-2 text-center">
+                  <div className="pt-2 text-center lg:col-span-full lg:pt-1">
                     <Button
                       type="button"
                       variant="ghost"
@@ -2988,8 +2999,8 @@ export default function Raadspaneel() {
             )}
           </div>
 
-          {/* Right Column: Topic Details, Document Viewer & Fractienotities (7 Cols) */}
-          <div className="lg:col-span-7 space-y-6">
+          {/* Topic Details, Document Viewer & Fractienotities */}
+          <div id="agenda-topic-detail-section" className="space-y-6 scroll-mt-24">
             {selectedTopic ? (
               <div className="bg-card rounded-2xl border border-border p-6 shadow-sm space-y-6">
                 

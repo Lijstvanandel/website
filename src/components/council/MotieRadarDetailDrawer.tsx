@@ -187,6 +187,8 @@ export const MotieRadarDetailDrawer: React.FC<MotieRadarDetailDrawerProps> = ({
                   fullTextAvailable: Boolean(data.fullTextAvailable || resolvedFullText),
                   proposers: data.motion.proposers || m.proposers,
                   votesSummary: data.motion.votesSummary || m.votesSummary,
+                  sourceUrl: data.motion.sourceUrl || data.motion.source_url || m.sourceUrl,
+                  documentUrl: data.motion.documentUrl || data.motion.document_url || m.documentUrl,
                 }
               : m
           )
@@ -623,6 +625,7 @@ export const MotieRadarDetailDrawer: React.FC<MotieRadarDetailDrawerProps> = ({
                 <div className="space-y-2.5">
                   {motions.map((motion) => {
                     const safeUrl = toSafeHttpUrl(motion.sourceUrl);
+                    const safeDocUrl = toSafeHttpUrl(motion.documentUrl);
                     const votes = motion.votesSummary;
                     const isLoadingText = Boolean(loadingMotionIds[motion.id]);
                     const warning = motionWarnings[motion.id];
@@ -666,6 +669,16 @@ export const MotieRadarDetailDrawer: React.FC<MotieRadarDetailDrawerProps> = ({
                                 className="inline-flex items-center gap-1 text-xs text-primary hover:underline whitespace-nowrap"
                               >
                                 RaadKijker <ExternalLink className="h-3 w-3" />
+                              </a>
+                            )}
+                            {safeDocUrl && safeDocUrl !== safeUrl && (
+                              <a
+                                href={safeDocUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground hover:underline whitespace-nowrap"
+                              >
+                                PDF <ExternalLink className="h-3 w-3" />
                               </a>
                             )}
                           </div>

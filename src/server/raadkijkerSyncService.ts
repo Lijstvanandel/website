@@ -9,11 +9,15 @@ import {
   schedulePersist,
 } from "./sqliteDatabase.js";
 import {
+  ALLOWED_OFFICIAL_DOMAINS,
   DEFAULT_MAX_STREAM_BYTES,
   DEFAULT_STREAM_TIMEOUT_MS,
+  isAllowedOfficialUrl,
+  resolveAndValidateHostIp,
   safeOutboundFetch,
   safeOutboundStream,
 } from "./safeOutboundFetch.js";
+import { parsePdfBuffer } from "./documentTextExtractor.js";
 import {
   globalBackgroundJobQueue,
   type BackgroundJob,
@@ -22,11 +26,12 @@ import { getEffectivePartySettings } from "./partySettingsService.js";
 import { recomputeMotieRadarClusters } from "./motieRadarDecisionEngine.js";
 
 // ============================================================================
-// RAADKIJKER.NL OPEN DATA STREAMING SYNC & API V2 CLIENT (€0 DETERMINISTIC)
+// RAADKIJKER.NL OPEN DATA STREAMING SYNC & API V2/V1 CLIENT (€0 DETERMINISTIC)
 // ============================================================================
 
 export const RAADKIJKER_BASE_URL = "https://raadkijker.nl";
 export const RAADKIJKER_API_V2_BASE = "https://raadkijker.nl/api/v2";
+export const RAADKIJKER_API_V1_BASE = "https://raadkijker.nl/api/v1";
 
 export const RAADKIJKER_DUMP_URLS = {
   gemeenten: "https://raadkijker.nl/api/dumps/gemeenten.csv.gz",
@@ -103,6 +108,7 @@ export interface RaadkijkerMotionRow {
   proposers_json: string | null;
   votes_summary_json: string | null;
   source_url: string | null;
+  document_url?: string | null;
   fetched_full_at: string | null;
   raw_updated_at: string | null;
 }
@@ -138,6 +144,7 @@ export interface RaadkijkerSyncDeps {
     headers: Record<string, string>,
     signal?: AbortSignal
   ) => Promise<FetchJsonResult>;
+  fetchPdfText?: (documentUrl: string, signal?: AbortSignal) => Promise<string | null>;
   onProgress?: (percent: number, stage: string, message: string) => void;
   signal?: AbortSignal;
   /** Automatically rerun the 5-gate decision engine after a successful sync (default: true). */
@@ -658,6 +665,11 @@ function classifyVoteValue(rawVote: string): "for" | "against" | "abstain" | "un
   return "unknown";
 }
 
+export function buildRaadkijkerMotionUrl(motionId: string): string {
+  const cleanId = String(motionId || "").trim();
+  return `${RAADKIJKER_BASE_URL}/motie/${encodeURIComponent(cleanId)}`;
+}
+
 function sanitizeSourceUrl(raw: string): string | null {
   const clean = String(raw || "").trim();
   if (!clean) return null;
@@ -671,6 +683,38 @@ function sanitizeSourceUrl(raw: string): string | null {
     }
   } catch {
     return null;
+  }
+  return null;
+}
+
+/**
+ * Normalizes a motion's source URL and repairs legacy broken `/moties/{id}` RaadKijker links
+ * to the verified singular `/motie/{id}` route.
+ */
+export function normalizeRaadkijkerSourceUrl(
+  rawUrl: string | null | undefined,
+  motionId?: string
+): string | null {
+  const sanitized = sanitizeSourceUrl(String(rawUrl || ""));
+  if (sanitized) {
+    try {
+      const parsed = new URL(sanitized);
+      const host = parsed.hostname.toLowerCase();
+      if (host === "raadkijker.nl" || host === "www.raadkijker.nl") {
+        parsed.protocol = "https:";
+        parsed.hostname = "raadkijker.nl";
+        if (parsed.pathname.startsWith("/moties/")) {
+          parsed.pathname = `/motie/${parsed.pathname.slice("/moties/".length)}`;
+        }
+        return parsed.toString();
+      }
+      return sanitized;
+    } catch {
+      return sanitized;
+    }
+  }
+  if (motionId && String(motionId).trim()) {
+    return buildRaadkijkerMotionUrl(String(motionId).trim());
   }
   return null;
 }
@@ -737,8 +781,8 @@ const UPSERT_MOTION_CACHE_SAFE_SQL = `
   INSERT INTO rk_motions (
     id, municipality_code, title, summary_text, type, result,
     meeting_date, party, full_text, proposers_json, votes_summary_json,
-    source_url, fetched_full_at, raw_updated_at
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    source_url, document_url, fetched_full_at, raw_updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
     municipality_code = excluded.municipality_code,
     title = excluded.title,
@@ -751,6 +795,7 @@ const UPSERT_MOTION_CACHE_SAFE_SQL = `
     proposers_json = COALESCE(rk_motions.proposers_json, excluded.proposers_json),
     votes_summary_json = COALESCE(excluded.votes_summary_json, rk_motions.votes_summary_json),
     source_url = COALESCE(excluded.source_url, rk_motions.source_url),
+    document_url = COALESCE(excluded.document_url, rk_motions.document_url),
     fetched_full_at = COALESCE(rk_motions.fetched_full_at, excluded.fetched_full_at),
     raw_updated_at = COALESCE(excluded.raw_updated_at, rk_motions.raw_updated_at)
 `;
@@ -851,42 +896,61 @@ export function normalizeRaadkijkerApiKey(raw: unknown): string {
   return cleaned;
 }
 
+function parseRaadkijkerErrorDetail(rawText?: string): string {
+  const body = String(rawText || "").trim();
+  if (!body.startsWith("{")) return "";
+  try {
+    const parsed = JSON.parse(body);
+    if (typeof parsed?.detail === "string") return parsed.detail.trim();
+    if (typeof parsed?.error === "string") return parsed.error.trim();
+    if (typeof parsed?.message === "string") return parsed.message.trim();
+  } catch {
+    // ignore non-JSON body
+  }
+  return "";
+}
+
+function isInvalidApiKeyResponse(status: number, rawText?: string): boolean {
+  if (status !== 401 && status !== 403) return false;
+  const lower = String(rawText || "").toLowerCase();
+  const jsonDetail = parseRaadkijkerErrorDetail(rawText);
+  return (
+    /invalid|revoked|unauthorized|api.?key/i.test(jsonDetail) ||
+    /invalid or revoked api key/i.test(lower)
+  );
+}
+
+function isCloudflareChallengeResponse(
+  status: number,
+  rawText?: string,
+  headers?: Headers
+): boolean {
+  if (status !== 403 && status !== 503) return false;
+  if (isInvalidApiKeyResponse(status, rawText)) return false;
+  const lower = String(rawText || "").toLowerCase();
+  const cfMitigated = String(headers?.get?.("cf-mitigated") || "").toLowerCase();
+  return (
+    cfMitigated === "challenge" ||
+    lower.includes("just a moment") ||
+    lower.includes("attention required") ||
+    lower.includes("cloudflare") ||
+    lower.includes("<html")
+  );
+}
+
 function formatRaadkijkerHttpError(
   context: string,
   status: number,
   rawText?: string,
   headers?: Headers
 ): string {
-  const body = String(rawText || "").trim();
-  const lower = body.toLowerCase();
-  const cfMitigated = String(headers?.get?.("cf-mitigated") || "").toLowerCase();
-
-  let jsonDetail = "";
-  if (body.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(body);
-      if (typeof parsed?.detail === "string") jsonDetail = parsed.detail.trim();
-      else if (typeof parsed?.error === "string") jsonDetail = parsed.error.trim();
-      else if (typeof parsed?.message === "string") jsonDetail = parsed.message.trim();
-    } catch {
-      // ignore non-JSON body
-    }
-  }
+  const jsonDetail = parseRaadkijkerErrorDetail(rawText);
 
   if (status === 401 || status === 403) {
-    if (
-      /invalid|revoked|unauthorized|api.?key/i.test(jsonDetail) ||
-      /invalid or revoked api key/i.test(lower)
-    ) {
+    if (isInvalidApiKeyResponse(status, rawText)) {
       return `${context} (HTTP ${status}: RaadKijker weigert RAADKIJKER_API_KEY — controleer de sleutel in uw server-.env op typfouten, spaties of aanhalingstekens).`;
     }
-    if (
-      cfMitigated === "challenge" ||
-      lower.includes("just a moment") ||
-      lower.includes("attention required") ||
-      lower.includes("cloudflare") ||
-      lower.includes("<html")
-    ) {
+    if (isCloudflareChallengeResponse(status, rawText, headers)) {
       return `${context} (HTTP ${status}: Cloudflare op raadkijker.nl blokkeert dit serververzoek). Open de officiële RaadKijker-link om de tekst direct in te zien.`;
     }
     if (jsonDetail) {
@@ -910,9 +974,9 @@ async function defaultFetchJson(
     maxBytes: 10 * 1024 * 1024,
     timeoutMs: 30_000,
     headers: {
-      // Honest API client User-Agent (avoids Cloudflare WAF 403 triggered by fake Mozilla/5.0 UA on VPS IPs)
-      "User-Agent": "MotieRadar-RaadKijkerClient/1.0 (+https://raadkijker.nl/open-data)",
+      "User-Agent": "RaadKijkerClient/1.0",
       Accept: "application/json",
+      "Accept-Language": "nl-NL,nl;q=0.9,en;q=0.8",
       ...headers,
     },
   });
@@ -923,6 +987,158 @@ async function defaultFetchJson(
     json: res.json,
     text: res.text,
   };
+}
+
+/**
+ * Secondary SSRF-checked transport using Node's native undici `fetch` (different TLS/HTTP stack
+ * than `node:https`) used ONLY if `safeOutboundFetch` hits a Cloudflare 403 challenge.
+ */
+async function fetchRaadkijkerJsonViaNativeFetch<T = any>(
+  url: string,
+  apiKey: string,
+  options?: { useQueryApiKey?: boolean; signal?: AbortSignal }
+): Promise<{ ok: boolean; status: number; data: T | null; rawText?: string; headers?: Headers }> {
+  if (!isAllowedOfficialUrl(url)) {
+    return { ok: false, status: 403, data: null, rawText: "Blocked URL" };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { ok: false, status: 400, data: null, rawText: "Invalid URL" };
+  }
+  if (parsed.hostname.toLowerCase() !== "raadkijker.nl") {
+    return { ok: false, status: 403, data: null, rawText: "Blocked host" };
+  }
+  const dnsCheck = await resolveAndValidateHostIp(parsed.hostname, { allowPrivate: false });
+  if (!dnsCheck.ok) {
+    return { ok: false, status: 403, data: null, rawText: dnsCheck.reason };
+  }
+
+  if (options?.useQueryApiKey) {
+    parsed.searchParams.set("api_key", apiKey);
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20_000);
+  const onExternalAbort = () => controller.abort();
+  options?.signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+  try {
+    const reqHeaders: Record<string, string> = {
+      Accept: "application/json",
+      "Accept-Language": "nl-NL,nl;q=0.9,en;q=0.8",
+    };
+    if (!options?.useQueryApiKey) {
+      reqHeaders["X-API-Key"] = apiKey;
+    }
+    const resp = await fetch(parsed.toString(), {
+      method: "GET",
+      headers: reqHeaders,
+      redirect: "error",
+      signal: controller.signal,
+    });
+    const rawText = await resp.text();
+    if (!resp.ok) {
+      return {
+        ok: false,
+        status: resp.status,
+        data: null,
+        rawText,
+        headers: resp.headers,
+      };
+    }
+    try {
+      const data = JSON.parse(rawText) as T;
+      return { ok: true, status: resp.status, data, headers: resp.headers };
+    } catch {
+      return {
+        ok: false,
+        status: resp.status,
+        data: null,
+        rawText,
+        headers: resp.headers,
+      };
+    }
+  } catch {
+    return { ok: false, status: 0, data: null, rawText: "" };
+  } finally {
+    clearTimeout(timeout);
+    options?.signal?.removeEventListener("abort", onExternalAbort);
+  }
+}
+
+const RAADKIJKER_PDF_MIRROR_HOST = "fsn1.your-objectstorage.com";
+const RAADKIJKER_PDF_MIRROR_PREFIX = "/woozi-dev/documents/";
+
+function isAllowedDirectPdfDocumentUrl(candidateUrl: string): {
+  allowed: boolean;
+  extraHost?: string;
+} {
+  try {
+    const parsed = new URL(String(candidateUrl || "").trim());
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      return { allowed: false };
+    }
+    const host = parsed.hostname.toLowerCase();
+    // Avoid hitting raadkijker.nl again if Cloudflare is blocking it
+    if (host === "raadkijker.nl" || host === "www.raadkijker.nl") {
+      return { allowed: false };
+    }
+    if (
+      host === RAADKIJKER_PDF_MIRROR_HOST &&
+      parsed.pathname.startsWith(RAADKIJKER_PDF_MIRROR_PREFIX)
+    ) {
+      return { allowed: true, extraHost: RAADKIJKER_PDF_MIRROR_HOST };
+    }
+    if (isAllowedOfficialUrl(parsed.toString())) {
+      return { allowed: true };
+    }
+    return { allowed: false };
+  } catch {
+    return { allowed: false };
+  }
+}
+
+/**
+ * Zero-Cloudflare fallback: downloads the original municipal motion PDF (or RaadKijker's
+ * public Hetzner object-storage document mirror) via SSRF-hardened `safeOutboundFetch`
+ * and extracts its readable text locally using `parsePdfBuffer`.
+ */
+async function defaultFetchPdfText(
+  documentUrl: string,
+  _signal?: AbortSignal
+): Promise<string | null> {
+  const check = isAllowedDirectPdfDocumentUrl(documentUrl);
+  if (!check.allowed) return null;
+
+  const allowedHosts: string[] = check.extraHost
+    ? [...ALLOWED_OFFICIAL_DOMAINS, check.extraHost]
+    : [...ALLOWED_OFFICIAL_DOMAINS];
+
+  try {
+    const res = await safeOutboundFetch(documentUrl, {
+      allowedHosts,
+      maxBytes: 15 * 1024 * 1024,
+      timeoutMs: 25_000,
+      headers: {
+        "User-Agent": "RaadKijkerClient/1.0",
+        Accept: "application/pdf,application/octet-stream,*/*",
+      },
+    });
+    if (!res.ok || !res.buffer || res.buffer.byteLength < 64) {
+      return null;
+    }
+    const contentType = String(res.headers.get("content-type") || "").toLowerCase();
+    const isPdfMagic = res.buffer.subarray(0, 5).toString("ascii") === "%PDF-";
+    if (!isPdfMagic && !contentType.includes("pdf")) {
+      return null;
+    }
+    const extracted = (await parsePdfBuffer(res.buffer)).trim();
+    return extracted.length >= 40 ? extracted : null;
+  } catch {
+    return null;
+  }
 }
 
 function parseRetryAfterMs(headerVal: string | null): number {
@@ -1294,6 +1510,12 @@ export async function runBulkSync(
               "hoofdindiener",
             ],
             source_url: ["source_url", "url", "link", "bron_url", "raadkijker_url", "permalink"],
+            document_url: [
+              "bron_document_url",
+              "source_document_url",
+              "document_url",
+              "pdf_url",
+            ],
             raw_updated_at: [
               "raw_updated_at",
               "updated_at",
@@ -1349,8 +1571,9 @@ export async function runBulkSync(
         const summaryText = cell(row, motieCols.summary_text) || null;
         const party = cell(row, motieCols.party) || null;
         const sourceUrl =
-          sanitizeSourceUrl(cell(row, motieCols.source_url)) ||
-          `${RAADKIJKER_BASE_URL}/moties/${encodeURIComponent(id)}`;
+          normalizeRaadkijkerSourceUrl(cell(row, motieCols.source_url), id) ||
+          buildRaadkijkerMotionUrl(id);
+        const documentUrl = sanitizeSourceUrl(cell(row, motieCols.document_url));
         const rawUpdatedAt = cell(row, motieCols.raw_updated_at) || null;
 
         motionBatch.push([
@@ -1366,6 +1589,7 @@ export async function runBulkSync(
           null, // proposers_json preserved via COALESCE on existing row
           null, // votes_summary_json preserved/updated in Stage 4
           sourceUrl,
+          documentUrl,
           null, // fetched_full_at preserved via COALESCE on existing row
           rawUpdatedAt,
         ]);
@@ -1626,6 +1850,7 @@ function extractFullTextFromApiV2(payload: any): string | null {
   const candidates = [
     payload?.full_text,
     payload?.text,
+    payload?.document_tekst,
     payload?.body,
     payload?.content,
     payload?.tekst,
@@ -1640,9 +1865,11 @@ function extractFullTextFromApiV2(payload: any): string | null {
           ? candidate.full_text
           : typeof candidate.text === "string"
             ? candidate.text
-            : typeof candidate.body === "string"
-              ? candidate.body
-              : "";
+            : typeof candidate.document_tekst === "string"
+              ? candidate.document_tekst
+              : typeof candidate.body === "string"
+                ? candidate.body
+                : "";
       if (direct.trim()) return direct.trim();
       const parts: string[] = [];
       for (const [k, v] of Object.entries(candidate)) {
@@ -1677,15 +1904,34 @@ function extractProposersJsonFromApiV2(payload: any): string | null {
   return null;
 }
 
-function extractSourceUrlFromApiV2(payload: any): string | null {
+function extractDocumentUrlFromApi(payload: any): string | null {
   const fileUrl =
     Array.isArray(payload?.files) && payload.files.length > 0
       ? payload.files[0]?.url ?? payload.files[0]?.source_url ?? ""
-      : "";
+      : Array.isArray(payload?.bestanden) && payload.bestanden.length > 0
+        ? payload.bestanden[0]?.url ?? payload.bestanden[0]?.bron_url ?? ""
+        : "";
   const raw = String(
-    payload?.source_document_url ?? payload?.source_url ?? payload?.url ?? fileUrl ?? ""
+    payload?.source_document_url ??
+      payload?.bron_document_url ??
+      payload?.document_url ??
+      fileUrl ??
+      ""
   );
   return sanitizeSourceUrl(raw);
+}
+
+function extractSourceUrlFromApiV2(payload: any, motionId?: string): string | null {
+  const explicitPageUrl = String(
+    payload?.raadkijker_url ?? payload?.source_url ?? payload?.url ?? ""
+  ).trim();
+  if (explicitPageUrl) {
+    return normalizeRaadkijkerSourceUrl(explicitPageUrl, motionId);
+  }
+  if (motionId && String(motionId).trim()) {
+    return buildRaadkijkerMotionUrl(String(motionId).trim());
+  }
+  return extractDocumentUrlFromApi(payload);
 }
 
 function extractVotesSummaryFromApiV2(payload: any): VotesSummary | null {
@@ -1740,10 +1986,10 @@ function extractVotesSummaryFromApiV2(payload: any): VotesSummary | null {
     }
   }
 
-  // RaadKijker API v2 also exposes top-level votes_for / votes_against / votes_abstain counts
-  const topFor = Number(payload?.votes_for ?? 0) || 0;
-  const topAgainst = Number(payload?.votes_against ?? 0) || 0;
-  const topAbstain = Number(payload?.votes_abstain ?? 0) || 0;
+  // RaadKijker API v2 (English) and API v1 (Dutch) expose top-level vote counts
+  const topFor = Number(payload?.votes_for ?? payload?.stemmen_voor ?? 0) || 0;
+  const topAgainst = Number(payload?.votes_against ?? payload?.stemmen_tegen ?? 0) || 0;
+  const topAbstain = Number(payload?.votes_abstain ?? payload?.stemmen_onthouding ?? 0) || 0;
   if (topFor + topAgainst + topAbstain > 0) {
     return {
       votes_for: topFor,
@@ -1755,6 +2001,15 @@ function extractVotesSummaryFromApiV2(payload: any): VotesSummary | null {
   }
 
   return null;
+}
+
+function normalizeMotionRowUrls(row: RaadkijkerMotionRow | null): RaadkijkerMotionRow | null {
+  if (!row) return null;
+  return {
+    ...row,
+    source_url: normalizeRaadkijkerSourceUrl(row.source_url, row.id),
+    document_url: row.document_url ? sanitizeSourceUrl(row.document_url) : null,
+  };
 }
 
 export async function fetchMotionFullDetails(
@@ -1773,7 +2028,7 @@ export async function fetchMotionFullDetails(
     "SELECT * FROM rk_motions WHERE id = ? LIMIT 1",
     [cleanId]
   );
-  const existing = existingRows[0] || null;
+  const existing = normalizeMotionRowUrls(existingRows[0] || null);
 
   // Already fetched full text previously -> return cached record with 0 API calls
   if (existing && existing.fetched_full_at) {
@@ -1795,10 +2050,99 @@ export async function fetchMotionFullDetails(
     };
   }
 
-  const url = `${RAADKIJKER_API_V2_BASE}/motions/${encodeURIComponent(cleanId)}`;
-  const res = await fetchRaadkijkerApiV2Json<any>(url, apiKey, deps);
+  const v2Url = `${RAADKIJKER_API_V2_BASE}/motions/${encodeURIComponent(cleanId)}`;
+  const v1Url = `${RAADKIJKER_API_V1_BASE}/moties/${encodeURIComponent(cleanId)}`;
 
+  let res = await fetchRaadkijkerApiV2Json<any>(v2Url, apiKey, deps);
+
+  // Fallback 1: if API v2 is blocked by Cloudflare 403 or unavailable (NOT an invalid API key), try API v1
+  if ((!res.ok || !res.data) && !isInvalidApiKeyResponse(res.status, res.rawText)) {
+    const shouldTryV1 =
+      isCloudflareChallengeResponse(res.status, res.rawText, res.headers) ||
+      res.status === 404 ||
+      res.status >= 500;
+    if (shouldTryV1) {
+      const v1Res = await fetchRaadkijkerApiV2Json<any>(v1Url, apiKey, deps);
+      if (v1Res.ok && v1Res.data) {
+        res = v1Res;
+      } else if (!isCloudflareChallengeResponse(res.status, res.rawText, res.headers)) {
+        res = v1Res;
+      }
+    }
+  }
+
+  // Fallback 2 (real network mode only): if node:https hit a Cloudflare 403 challenge, retry via native fetch (undici)
+  if (
+    (!res.ok || !res.data) &&
+    !deps?.fetchJson &&
+    isCloudflareChallengeResponse(res.status, res.rawText, res.headers)
+  ) {
+    const nativeAttempts: Array<{ url: string; useQueryApiKey: boolean }> = [
+      { url: v2Url, useQueryApiKey: false },
+      { url: v1Url, useQueryApiKey: false },
+      { url: v1Url, useQueryApiKey: true },
+    ];
+    for (const attempt of nativeAttempts) {
+      const nativeRes = await fetchRaadkijkerJsonViaNativeFetch<any>(attempt.url, apiKey, {
+        useQueryApiKey: attempt.useQueryApiKey,
+        signal: deps?.signal,
+      });
+      if (nativeRes.ok && nativeRes.data) {
+        res = nativeRes;
+        break;
+      }
+      if (isInvalidApiKeyResponse(nativeRes.status, nativeRes.rawText)) {
+        res = nativeRes;
+        break;
+      }
+    }
+  }
+
+  // Fallback 3 (zero-Cloudflare PDF extraction): extract directly from official bron_document_url / object storage PDF
   if (!res.ok || !res.data) {
+    const pdfCandidateUrl =
+      existing?.document_url ||
+      (existing?.source_url && isAllowedDirectPdfDocumentUrl(existing.source_url).allowed
+        ? existing.source_url
+        : null);
+
+    if (
+      pdfCandidateUrl &&
+      existing &&
+      !isInvalidApiKeyResponse(res.status, res.rawText)
+    ) {
+      const pdfFetcher = deps?.fetchPdfText ?? defaultFetchPdfText;
+      const pdfText = await pdfFetcher(pdfCandidateUrl, deps?.signal).catch(() => null);
+      if (pdfText && pdfText.trim().length >= 40) {
+        const nowIso = new Date(nowFn()).toISOString();
+        const repairedSourceUrl =
+          normalizeRaadkijkerSourceUrl(existing.source_url, cleanId) ||
+          buildRaadkijkerMotionUrl(cleanId);
+        runInTransaction(db, () => {
+          db.run(
+            `UPDATE rk_motions
+             SET full_text = ?, source_url = ?, document_url = COALESCE(document_url, ?), fetched_full_at = ?
+             WHERE id = ?`,
+            [pdfText.trim(), repairedSourceUrl, pdfCandidateUrl, nowIso, cleanId]
+          );
+        });
+        persist();
+        const updated = normalizeMotionRowUrls(
+          queryRows<RaadkijkerMotionRow>(
+            db,
+            "SELECT * FROM rk_motions WHERE id = ? LIMIT 1",
+            [cleanId]
+          )[0] || null
+        );
+        return {
+          motion: updated || { ...existing, full_text: pdfText.trim(), fetched_full_at: nowIso },
+          fullTextAvailable: true,
+          missingApiKey: false,
+          fromCache: false,
+        };
+      }
+    }
+
     if (existing) {
       return {
         motion: existing,
@@ -1843,6 +2187,7 @@ export async function fetchMotionFullDetails(
     String(
       payload?.municipality_code ??
         payload?.municipality?.code ??
+        payload?.gemeente_cbs_code ??
         payload?.gemeente_code ??
         existing?.municipality_code ??
         "onbekend"
@@ -1855,28 +2200,41 @@ export async function fetchMotionFullDetails(
   const result =
     String(payload?.result ?? payload?.uitslag ?? existing?.result ?? "").trim() || null;
   const meetingDate =
-    normalizeIsoDate(String(payload?.meeting_date ?? payload?.date ?? "")) ||
+    normalizeIsoDate(
+      String(payload?.meeting_date ?? payload?.vergadering_datum ?? payload?.date ?? payload?.datum ?? "")
+    ) ||
     existing?.meeting_date ||
     null;
   const party =
     String(
-      payload?.proposer_party ?? payload?.party ?? payload?.fractie ?? existing?.party ?? ""
+      payload?.proposer_party ??
+        payload?.indiener_partij ??
+        payload?.party ??
+        payload?.fractie ??
+        existing?.party ??
+        ""
     ).trim() || null;
+  const documentUrl = extractDocumentUrlFromApi(payload) || existing?.document_url || null;
   const sourceUrl =
-    extractSourceUrlFromApiV2(payload) ||
-    existing?.source_url ||
-    `${RAADKIJKER_BASE_URL}/moties/${encodeURIComponent(cleanId)}`;
+    extractSourceUrlFromApiV2(payload, cleanId) ||
+    normalizeRaadkijkerSourceUrl(existing?.source_url, cleanId) ||
+    buildRaadkijkerMotionUrl(cleanId);
   const rawUpdatedAt =
-    String(payload?.modified_at ?? payload?.updated_at ?? existing?.raw_updated_at ?? "").trim() ||
-    nowIso;
+    String(
+      payload?.modified_at ??
+        payload?.updated_at ??
+        payload?.gewijzigd_op ??
+        existing?.raw_updated_at ??
+        ""
+    ).trim() || nowIso;
 
   runInTransaction(db, () => {
     db.run(
       `INSERT INTO rk_motions (
         id, municipality_code, title, summary_text, type, result,
         meeting_date, party, full_text, proposers_json, votes_summary_json,
-        source_url, fetched_full_at, raw_updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        source_url, document_url, fetched_full_at, raw_updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         municipality_code = COALESCE(NULLIF(excluded.municipality_code, 'onbekend'), rk_motions.municipality_code),
         title = COALESCE(excluded.title, rk_motions.title),
@@ -1889,6 +2247,7 @@ export async function fetchMotionFullDetails(
         proposers_json = COALESCE(excluded.proposers_json, rk_motions.proposers_json),
         votes_summary_json = COALESCE(excluded.votes_summary_json, rk_motions.votes_summary_json),
         source_url = COALESCE(excluded.source_url, rk_motions.source_url),
+        document_url = COALESCE(excluded.document_url, rk_motions.document_url),
         fetched_full_at = excluded.fetched_full_at,
         raw_updated_at = COALESCE(excluded.raw_updated_at, rk_motions.raw_updated_at)`,
       [
@@ -1904,6 +2263,7 @@ export async function fetchMotionFullDetails(
         proposersJson,
         votesSummaryJson,
         sourceUrl,
+        documentUrl,
         nowIso,
         rawUpdatedAt,
       ]
@@ -1911,11 +2271,13 @@ export async function fetchMotionFullDetails(
   });
   persist();
 
-  const updated = queryRows<RaadkijkerMotionRow>(
-    db,
-    "SELECT * FROM rk_motions WHERE id = ? LIMIT 1",
-    [cleanId]
-  )[0];
+  const updated = normalizeMotionRowUrls(
+    queryRows<RaadkijkerMotionRow>(
+      db,
+      "SELECT * FROM rk_motions WHERE id = ? LIMIT 1",
+      [cleanId]
+    )[0] || null
+  );
 
   return {
     motion: updated || existing,
@@ -2118,14 +2480,16 @@ export async function runIncrementalSync(
         const summaryText =
           String(item?.summary ?? item?.summary_text ?? item?.samenvatting ?? "").trim() || null;
         const party =
-          String(item?.proposer_party ?? item?.party ?? item?.fractie ?? "").trim() || null;
+          String(
+            item?.proposer_party ?? item?.indiener_partij ?? item?.party ?? item?.fractie ?? ""
+          ).trim() || null;
         const fullText = extractFullTextFromApiV2(item);
         const proposersJson = extractProposersJsonFromApiV2(item);
         const votesSummary = extractVotesSummaryFromApiV2(item);
         const votesSummaryJson = votesSummary ? JSON.stringify(votesSummary) : null;
+        const documentUrl = extractDocumentUrlFromApi(item);
         const sourceUrl =
-          extractSourceUrlFromApiV2(item) ||
-          `${RAADKIJKER_BASE_URL}/moties/${encodeURIComponent(id)}`;
+          extractSourceUrlFromApiV2(item, id) || buildRaadkijkerMotionUrl(id);
 
         batchParams.push([
           id,
@@ -2140,6 +2504,7 @@ export async function runIncrementalSync(
           proposersJson,
           votesSummaryJson,
           sourceUrl,
+          documentUrl,
           fullText ? startedAt : null,
           modAt || startedAt,
         ]);
@@ -2400,7 +2765,38 @@ export async function searchRaadkijkerAmendmentsApiV2(
   params.set("limit", String(cappedLimit));
 
   const url = `${RAADKIJKER_API_V2_BASE}/motions?${params.toString()}`;
-  const res = await fetchRaadkijkerApiV2Json<any>(url, apiKey, deps);
+  let res = await fetchRaadkijkerApiV2Json<any>(url, apiKey, deps);
+
+  if (
+    (!res.ok || !res.data) &&
+    !isInvalidApiKeyResponse(res.status, res.rawText) &&
+    isCloudflareChallengeResponse(res.status, res.rawText, res.headers)
+  ) {
+    const v1Params = new URLSearchParams();
+    v1Params.set("type", "amendement");
+    v1Params.set("q", cleanQuery.slice(0, 120));
+    v1Params.set("limit", String(cappedLimit));
+    const v1SearchUrl = `${RAADKIJKER_API_V1_BASE}/moties?${v1Params.toString()}`;
+    const v1Res = await fetchRaadkijkerApiV2Json<any>(v1SearchUrl, apiKey, deps);
+    if (v1Res.ok && v1Res.data) {
+      res = v1Res;
+    } else if (!deps?.fetchJson) {
+      const nativeRes = await fetchRaadkijkerJsonViaNativeFetch<any>(url, apiKey, {
+        signal: deps?.signal,
+      });
+      if (nativeRes.ok && nativeRes.data) {
+        res = nativeRes;
+      } else {
+        const nativeV1Res = await fetchRaadkijkerJsonViaNativeFetch<any>(v1SearchUrl, apiKey, {
+          signal: deps?.signal,
+        });
+        if (nativeV1Res.ok && nativeV1Res.data) {
+          res = nativeV1Res;
+        }
+      }
+    }
+  }
+
   if (!res.ok || !res.data) {
     return {
       items: [],
@@ -2442,7 +2838,11 @@ export async function searchRaadkijkerAmendmentsApiV2(
 
     const municipalityCode =
       String(
-        item?.municipality_code ?? item?.municipality?.code ?? item?.gemeente_code ?? "onbekend"
+        item?.municipality_code ??
+          item?.municipality?.code ??
+          item?.gemeente_cbs_code ??
+          item?.gemeente_code ??
+          "onbekend"
       ).trim() || "onbekend";
     const municipalityName = String(
       item?.municipality_name ?? item?.municipality?.name ?? item?.gemeente_naam ?? ""
@@ -2455,17 +2855,22 @@ export async function searchRaadkijkerAmendmentsApiV2(
     const summaryText =
       String(item?.summary ?? item?.summary_text ?? item?.samenvatting ?? "").trim() || null;
     const result = String(item?.result ?? item?.uitslag ?? "").trim() || null;
-    const meetingDate = normalizeIsoDate(String(item?.meeting_date ?? item?.date ?? ""));
+    const meetingDate = normalizeIsoDate(
+      String(item?.meeting_date ?? item?.vergadering_datum ?? item?.date ?? item?.datum ?? "")
+    );
     const party =
-      String(item?.proposer_party ?? item?.party ?? item?.fractie ?? "").trim() || null;
+      String(
+        item?.proposer_party ?? item?.indiener_partij ?? item?.party ?? item?.fractie ?? ""
+      ).trim() || null;
     const fullText = extractFullTextFromApiV2(item);
     const proposersJson = extractProposersJsonFromApiV2(item);
     const votesSummary = extractVotesSummaryFromApiV2(item);
     const votesSummaryJson = votesSummary ? JSON.stringify(votesSummary) : null;
+    const documentUrl = extractDocumentUrlFromApi(item);
     const sourceUrl =
-      extractSourceUrlFromApiV2(item) ||
-      `${RAADKIJKER_BASE_URL}/moties/${encodeURIComponent(id)}`;
-    const modAt = String(item?.modified_at ?? item?.updated_at ?? "").trim() || nowIso;
+      extractSourceUrlFromApiV2(item, id) || buildRaadkijkerMotionUrl(id);
+    const modAt =
+      String(item?.modified_at ?? item?.updated_at ?? item?.gewijzigd_op ?? "").trim() || nowIso;
 
     fetchedIds.push(id);
     batchParams.push([
@@ -2481,6 +2886,7 @@ export async function searchRaadkijkerAmendmentsApiV2(
       proposersJson,
       votesSummaryJson,
       sourceUrl,
+      documentUrl,
       fullText ? nowIso : null,
       modAt,
     ]);

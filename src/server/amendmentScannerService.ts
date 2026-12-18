@@ -6,7 +6,9 @@ import {
 } from "./sqliteDatabase.js";
 import { GoogleGenAI } from "@google/genai";
 import {
+  buildRaadkijkerMotionUrl,
   fetchMotionFullDetails,
+  normalizeRaadkijkerSourceUrl,
   RAADKIJKER_BASE_URL,
   searchRaadkijkerAmendmentsApiV2,
   type RaadkijkerMotionRow,
@@ -1560,7 +1562,8 @@ export function verifyJudgeEvaluations(params: {
       meeting_date: candidate.meeting_date,
       result: candidate.result,
       party: candidate.party,
-      source_url: candidate.source_url || `${RAADKIJKER_BASE_URL}/moties/${encodeURIComponent(id)}`,
+      source_url:
+        normalizeRaadkijkerSourceUrl(candidate.source_url, id) || buildRaadkijkerMotionUrl(id),
       full_text: candidate.full_text,
       relevant: true,
       relevance_score: Math.min(100, Math.max(MIN_RELEVANCE_SCORE, Math.round(score))),
@@ -2047,7 +2050,8 @@ export async function runAmendmentScan(
         meeting_date: row.meeting_date || null,
         result: row.result || null,
         party: row.party || null,
-        source_url: row.source_url || `${RAADKIJKER_BASE_URL}/moties/${encodeURIComponent(row.id)}`,
+        source_url:
+          normalizeRaadkijkerSourceUrl(row.source_url, row.id) || buildRaadkijkerMotionUrl(row.id),
         full_text: row.full_text || null,
         summary_text: row.summary_text || null,
       });

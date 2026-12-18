@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowRight,
@@ -76,6 +76,20 @@ function renderSourceLogo(sourceLogo?: string, sourceName?: string) {
   return <Newspaper className="w-4 h-4 text-accent shrink-0" />;
 }
 
+function getVisiblePageNumbers(current: number, total: number): Array<number | "ellipsis"> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages: Array<number | "ellipsis"> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push("ellipsis");
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < total - 1) pages.push("ellipsis");
+  pages.push(total);
+  return pages;
+}
+
 export default function Nieuws() {
   const { user, isAuthenticated } = useAuth();
   const { settings: party, isDefaultOsl } = usePartySettings();
@@ -94,6 +108,9 @@ export default function Nieuws() {
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [currentPage, setCurrentPage] = useState<number>(1);
   const itemsPerPage = 6;
+  const [externalPage, setExternalPage] = useState<number>(1);
+  const externalItemsPerPage = 6;
+  const externalNewsSectionRef = useRef<HTMLDivElement | null>(null);
 
   const [shareArticle, setShareArticle] = useState<NewsItem | null>(null);
   const [shareDialogOpen, setShareDialogOpen] = useState<boolean>(false);
@@ -162,6 +179,19 @@ export default function Nieuws() {
     if (newPage < 1 || newPage > totalPages) return;
     setCurrentPage(newPage);
     window.scrollTo({ top: 220, behavior: "smooth" });
+  };
+
+  const externalTotalPages = Math.ceil(externalNews.length / externalItemsPerPage) || 1;
+  const safeExternalPage = Math.min(externalPage, externalTotalPages);
+  const paginatedExternalNews = externalNews.slice(
+    (safeExternalPage - 1) * externalItemsPerPage,
+    safeExternalPage * externalItemsPerPage
+  );
+
+  const handleExternalPageChange = (newPage: number) => {
+    if (newPage < 1 || newPage > externalTotalPages) return;
+    setExternalPage(newPage);
+    externalNewsSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   return (
@@ -413,7 +443,7 @@ export default function Nieuws() {
         )}
 
         {/* Sectie: In de Media (Nieuws Extern) */}
-        <div className="mt-24 border-t border-border/80 pt-16">
+        <div ref={externalNewsSectionRef} className="mt-24 border-t border-border/80 pt-16 scroll-mt-24">
           <div className="text-center mb-10">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-accent/10 border border-accent/20 text-accent text-xs font-semibold uppercase tracking-wider mb-3">
               <Globe className="w-3.5 h-3.5" />
@@ -437,61 +467,131 @@ export default function Nieuws() {
               <p className="font-semibold text-foreground">Momenteel geen externe media-artikelen beschikbaar.</p>
             </div>
           ) : (
-            <div className="grid md:grid-cols-2 gap-6">
-              {externalNews.map((item) => (
-                <div
-                  key={item.id}
-                  className="bg-card rounded-xl border border-border/80 p-6 flex flex-col justify-between hover:border-accent/50 transition-all hover:shadow-md"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-3 mb-3">
-                      <div className="flex items-center gap-2 bg-muted/60 px-3 py-1 rounded-full border border-border/60">
-                        {renderSourceLogo(item.sourceLogo, item.sourceName)}
-                        <span className="text-xs font-semibold text-foreground">
-                          {item.sourceName}
-                        </span>
+            <>
+              <div className="grid md:grid-cols-2 gap-6">
+                {paginatedExternalNews.map((item) => (
+                  <div
+                    key={item.id}
+                    className="bg-card rounded-xl border border-border/80 p-6 flex flex-col justify-between hover:border-accent/50 transition-all hover:shadow-md"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-3 mb-3">
+                        <div className="flex items-center gap-2 bg-muted/60 px-3 py-1 rounded-full border border-border/60">
+                          {renderSourceLogo(item.sourceLogo, item.sourceName)}
+                          <span className="text-xs font-semibold text-foreground">
+                            {item.sourceName}
+                          </span>
+                        </div>
+                        {item.publishedAt && (
+                          <span className="text-[11px] font-medium text-muted-foreground">
+                            {new Date(item.publishedAt).toLocaleDateString("nl-NL", {
+                              day: "numeric",
+                              month: "short",
+                              year: "numeric"
+                            })}
+                          </span>
+                        )}
                       </div>
-                      {item.publishedAt && (
-                        <span className="text-[11px] font-medium text-muted-foreground">
-                          {new Date(item.publishedAt).toLocaleDateString("nl-NL", {
-                            day: "numeric",
-                            month: "short",
-                            year: "numeric"
-                          })}
-                        </span>
+
+                      <h3 className="text-lg font-display text-foreground leading-snug mb-2 hover:text-accent transition-colors">
+                        <a href={item.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
+                          {item.title}
+                        </a>
+                      </h3>
+
+                      {item.summary && (
+                        <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed mb-4">
+                          {item.summary}
+                        </p>
                       )}
                     </div>
 
-                    <h3 className="text-lg font-display text-foreground leading-snug mb-2 hover:text-accent transition-colors">
-                      <a href={item.url} target="_blank" rel="noopener noreferrer" className="hover:underline">
-                        {item.title}
+                    <div className="pt-4 border-t border-border/50 flex items-center justify-between">
+                      <span className="text-[11px] text-muted-foreground font-medium">
+                        Origineel bronartikel
+                      </span>
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary/10 hover:bg-primary hover:text-primary-foreground text-primary text-xs font-semibold transition-all group"
+                      >
+                        Lees op {item.sourceName}
+                        <ExternalLink className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                       </a>
-                    </h3>
+                    </div>
+                  </div>
+                ))}
+              </div>
 
-                    {item.summary && (
-                      <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed mb-4">
-                        {item.summary}
-                      </p>
-                    )}
+              {/* Paginering In de Media (per 6) */}
+              {externalTotalPages > 1 && (
+                <div className="mt-10 flex flex-col sm:flex-row items-center justify-between gap-4 border-t border-border pt-6">
+                  <div className="text-xs text-muted-foreground font-medium">
+                    Toont{" "}
+                    <span className="font-semibold text-foreground">
+                      {(safeExternalPage - 1) * externalItemsPerPage + 1}
+                    </span>{" "}
+                    tot{" "}
+                    <span className="font-semibold text-foreground">
+                      {Math.min(safeExternalPage * externalItemsPerPage, externalNews.length)}
+                    </span>{" "}
+                    van{" "}
+                    <span className="font-semibold text-foreground">{externalNews.length}</span>{" "}
+                    externe media-artikelen
                   </div>
 
-                  <div className="pt-4 border-t border-border/50 flex items-center justify-between">
-                    <span className="text-[11px] text-muted-foreground font-medium">
-                      Origineel bronartikel
-                    </span>
-                    <a
-                      href={item.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary/10 hover:bg-primary hover:text-primary-foreground text-primary text-xs font-semibold transition-all group"
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleExternalPageChange(safeExternalPage - 1)}
+                      disabled={safeExternalPage === 1}
+                      className="p-2 rounded-lg border border-border text-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                      title="Vorige pagina"
+                      aria-label="Vorige pagina externe media"
                     >
-                      Lees op {item.sourceName}
-                      <ExternalLink className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                    </a>
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+
+                    {getVisiblePageNumbers(safeExternalPage, externalTotalPages).map((entry, idx) =>
+                      entry === "ellipsis" ? (
+                        <span
+                          key={`ext-ellipsis-${idx}`}
+                          className="w-7 text-center text-xs text-muted-foreground select-none"
+                        >
+                          …
+                        </span>
+                      ) : (
+                        <button
+                          key={entry}
+                          type="button"
+                          onClick={() => handleExternalPageChange(entry)}
+                          aria-current={safeExternalPage === entry ? "page" : undefined}
+                          className={`w-9 h-9 text-xs font-semibold rounded-lg transition-all ${
+                            safeExternalPage === entry
+                              ? "bg-primary text-primary-foreground shadow-sm scale-105"
+                              : "border border-border text-foreground hover:bg-muted"
+                          }`}
+                        >
+                          {entry}
+                        </button>
+                      )
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleExternalPageChange(safeExternalPage + 1)}
+                      disabled={safeExternalPage === externalTotalPages}
+                      className="p-2 rounded-lg border border-border text-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                      title="Volgende pagina"
+                      aria-label="Volgende pagina externe media"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
-              ))}
-            </div>
+              )}
+            </>
           )}
         </div>
 
