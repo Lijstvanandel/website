@@ -223,36 +223,37 @@ ANTWOORD FORMAAT (JSON):
   "reden": "Korte toelichting in 1 zinsdeel"
 }`;
 
-      const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          temperature: 0.1,
+      const interaction = await ai.interactions.create({
+        model: "gemini-3.5-flash-lite",
+        input: prompt,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
         },
       });
 
-      const responseText = response.text || "{}";
+      const responseText = interaction.output_text?.trim() || "{}";
       const parsed = JSON.parse(responseText);
 
       if (parsed.scope === "Lokaal - Steenwijkerland") {
         return {
           scope: "Lokaal - Steenwijkerland",
-          filter_methode: "TRAP 2: Gemini 2.5 Flash AI",
+          filter_methode: "TRAP 2: Gemini 3.5 Flash-Lite AI",
           reden: parsed.reden || "Relevant voor Steenwijkerland volgens AI analyse",
           opslaan: true,
         };
       } else if (parsed.scope === "Waterschapbreed") {
         return {
           scope: "Waterschapbreed",
-          filter_methode: "TRAP 2: Gemini 2.5 Flash AI",
+          filter_methode: "TRAP 2: Gemini 3.5 Flash-Lite AI",
           reden: parsed.reden || "Algemeen waterschapsbreed beleid geldend voor het gehele werkgebied",
           opslaan: true,
         };
       } else if (parsed.scope === "Lokaal - Externe Gemeente") {
         return {
           scope: "Lokaal - Externe Gemeente",
-          filter_methode: "TRAP 2: Gemini 2.5 Flash AI",
+          filter_methode: "TRAP 2: Gemini 3.5 Flash-Lite AI",
           reden: parsed.reden || "Betreft uitsluitend extern project/gemeente buiten Steenwijkerland",
           opslaan: false,
         };

@@ -31,15 +31,18 @@ import {
 } from "../lib/standpuntMatcher.js";
 
 const DEFAULT_STANDPUNT_GEMINI_MODEL =
-  process.env.GEMINI_STANDPUNT_MODEL || "gemini-2.5-flash";
+  process.env.GEMINI_STANDPUNT_MODEL && !/^gemini-(?:1\.[05]|2\.[05])/i.test(process.env.GEMINI_STANDPUNT_MODEL.trim())
+    ? process.env.GEMINI_STANDPUNT_MODEL.trim()
+    : "gemini-3.5-flash-lite";
 const AI_SCAN_ADJUSTED_BY = "Gemini AI (Document Scan)";
 
 // Lazy Gemini Client
 let geminiClient: GoogleGenAI | null = null;
 function getGemini(): GoogleGenAI | null {
-  if (!geminiClient && process.env.GEMINI_API_KEY) {
+  const apiKey = (process.env.GEMINI_FREE_API_KEY || process.env.GEMINI_API_KEY || "").trim();
+  if (!geminiClient && apiKey) {
     geminiClient = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
+      apiKey,
       httpOptions: {
         headers: {
           "User-Agent": "aistudio-build",
@@ -222,17 +225,18 @@ ANTWOORD UITSLUITEND IN DIT VALIDE JSON FORMAAT (GEEN MARKDOWN BACKTICKS OF UITL
   ]
 }`;
 
-      console.log(`[STANDPUNT SCANNER] Verzenden prompt naar ${DEFAULT_STANDPUNT_GEMINI_MODEL}...`);
-      const response = await ai.models.generateContent({
+      console.log(`[STANDPUNT SCANNER] Verzenden prompt naar ${DEFAULT_STANDPUNT_GEMINI_MODEL} (Interactions API)...`);
+      const interaction = await ai.interactions.create({
         model: DEFAULT_STANDPUNT_GEMINI_MODEL,
-        contents: prompt,
-        config: {
-          temperature: 0,
-          responseMimeType: "application/json",
+        input: prompt,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
         },
       });
 
-      const raw = response.text?.trim() || "";
+      const raw = interaction.output_text?.trim() || "";
       const cleanJson = raw.replace(/```json/gi, "").replace(/```/g, "").trim();
 
       if (cleanJson) {

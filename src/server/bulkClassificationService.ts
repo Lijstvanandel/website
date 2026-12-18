@@ -22,8 +22,11 @@ const ROOT_DOCS_DIR = path.join(process.cwd(), "public", "uploads", "documents")
 // The 7 official recipient-oriented dossier categories
 export const OFFICIAL_DOSSIERS = [...CANONICAL_HOOFDDOSSIERS];
 
-// Gemini model configuration & strict Free Tier rate limit constants
-export const CLASSIFIER_MODEL = process.env.GEMINI_MODEL || process.env.CLASSIFIER_MODEL || "gemini-2.5-flash";
+const RAW_CLASSIFIER_MODEL = (process.env.GEMINI_MODEL || process.env.CLASSIFIER_MODEL || "").trim();
+export const CLASSIFIER_MODEL =
+  RAW_CLASSIFIER_MODEL && !/^gemini-(?:1\.[05]|2\.[05])/i.test(RAW_CLASSIFIER_MODEL)
+    ? RAW_CLASSIFIER_MODEL
+    : "gemini-3.5-flash-lite";
 export const FREE_TIER_RPM_LIMIT = 10; // Hard max 10 Requests Per Minute (Google Free Tier)
 export const EFFECTIVE_RPM_LIMIT = 8;  // Safe 8 RPM target (~25% safety margin against sliding-window/burst edge cases)
 export const FREE_TIER_RPD_LIMIT = 250; // Max 250 Requests Per Day

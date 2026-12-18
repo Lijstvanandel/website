@@ -402,30 +402,21 @@ Documenttekst (eerste 2 pagina's):
 ${introTekst.slice(0, 3000)}`;
 
   try {
-    const ai = new GoogleGenAI({ apiKey });
-    let response: any = null;
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    });
+    const interaction = await ai.interactions.create({
+      model: "gemini-3.5-flash-lite",
+      input: prompt,
+      store: false,
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+      },
+    });
 
-    try {
-      response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: prompt,
-        config: {
-          temperature: 0.0,
-          responseMimeType: "application/json",
-        },
-      });
-    } catch {
-      response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: prompt,
-        config: {
-          temperature: 0.0,
-          responseMimeType: "application/json",
-        },
-      });
-    }
-
-    const raw = response.text?.trim() || "";
+    const raw = interaction.output_text?.trim() || "";
     const cleanJson = raw.replace(/```json/gi, "").replace(/```/g, "").trim();
     const aiOordeel = JSON.parse(cleanJson);
 

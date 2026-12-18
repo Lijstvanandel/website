@@ -4,7 +4,7 @@ import {
   getRawSqliteDb,
   schedulePersist,
 } from "./sqliteDatabase.js";
-import { safeOutboundPostJson } from "./safeOutboundFetch.js";
+import { GoogleGenAI } from "@google/genai";
 import {
   fetchMotionFullDetails,
   RAADKIJKER_BASE_URL,
@@ -20,7 +20,7 @@ import { getEffectivePartySettings } from "./partySettingsService.js";
 // TYPES & CONSTANTS
 // ============================================================================
 
-export const DEFAULT_GEMINI_AMENDMENT_MODEL = "gemini-2.5-flash";
+export const DEFAULT_GEMINI_AMENDMENT_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_GEMINI_RPM_LIMIT = 10;
 export const MIN_PROPOSAL_TEXT_CHARS = 300;
 export const MAX_PROPOSAL_PROMPT_CHARS = 28_000;
@@ -532,10 +532,26 @@ export function prepareProposalTextForGemini(rawText: string): string {
 }
 
 // ============================================================================
-// DIRECT GEMINI REST CLIENT (VIA SSRF-HARDENED safeOutboundPostJson)
+// GEMINI INTERACTIONS API CLIENT (@google/genai)
 // ============================================================================
 
-const GEMINI_API_HOST = "generativelanguage.googleapis.com";
+const RETIRED_GEMINI_MODEL_RE =
+  /^(?:gemini-2\.5-flash(?:-[a-z0-9._-]+)?|gemini-2\.0-[a-z0-9._-]+|gemini-1\.[05]-[a-z0-9._-]+|gemini-pro(?:-[a-z0-9._-]+)?)$/i;
+
+/**
+ * Normalizes a configured Gemini model name and automatically upgrades retired
+ * models (such as `gemini-2.5-flash` which Google disabled for new API keys)
+ * to `gemini-3.5-flash-lite` so existing VPS `.env` files keep working seamlessly.
+ */
+export function normalizeGeminiModelName(raw: unknown): string {
+  const cleaned = String(raw ?? "")
+    .trim()
+    .replace(/^models\//i, "");
+  if (!cleaned || RETIRED_GEMINI_MODEL_RE.test(cleaned)) {
+    return DEFAULT_GEMINI_AMENDMENT_MODEL;
+  }
+  return cleaned;
+}
 
 export type GeminiKeySource =
   | "explicit"
@@ -612,7 +628,73 @@ export function formatGeminiHttpError(
     return `Gemini API weigerde toegang (HTTP ${status}). Controleer of ${sourceLabel} geldig is op de server.`;
   }
 
+  if (status === 404 || /no longer available/i.test(trimmedBody)) {
+    return `Het ingestelde Gemini-model is niet (meer) beschikbaar bij Google (HTTP 404). Gebruik ${DEFAULT_GEMINI_AMENDMENT_MODEL} via GEMINI_AMENDMENT_MODEL in .env.`;
+  }
+
   return `Gemini API gaf een fout terug (HTTP ${status}): ${trimmedBody.slice(0, 300)}`;
+}
+
+function extractGeminiErrorStatus(err: any): number {
+  const direct = Number(err?.status ?? err?.statusCode ?? err?.code);
+  if (Number.isInteger(direct) && direct >= 400 && direct < 600) {
+    return direct;
+  }
+  const msg = String(err?.message || "");
+  const codeMatch = msg.match(/"code"\s*:\s*(\d{3})/) || msg.match(/\bHTTP\s+(\d{3})\b/i);
+  if (codeMatch) {
+    const parsed = Number(codeMatch[1]);
+    if (Number.isInteger(parsed) && parsed >= 400 && parsed < 600) {
+      return parsed;
+    }
+  }
+  return 0;
+}
+
+function extractInteractionText(interaction: any): string {
+  if (typeof interaction?.output_text === "string" && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+  if (Array.isArray(interaction?.outputs)) {
+    const joined = interaction.outputs
+      .map((out: any) => (out?.type === "text" && typeof out?.text === "string" ? out.text : ""))
+      .join("")
+      .trim();
+    if (joined) return joined;
+  }
+  return "";
+}
+
+async function runInteractionWithTimeout(
+  ai: GoogleGenAI,
+  model: string,
+  args: GeminiStructuredCallArgs,
+  timeoutMs = 45_000
+): Promise<any> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      ai.interactions.create({
+        model,
+        input: args.userPrompt,
+        system_instruction: args.systemInstruction,
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: args.responseSchema,
+        },
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Gemini Interactions API time-out na ${Math.round(timeoutMs / 1000)} seconden.`)),
+          timeoutMs
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export async function callGeminiStructuredJson(
@@ -631,82 +713,75 @@ export async function callGeminiStructuredJson(
   const rpmLimit = Number(deps?.geminiRpmLimit ?? process.env.GEMINI_RPM_LIMIT ?? DEFAULT_GEMINI_RPM_LIMIT);
   sharedGeminiRpmLimiter.consume(Number.isFinite(rpmLimit) ? rpmLimit : DEFAULT_GEMINI_RPM_LIMIT, deps?.nowFn?.() ?? Date.now());
 
-  const safeModel = String(args.model || DEFAULT_GEMINI_AMENDMENT_MODEL)
-    .trim()
-    .replace(/^models\//i, "");
+  const safeModel = normalizeGeminiModelName(args.model || DEFAULT_GEMINI_AMENDMENT_MODEL);
   if (!/^[a-zA-Z0-9._-]+$/.test(safeModel)) {
     throw new Error(`Ongeldige Gemini-modelnaam geconfigureerd: ${safeModel}`);
   }
 
-  const url = `https://${GEMINI_API_HOST}/v1beta/models/${encodeURIComponent(safeModel)}:generateContent`;
-
-  const requestBody = {
-    system_instruction: {
-      parts: [{ text: args.systemInstruction }],
-    },
-    contents: [
-      {
-        role: "user",
-        parts: [{ text: args.userPrompt }],
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
       },
-    ],
-    generationConfig: {
-      temperature: 0,
-      responseMimeType: "application/json",
-      responseSchema: args.responseSchema,
-    },
-  };
-
-  const res = await safeOutboundPostJson(url, {
-    body: requestBody,
-    allowedHosts: [GEMINI_API_HOST],
-    timeoutMs: 45_000,
-    maxBytes: 4 * 1024 * 1024,
-    headers: {
-      "x-goog-api-key": apiKey,
-      "User-Agent": "aistudio-build",
     },
   });
 
-  if (res.status === 429) {
-    const retryAfterSec = Number(res.headers.get("retry-after") || "60");
-    throw new GeminiQuotaExceededError(
-      "Het gratis Gemini API-quotum is tijdelijk bereikt (HTTP 429). Wacht een minuut en probeer het daarna opnieuw.",
-      (Number.isFinite(retryAfterSec) ? retryAfterSec : 60) * 1000
-    );
-  }
+  let interaction: any;
+  try {
+    interaction = await runInteractionWithTimeout(ai, safeModel, args);
+  } catch (err: any) {
+    const status = extractGeminiErrorStatus(err);
+    const errText = String(err?.message || err || "");
 
-  if (res.status === 402) {
-    const errText = await res.text().catch(() => "");
-    throw new GeminiBillingRequiredError(
-      formatGeminiHttpError(res.status, errText, keySource),
-      keySource
-    );
-  }
-
-  if (res.status === 401 || res.status === 403) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(formatGeminiHttpError(res.status, errText, keySource));
-  }
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    if (/prepayment credits are depleted/i.test(errText)) {
-      throw new GeminiBillingRequiredError(
-        formatGeminiHttpError(402, errText, keySource),
-        keySource
+    // Automatic one-time fallback to default free-tier model if a custom configured model returns 404 / retired
+    if (
+      (status === 404 || /no longer available|not found/i.test(errText)) &&
+      safeModel !== DEFAULT_GEMINI_AMENDMENT_MODEL
+    ) {
+      console.warn(
+        `[AMENDMENT SCANNER] Model '${safeModel}' niet beschikbaar (HTTP 404); automatische fallback naar '${DEFAULT_GEMINI_AMENDMENT_MODEL}'.`
       );
+      try {
+        interaction = await runInteractionWithTimeout(ai, DEFAULT_GEMINI_AMENDMENT_MODEL, args);
+      } catch (fallbackErr: any) {
+        const fbStatus = extractGeminiErrorStatus(fallbackErr);
+        const fbText = String(fallbackErr?.message || fallbackErr || "");
+        if (fbStatus === 429) {
+          throw new GeminiQuotaExceededError(
+            "Het gratis Gemini API-quotum is tijdelijk bereikt (HTTP 429). Wacht een minuut en probeer het daarna opnieuw.",
+            60_000
+          );
+        }
+        if (fbStatus === 402 || /prepayment credits are depleted/i.test(fbText)) {
+          throw new GeminiBillingRequiredError(
+            formatGeminiHttpError(402, fbText, keySource),
+            keySource
+          );
+        }
+        throw new Error(fbStatus ? formatGeminiHttpError(fbStatus, fbText, keySource) : fbText);
+      }
+    } else {
+      if (status === 429 || /RESOURCE_EXHAUSTED|rate limit/i.test(errText)) {
+        throw new GeminiQuotaExceededError(
+          "Het gratis Gemini API-quotum is tijdelijk bereikt (HTTP 429). Wacht een minuut en probeer het daarna opnieuw.",
+          60_000
+        );
+      }
+      if (status === 402 || /prepayment credits are depleted/i.test(errText)) {
+        throw new GeminiBillingRequiredError(
+          formatGeminiHttpError(402, errText, keySource),
+          keySource
+        );
+      }
+      if (status >= 400 && status < 600) {
+        throw new Error(formatGeminiHttpError(status, errText, keySource));
+      }
+      throw err instanceof Error ? err : new Error(errText);
     }
-    throw new Error(formatGeminiHttpError(res.status, errText, keySource));
   }
 
-  const payload = await res.json<any>();
-  const rawText: string =
-    payload?.candidates?.[0]?.content?.parts
-      ?.map((p: any) => (typeof p?.text === "string" ? p.text : ""))
-      .join("")
-      .trim() || "";
-
+  const rawText = extractInteractionText(interaction);
   if (!rawText) {
     throw new Error("Gemini API gaf geen gestructureerde JSON-output terug.");
   }
@@ -769,7 +844,7 @@ const ANATOMY_RESPONSE_SCHEMA: Record<string, unknown> = {
   type: "object",
   properties: {
     titel: { type: "string" },
-    gemeente: { type: "string", nullable: true },
+    gemeente: { type: "string" },
     beleidsdomein: { type: "string" },
     beslispunten: {
       type: "array",
@@ -1170,7 +1245,7 @@ const JUDGE_RESPONSE_SCHEMA: Record<string, unknown> = {
           amendment_id: { type: "string" },
           relevant: { type: "boolean" },
           relevance_score: { type: "integer" },
-          target_decision_point_index: { type: "integer", nullable: true },
+          target_decision_point_index: { type: "integer" },
           proposal_quote: { type: "string" },
           amendment_quote: { type: "string" },
           rationale: { type: "string" },
@@ -1180,7 +1255,7 @@ const JUDGE_RESPONSE_SCHEMA: Record<string, unknown> = {
           },
           standpunt_note: { type: "string" },
           adaptation_hint: { type: "string" },
-          rejection_reason: { type: "string", nullable: true },
+          rejection_reason: { type: "string" },
         },
         required: [
           "amendment_id",
@@ -1833,9 +1908,9 @@ export async function runAmendmentScan(
     deps?.onProgress?.(progress);
   };
 
-  const model = String(
+  const model = normalizeGeminiModelName(
     deps?.geminiModel ?? process.env.GEMINI_AMENDMENT_MODEL ?? DEFAULT_GEMINI_AMENDMENT_MODEL
-  ).trim();
+  );
 
   try {
     // ------------------------------------------------------------------

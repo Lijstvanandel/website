@@ -575,16 +575,17 @@ GEEF UITSLUITEND ANTWOORD IN DIT JSON FORMAAT (GEEN MARKDOWN OF ANDERE TEKST):
   ]
 }`;
 
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: prompt,
-      config: {
-        temperature: 0.1,
-        responseMimeType: "application/json",
+    const interaction = await ai.interactions.create({
+      model: "gemini-3.5-flash-lite",
+      input: prompt,
+      store: false,
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
       },
     });
 
-    const raw = response.text?.trim() || "";
+    const raw = interaction.output_text?.trim() || "";
     const cleanJson = raw.replace(/```json/gi, "").replace(/```/g, "").trim();
 
     if (cleanJson) {
@@ -606,7 +607,7 @@ GEEF UITSLUITEND ANTWOORD IN DIT JSON FORMAAT (GEEN MARKDOWN OF ANDERE TEKST):
             relevanceScore: 90,
             matchedKeywords: ["AI Gemini Link"],
             manuallyAdjusted: false,
-            adjustedBy: "Gemini 2.5 Flash",
+            adjustedBy: "Gemini 3.5 Flash-Lite",
             adjustedAt: new Date().toISOString(),
           };
         });

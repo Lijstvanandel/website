@@ -3,10 +3,12 @@ import initSqlJs from "sql.js";
 import { ensureRaadkijkerSchema } from "../server/sqliteDatabase.js";
 import {
   ConfidentialityConfirmationRequiredError,
+  DEFAULT_GEMINI_AMENDMENT_MODEL,
   InsufficientProposalTextError,
   detectConfidentialitySignals,
   formatGeminiHttpError,
   normalizeGeminiApiKey,
+  normalizeGeminiModelName,
   resolveAmendmentScannerGeminiApiKey,
   runAmendmentScan,
   verifyJudgeEvaluations,
@@ -169,7 +171,7 @@ describe("Amendementen-Scanner (Anti-Hallucinatie, Geheimhouding & Cache)", () =
   it("allowlists generativelanguage.googleapis.com safely in safeOutboundFetch", () => {
     expect(
       isAllowedOfficialUrl(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+        "https://generativelanguage.googleapis.com/v1beta/interactions"
       )
     ).toBe(true);
     expect(isAllowedOfficialUrl("http://generativelanguage.googleapis.com/v1beta")).toBe(false);
@@ -661,5 +663,20 @@ Want de druk op de passantenkom is de afgelopen seizoenen toegenomen en vraagt o
     expect(err402).toContain("HTTP 402");
     expect(err402).toContain("GEMINI_FREE_API_KEY");
     expect(err402).toContain("aistudio.google.com/apikey");
+
+    expect(DEFAULT_GEMINI_AMENDMENT_MODEL).toBe("gemini-3.5-flash-lite");
+    expect(normalizeGeminiModelName("gemini-2.5-flash")).toBe("gemini-3.5-flash-lite");
+    expect(normalizeGeminiModelName("models/gemini-2.5-flash")).toBe("gemini-3.5-flash-lite");
+    expect(normalizeGeminiModelName("gemini-2.0-flash")).toBe("gemini-3.5-flash-lite");
+    expect(normalizeGeminiModelName("")).toBe("gemini-3.5-flash-lite");
+    expect(normalizeGeminiModelName("gemini-4-hydrogen")).toBe("gemini-4-hydrogen");
+
+    const err404 = formatGeminiHttpError(
+      404,
+      '{"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users."}}',
+      "GEMINI_FREE_API_KEY"
+    );
+    expect(err404).toContain("HTTP 404");
+    expect(err404).toContain("gemini-3.5-flash-lite");
   });
 });
