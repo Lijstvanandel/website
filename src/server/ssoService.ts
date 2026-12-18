@@ -145,6 +145,11 @@ const KNOWN_CLIENTS: Record<string, Omit<SsoClientInfo, "clientId">> = {
     description: "Actueel overzicht en vergelijking van brandstofprijzen in Steenwijkerland.",
     firstParty: true,
   },
+  documentsysteem: {
+    name: "Documentsysteem Steenwijkerland",
+    description: "Beheer en inzage van documenten en dossiers voor Onafhankelijk Steenwijkerland.",
+    firstParty: true,
+  },
 };
 
 const PRIMARY_KNOWN_CLIENT_IDS = [
@@ -155,6 +160,7 @@ const PRIMARY_KNOWN_CLIENT_IDS = [
   "landbouw",
   "verkeersveiligheid",
   "brandstofprijs",
+  "documentsysteem",
 ];
 
 let cachedKeypair: StoredRsaKeypair | null = null;
@@ -340,6 +346,7 @@ const EXACT_FIRST_PARTY_SSO_HOSTS = new Set<string>([
   "verkeersveiligheid.onafhankelijksteenwijkerland.nl",
   "brandstofprijs.onafhankelijksteenwijkerland.nl",
   "data.onafhankelijksteenwijkerland.nl",
+  "documentsysteem.onafhankelijksteenwijkerland.nl",
   "vliegverkeer.scientiarum.nl",
   "radar.scientiarum.nl",
   "bekendmakingen.scientiarum.nl",
@@ -349,6 +356,7 @@ const EXACT_FIRST_PARTY_SSO_HOSTS = new Set<string>([
   "verkeersveiligheid.scientiarum.nl",
   "brandstofprijs.scientiarum.nl",
   "data.scientiarum.nl",
+  "documentsysteem.scientiarum.nl",
 ]);
 
 function buildExactAllowedOriginSet(): Set<string> {

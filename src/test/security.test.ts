@@ -615,11 +615,16 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
     expect(isAllowedSsoOrigin("https://onafhankelijksteenwijkerland.nl.evil.com")).toBe(false);
     expect(isAllowedSsoOrigin("https://unlisted-random.onafhankelijksteenwijkerland.nl")).toBe(false);
 
+    expect(isAllowedRedirectUri("http://documentsysteem.onafhankelijksteenwijkerland.nl/callback")).toBe(false);
+    expect(isAllowedRedirectUri("https://documentsysteem.onafhankelijksteenwijkerland.nl:8443/callback")).toBe(false);
+
     // Explicit allowlisted first-party dashboard origins are accepted
     expect(isAllowedRedirectUri("https://radar.onafhankelijksteenwijkerland.nl/callback")).toBe(true);
     expect(isAllowedRedirectUri("https://brandstofprijs.onafhankelijksteenwijkerland.nl/callback")).toBe(true);
+    expect(isAllowedRedirectUri("https://documentsysteem.onafhankelijksteenwijkerland.nl/callback")).toBe(true);
     expect(isAllowedSsoOrigin("https://radar.onafhankelijksteenwijkerland.nl")).toBe(true);
     expect(isAllowedSsoOrigin("https://brandstofprijs.onafhankelijksteenwijkerland.nl")).toBe(true);
+    expect(isAllowedSsoOrigin("https://documentsysteem.onafhankelijksteenwijkerland.nl")).toBe(true);
   });
 
   it("enforces mandatory PKCE S256, safe verifier comparison, exact redirect_uri match, and single-use authorization codes", () => {
@@ -728,11 +733,26 @@ describe("Security: SSO exact redirect_uri / origin allowlist & code consumption
     expect(brandstof.status).toBe(200);
     expect(brandstof.json?.allowed).toBe(true);
 
+    const documentsysteem = await rawRequest(
+      baseUrl,
+      "GET",
+      "/api/sso/client-info?client_id=documentsysteem&redirect_uri=https://documentsysteem.onafhankelijksteenwijkerland.nl/callback"
+    );
+    expect(documentsysteem.status).toBe(200);
+    expect(documentsysteem.json?.allowed).toBe(true);
+
     const corsAllowed = await rawRequest(baseUrl, "OPTIONS", "/api/auth/userinfo", {
       headers: { Origin: "https://brandstofprijs.onafhankelijksteenwijkerland.nl" },
     });
     expect(corsAllowed.headers["access-control-allow-origin"]).toBe(
       "https://brandstofprijs.onafhankelijksteenwijkerland.nl"
+    );
+
+    const corsDocAllowed = await rawRequest(baseUrl, "OPTIONS", "/api/auth/userinfo", {
+      headers: { Origin: "https://documentsysteem.onafhankelijksteenwijkerland.nl" },
+    });
+    expect(corsDocAllowed.headers["access-control-allow-origin"]).toBe(
+      "https://documentsysteem.onafhankelijksteenwijkerland.nl"
     );
 
     const corsBlocked = await rawRequest(baseUrl, "OPTIONS", "/api/auth/userinfo", {
