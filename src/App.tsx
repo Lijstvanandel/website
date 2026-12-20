@@ -68,8 +68,7 @@ const Bestuur = safeLazy(() => import("./pages/Bestuur"));
 const Steunfractie = safeLazy(() => import("./pages/Steunfractie"));
 const Doneren = safeLazy(() => import("./pages/Doneren"));
 const NotFound = safeLazy(() => import("./pages/NotFound"));
-const Login = safeLazy(() => import("./pages/Login"));
-const Register = safeLazy(() => import("./pages/Register"));
+const AuthPortal = safeLazy(() => import("./pages/AuthPortal"));
 const Raadspaneel = safeLazy(() => import("./pages/Raadspaneel"));
 const ResetPassword = safeLazy(() => import("./pages/ResetPassword"));
 const Dashboard = safeLazy(() => import("./pages/Dashboard"));
@@ -128,10 +127,13 @@ const AppRoutes = () => {
           <Route path="/doneren/*" element={<Doneren />} />
           <Route path="/doneer" element={<Doneren />} />
           <Route path="/reset-wachtwoord" element={<ResetPassword />} />
-          <Route path="/login" element={<Login />} />
-          <Route path="/registreren" element={<Register />} />
-          <Route path="/word-lid" element={<Register />} />
-          <Route path="/wordlid" element={<Register />} />
+          <Route element={<AuthPortal />}>
+            <Route path="/login" element={null} />
+            <Route path="/register" element={null} />
+            <Route path="/registreren" element={null} />
+            <Route path="/word-lid" element={null} />
+            <Route path="/wordlid" element={null} />
+          </Route>
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/peilingen" element={<Polls />} />
           <Route path="/polls" element={<Polls />} />

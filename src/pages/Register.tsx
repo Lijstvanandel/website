@@ -161,7 +161,17 @@ function calculatePasswordStrength(pwd: string) {
   };
 }
 
-export default function Register() {
+export interface RegisterFormPanelProps {
+  onSwitchToLogin?: () => void;
+  embedded?: boolean;
+  onDuesLoaded?: (amount: number) => void;
+}
+
+export function RegisterFormPanel({
+  onSwitchToLogin,
+  embedded = false,
+  onDuesLoaded,
+}: RegisterFormPanelProps) {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { login } = useAuth();
@@ -195,7 +205,10 @@ export default function Register() {
     fetch("/api/membership/config")
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data) setMembershipConfig(data);
+        if (data) {
+          setMembershipConfig(data);
+          if (typeof data.amount === "number") onDuesLoaded?.(data.amount);
+        }
       })
       .catch(() => {
         // Fallback default
@@ -216,6 +229,7 @@ export default function Register() {
           popupTitle: "Lukt het lid worden niet?",
           popupText: "U kunt ook €25,00 overmaken naar ons rekeningnummer {iban} en in de omschrijving uw e-mailadres en telefoonnummer zetten. Wij nemen dan contact met u op.",
         });
+        onDuesLoaded?.(12.0);
       });
   }, []);
 
@@ -363,8 +377,8 @@ export default function Register() {
   // View when portal user registered and is waiting for key-user / admin approval
   if (isPendingApproval) {
     return (
-      <div className="container max-w-xl mx-auto py-16 px-4">
-        <div className="bg-card p-8 rounded-xl shadow-lg border border-border text-center space-y-6">
+      <div className={embedded ? "w-full py-4" : "container max-w-xl mx-auto py-16 px-4"}>
+        <div className={embedded ? "text-center space-y-6" : "bg-card p-8 rounded-xl shadow-lg border border-border text-center space-y-6"}>
           <div className="w-16 h-16 bg-amber-500/15 text-amber-600 dark:text-amber-400 rounded-2xl flex items-center justify-center mx-auto ring-8 ring-amber-500/5">
             <Clock className="w-8 h-8" />
           </div>
@@ -392,11 +406,17 @@ export default function Register() {
           </div>
 
           <div className="pt-2">
-            <Link to="/login">
-              <Button className="w-full sm:w-auto px-6 font-semibold">
+            {onSwitchToLogin ? (
+              <Button onClick={onSwitchToLogin} className="w-full sm:w-auto px-6 font-semibold">
                 Naar inloggen
               </Button>
-            </Link>
+            ) : (
+              <Link to="/login">
+                <Button className="w-full sm:w-auto px-6 font-semibold">
+                  Naar inloggen
+                </Button>
+              </Link>
+            )}
           </div>
         </div>
       </div>
@@ -406,8 +426,8 @@ export default function Register() {
   // View when user registered and is prompted to complete Stripe Checkout
   if (registeredPaymentInfo) {
     return (
-      <div className="container max-w-xl mx-auto py-16 px-4">
-        <div className="bg-card p-8 rounded-xl shadow-lg border border-border text-center space-y-6">
+      <div className={embedded ? "w-full py-4" : "container max-w-xl mx-auto py-16 px-4"}>
+        <div className={embedded ? "text-center space-y-6" : "bg-card p-8 rounded-xl shadow-lg border border-border text-center space-y-6"}>
           <div className="w-16 h-16 bg-primary/10 text-primary rounded-2xl flex items-center justify-center mx-auto ring-8 ring-primary/5">
             <CreditCard className="w-8 h-8" />
           </div>
@@ -445,7 +465,7 @@ export default function Register() {
 
             <Button
               variant="outline"
-              onClick={() => navigate("/login")}
+              onClick={() => (onSwitchToLogin ? onSwitchToLogin() : navigate("/login"))}
               className="w-full text-xs h-10"
             >
               Naar inlogpagina (u kunt later altijd betalen via het dashboard)
@@ -459,8 +479,8 @@ export default function Register() {
   // View when returning from Stripe verification
   if (isPaymentSuccess) {
     return (
-      <div className="container max-w-xl mx-auto py-16 px-4">
-        <div className="bg-card p-8 rounded-xl shadow-lg border border-border text-center">
+      <div className={embedded ? "w-full py-4" : "container max-w-xl mx-auto py-16 px-4"}>
+        <div className={embedded ? "text-center" : "bg-card p-8 rounded-xl shadow-lg border border-border text-center"}>
           {isVerifying ? (
             <div className="py-12 space-y-4">
               <Loader2 className="w-12 h-12 animate-spin text-primary mx-auto" />
@@ -539,18 +559,29 @@ export default function Register() {
   const duesAmount = membershipConfig ? membershipConfig.amount : 12.0;
 
   return (
-    <div className="container max-w-2xl mx-auto py-16 px-4">
-      <div className="text-center mb-10">
-        <h1 className="text-4xl font-display mb-2">
-          Word lid
-        </h1>
-        <p className="text-foreground/80">
-          Registreer u bij {party.partyName} en steun onze lokale beweging
-        </p>
-      </div>
+    <div className={embedded ? "w-full" : "container max-w-2xl mx-auto py-16 px-4"}>
+      {embedded ? (
+        <div className="mb-6">
+          <h2 className="text-2xl sm:text-3xl font-display tracking-wide text-foreground">
+            Account aanmaken
+          </h2>
+          <p className="text-sm text-muted-foreground mt-1">
+            Word lid van {party.partyName} — contributie €{duesAmount.toFixed(2)} per jaar via Stripe (iDEAL, Bancontact, kaart).
+          </p>
+        </div>
+      ) : (
+        <div className="text-center mb-10">
+          <h1 className="text-4xl font-display mb-2">
+            Word lid
+          </h1>
+          <p className="text-foreground/80">
+            Registreer u bij {party.partyName} en steun onze lokale beweging
+          </p>
+        </div>
+      )}
 
       {isPaymentCancelled && (
-        <div className="mb-6 p-4 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-900 dark:text-amber-200 flex items-start gap-3">
+        <div className="mb-6 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-900 dark:text-amber-200 flex items-start gap-3">
           <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div className="text-sm">
             <p className="font-semibold">Betaling geannuleerd</p>
@@ -561,32 +592,33 @@ export default function Register() {
         </div>
       )}
 
-      {/* Membership Dues Highlight Banner */}
-      <div className="mb-8 rounded-xl bg-gradient-to-br from-primary/10 via-accent/5 to-transparent border border-primary/20 p-5 shadow-sm">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-10 h-10 rounded-lg bg-primary/20 text-primary flex items-center justify-center shrink-0">
-              <CreditCard className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="text-sm font-semibold text-foreground">
-                Lidmaatschapscontributie: €{duesAmount.toFixed(2)} per jaar
+      {!embedded && (
+        <div className="mb-8 rounded-xl bg-gradient-to-br from-primary/10 via-accent/5 to-transparent border border-primary/20 p-5 shadow-sm">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="w-10 h-10 rounded-lg bg-primary/20 text-primary flex items-center justify-center shrink-0">
+                <CreditCard className="w-5 h-5" />
               </div>
-              <div className="text-xs text-muted-foreground">
-                Veilig afrekenen via Stripe (iDEAL, Bancontact, Visa/Mastercard)
+              <div>
+                <div className="text-sm font-semibold text-foreground">
+                  Lidmaatschapscontributie: €{duesAmount.toFixed(2)} per jaar
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  Veilig afrekenen via Stripe (iDEAL, Bancontact, Visa/Mastercard)
+                </div>
               </div>
             </div>
-          </div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-medium">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            Direct lidmaatschap
+            <div className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 text-xs font-medium">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Direct lidmaatschap
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
-      <div className="bg-card p-6 md:p-8 rounded-xl shadow-lg border border-border">
+      <div className={embedded ? "w-full" : "bg-card p-6 md:p-8 rounded-xl shadow-lg border border-border"}>
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
+          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
             <div className="grid md:grid-cols-2 gap-6">
               <FormField
                 control={form.control}
@@ -978,15 +1010,27 @@ export default function Register() {
               </Button>
             </div>
 
-            <div className="mt-4 text-center text-xs text-muted-foreground">
-              Al lid van {party.partyName}?{" "}
-              <Link
-                to={redirectUrl ? `/login?redirect=${encodeURIComponent(redirectUrl)}` : "/login"}
-                className="text-primary hover:underline font-semibold"
-              >
-                Log hier in
-              </Link>
-            </div>
+            {!embedded && (
+              <div className="mt-5 pt-5 border-t border-border/70 text-center text-sm text-muted-foreground">
+                Al lid van {party.partyName}?{" "}
+                {onSwitchToLogin ? (
+                  <button
+                    type="button"
+                    onClick={onSwitchToLogin}
+                    className="text-accent hover:underline font-semibold cursor-pointer"
+                  >
+                    Log hier in
+                  </button>
+                ) : (
+                  <Link
+                    to={redirectUrl ? `/login?redirect=${encodeURIComponent(redirectUrl)}` : "/login"}
+                    className="text-accent hover:underline font-semibold"
+                  >
+                    Log hier in
+                  </Link>
+                )}
+              </div>
+            )}
           </form>
         </Form>
       </div>
@@ -998,8 +1042,7 @@ export default function Register() {
           onClick={() => setShowHelpModal(true)}
           className="shadow-xl bg-card text-foreground hover:bg-muted border border-border rounded-full px-4 py-2.5 h-auto text-xs font-semibold flex items-center gap-2 transition-all hover:scale-105 active:scale-95"
         >
-          <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-          <HelpCircle className="w-4 h-4 text-primary" />
+          <HelpCircle className="w-4 h-4 text-accent" />
           <span>Hulp bij lid worden?</span>
         </Button>
       </div>
@@ -1019,4 +1062,8 @@ export default function Register() {
       />
     </div>
   );
+}
+
+export default function Register() {
+  return <RegisterFormPanel />;
 }

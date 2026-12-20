@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
-import { useParams, Link } from "react-router-dom";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Video as VideoIcon,
   Calendar,
@@ -21,6 +22,9 @@ import {
   BookOpen,
   ArrowRight,
   ExternalLink,
+  RotateCcw,
+  SkipForward,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { VideoPlayer } from "@/components/VideoPlayer";
@@ -51,10 +55,106 @@ interface VideoItem {
   hoofdstukNr?: number | null;
   standpuntNr?: number | null;
   standpuntTitel?: string | null;
+  autoPlayNextVideoId?: string | null;
+  relatedVideoIds?: string[];
+}
+
+const AUTOPLAY_DELAY_SECONDS = 10;
+const VIDEO_TRANSITION_MIDPOINT_MS = 310;
+const VIDEO_TRANSITION_TOTAL_MS = 680;
+
+function formatVideoDisplayTitle(video: VideoItem, speakerName: string): {
+  cleanTitle: string;
+  displayTitle: string;
+} {
+  let cleanTitle = (video.burgerraadslidTitle || video.title || "").trim();
+  const escapedSpeaker = speakerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  cleanTitle = cleanTitle.replace(new RegExp(`^${escapedSpeaker}\\s+over\\s+`, "i"), "");
+  cleanTitle = cleanTitle.replace(
+    /^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i,
+    ""
+  );
+  cleanTitle = cleanTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
+  return {
+    cleanTitle,
+    displayTitle: `${speakerName} over ‘${cleanTitle}’`,
+  };
+}
+
+/**
+ * Clean straight-edged sliding brand curtain for smooth video-to-video page transitions
+ * (inspired by the /login <-> /registreren transition).
+ */
+function VideoTransitionCurtain({
+  direction,
+  targetLabel,
+  targetTitle,
+}: {
+  direction: "ltr" | "rtl";
+  targetLabel: string;
+  targetTitle?: string;
+}) {
+  const startX = direction === "ltr" ? "-100%" : "100%";
+  const endX = direction === "ltr" ? "100%" : "-100%";
+
+  return (
+    <motion.div
+      aria-hidden="true"
+      className="pointer-events-none fixed inset-0 z-50 overflow-hidden"
+      initial={{ opacity: 1 }}
+      animate={{ opacity: [1, 1, 1, 0] }}
+      transition={{
+        duration: VIDEO_TRANSITION_TOTAL_MS / 1000,
+        times: [0, 0.48, 0.9, 1],
+        ease: "linear",
+      }}
+    >
+      <motion.div
+        className="absolute inset-0 bg-primary shadow-[0_0_40px_rgba(0,0,0,0.35)] flex items-center justify-center px-6"
+        initial={{ x: startX }}
+        animate={{ x: [startX, "0%", endX] }}
+        transition={{
+          duration: VIDEO_TRANSITION_TOTAL_MS / 1000,
+          times: [0, 0.45, 1],
+          ease: [0.65, 0, 0.35, 1],
+        }}
+      >
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              "radial-gradient(circle at 22% 18%, hsl(var(--accent) / 0.16), transparent 52%), linear-gradient(155deg, rgba(255,255,255,0.04) 0%, rgba(0,0,0,0.26) 100%)",
+          }}
+        />
+        {targetTitle && (
+          <motion.div
+            className="relative z-10 text-center max-w-xl"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: [0, 1, 1, 0], y: [8, 0, 0, -6] }}
+            transition={{
+              duration: VIDEO_TRANSITION_TOTAL_MS / 1000,
+              times: [0, 0.35, 0.65, 1],
+              ease: "easeOut",
+            }}
+          >
+            <div className="text-[11px] uppercase tracking-[0.2em] font-semibold !text-accent mb-2">
+              {targetLabel}
+            </div>
+            <div className="font-display text-xl sm:text-2xl md:text-3xl font-bold !text-white leading-snug line-clamp-2">
+              {targetTitle}
+            </div>
+          </motion.div>
+        )}
+      </motion.div>
+    </motion.div>
+  );
 }
 
 export default function VideoDetail() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const prefersReducedMotion = useReducedMotion();
   const { settings: party, isDefaultOsl } = usePartySettings();
   const initialSnapshot = useMemo(() => getInitialPublicSnapshot(), []);
   const initialVideos: VideoItem[] = Array.isArray(initialSnapshot?.videos) ? initialSnapshot.videos : [];
@@ -81,6 +181,38 @@ export default function VideoDetail() {
   const [belOpen, setBelOpen] = useState(false);
   const [descExpanded, setDescExpanded] = useState(true);
 
+  // End-screen ("Bekijk ook") + 10s autoplay countdown + smooth video-to-video transition states
+  const [showEndScreen, setShowEndScreen] = useState(false);
+  const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null);
+  const [countdownCancelled, setCountdownCancelled] = useState(false);
+  const [replaySignal, setReplaySignal] = useState(0);
+  const [videoTransition, setVideoTransition] = useState<{
+    id: number;
+    direction: "ltr" | "rtl";
+    targetLabel: string;
+    targetTitle?: string;
+  } | null>(null);
+  const transitionTimersRef = useRef<{ mid?: number; end?: number }>({});
+  const isTransitioningRef = useRef(false);
+
+  const shouldAutoPlay = Boolean((location.state as { autoPlay?: boolean } | null)?.autoPlay);
+
+  // Clean up any active page transition timers on unmount
+  useEffect(() => {
+    return () => {
+      if (transitionTimersRef.current.mid) window.clearTimeout(transitionTimersRef.current.mid);
+      if (transitionTimersRef.current.end) window.clearTimeout(transitionTimersRef.current.end);
+    };
+  }, []);
+
+  // Reset end-screen & countdown whenever video route changes
+  useEffect(() => {
+    setShowEndScreen(false);
+    setCountdownSeconds(null);
+    setCountdownCancelled(false);
+    setReplaySignal(0);
+  }, [id]);
+
   // Random carousel state for right column
   const [shuffledVideos, setShuffledVideos] = useState<VideoItem[]>(() => {
     if (!initialTarget) return [];
@@ -104,16 +236,22 @@ export default function VideoDetail() {
       });
   }, []);
 
-  // 2. Fetch all videos & select current video (hydrates immediately from snapshot when present)
+  // 2. Fetch all videos & select current video (hydrates immediately from memory/snapshot when present)
+  const allVideosRef = useRef<VideoItem[]>(initialVideos);
+  useEffect(() => {
+    allVideosRef.current = allVideos;
+  }, [allVideos]);
+
   useEffect(() => {
     const snap = getInitialPublicSnapshot();
     const snapVideos: VideoItem[] = Array.isArray(snap?.videos) ? snap.videos : [];
-    const snapTarget = snapVideos.find((v) => String(v.id).toLowerCase() === String(id).toLowerCase()) || null;
+    const cachedSource = allVideosRef.current.length > 0 ? allVideosRef.current : snapVideos;
+    const cachedTarget =
+      cachedSource.find((v) => String(v.id).toLowerCase() === String(id).toLowerCase()) || null;
 
-    if (snapTarget) {
-      setAllVideos(snapVideos);
-      setCurrentVideo(snapTarget);
-      const others = snapVideos.filter((v) => String(v.id) !== String(snapTarget.id));
+    if (cachedTarget) {
+      setCurrentVideo(cachedTarget);
+      const others = cachedSource.filter((v) => String(v.id) !== String(cachedTarget.id));
       setShuffledVideos([...others].sort(() => Math.random() - 0.5));
       setCarouselPage(0);
       setError(null);
@@ -134,11 +272,11 @@ export default function VideoDetail() {
           setError(null);
           // Initialiseer willekeurige volgorde voor alle overige video's van alle raadsleden (als nog niet gevuld)
           setShuffledVideos((prev) => {
-            if (snapTarget && prev.length > 0) return prev;
+            if (cachedTarget && prev.length > 0) return prev;
             const others = videos.filter((v) => String(v.id) !== String(target.id));
             return [...others].sort(() => Math.random() - 0.5);
           });
-          if (!snapTarget) {
+          if (!cachedTarget) {
             setCarouselPage(0);
           }
         } else {
@@ -147,7 +285,7 @@ export default function VideoDetail() {
       })
       .catch((err) => {
         console.error("Fout bij ophalen van video:", err);
-        if (!snapTarget) {
+        if (!cachedTarget) {
           setError("Er is een fout opgetreden bij het laden van de video.");
         }
       })
@@ -331,6 +469,143 @@ export default function VideoDetail() {
     toast.success("Video's opnieuw willekeurig geschud!");
   }, [allVideos, currentVideo]);
 
+  // Strict opt-in: resolve configured 10s autoplay next video ONLY if explicitly configured
+  const autoPlayNextVideo = useMemo(() => {
+    if (!currentVideo?.autoPlayNextVideoId) return null;
+    const targetId = String(currentVideo.autoPlayNextVideoId).trim();
+    if (!targetId || targetId === String(currentVideo.id)) return null;
+    return allVideos.find((v) => String(v.id) === targetId) || null;
+  }, [currentVideo, allVideos]);
+
+  // Strict opt-in: resolve configured YouTube-style 'Bekijk ook' end-screen videos ONLY if explicitly configured
+  const endScreenRelatedVideos = useMemo(() => {
+    if (!currentVideo || !Array.isArray(currentVideo.relatedVideoIds) || currentVideo.relatedVideoIds.length === 0) {
+      return [];
+    }
+    const seen = new Set<string>();
+    const resolved: VideoItem[] = [];
+    for (const rawId of currentVideo.relatedVideoIds) {
+      const targetId = String(rawId || "").trim();
+      if (!targetId || targetId === String(currentVideo.id) || seen.has(targetId)) continue;
+      const found = allVideos.find((v) => String(v.id) === targetId);
+      if (found) {
+        seen.add(targetId);
+        resolved.push(found);
+      }
+      if (resolved.length >= 6) break;
+    }
+    return resolved;
+  }, [currentVideo, allVideos]);
+
+  const hasEndScreenConfig = Boolean(autoPlayNextVideo) || endScreenRelatedVideos.length > 0;
+
+  // Smooth video-to-video page transition (matching /login <-> /registreren sliding curtain)
+  const navigateToVideo = useCallback(
+    (
+      targetVideo: VideoItem,
+      options?: { autoPlay?: boolean; direction?: "ltr" | "rtl"; label?: string }
+    ) => {
+      if (!targetVideo?.id || String(targetVideo.id) === String(id)) return;
+      if (isTransitioningRef.current) return;
+
+      const wantAutoPlay = Boolean(options?.autoPlay);
+      const direction = options?.direction || "ltr";
+      const targetSpeaker = getSpeakerForVideo(targetVideo);
+      const targetSpeakerName = targetSpeaker?.name || party.partyName || "Onafhankelijk Steenwijkerland";
+      const { displayTitle: targetDisplayTitle } = formatVideoDisplayTitle(
+        targetVideo,
+        targetSpeakerName
+      );
+
+      setCountdownSeconds(null);
+
+      if (prefersReducedMotion) {
+        setShowEndScreen(false);
+        navigate(`/video/${targetVideo.id}`, {
+          state: { autoPlay: wantAutoPlay },
+        });
+        return;
+      }
+
+      isTransitioningRef.current = true;
+      if (transitionTimersRef.current.mid) window.clearTimeout(transitionTimersRef.current.mid);
+      if (transitionTimersRef.current.end) window.clearTimeout(transitionTimersRef.current.end);
+
+      setVideoTransition({
+        id: Date.now(),
+        direction,
+        targetLabel: options?.label || (wantAutoPlay ? "Volgende video" : "Video laden"),
+        targetTitle: targetDisplayTitle,
+      });
+
+      transitionTimersRef.current.mid = window.setTimeout(() => {
+        setShowEndScreen(false);
+        navigate(`/video/${targetVideo.id}`, {
+          state: { autoPlay: wantAutoPlay },
+        });
+      }, VIDEO_TRANSITION_MIDPOINT_MS);
+
+      transitionTimersRef.current.end = window.setTimeout(() => {
+        setVideoTransition(null);
+        isTransitioningRef.current = false;
+      }, VIDEO_TRANSITION_TOTAL_MS);
+    },
+    [id, getSpeakerForVideo, party.partyName, prefersReducedMotion, navigate]
+  );
+
+  // Trigger end-screen / 10s countdown ONLY if configured on this video
+  const handleVideoEnded = useCallback(() => {
+    if (!hasEndScreenConfig) return;
+    setShowEndScreen(true);
+    setCountdownCancelled(false);
+    if (autoPlayNextVideo) {
+      setCountdownSeconds(AUTOPLAY_DELAY_SECONDS);
+    } else {
+      setCountdownSeconds(null);
+    }
+  }, [hasEndScreenConfig, autoPlayNextVideo]);
+
+  const handleVideoPlayStart = useCallback(() => {
+    setShowEndScreen(false);
+    setCountdownSeconds(null);
+    setCountdownCancelled(false);
+  }, []);
+
+  const handleReplayVideo = useCallback(() => {
+    setShowEndScreen(false);
+    setCountdownSeconds(null);
+    setCountdownCancelled(false);
+    setReplaySignal((n) => n + 1);
+  }, []);
+
+  const handleCancelAutoPlay = useCallback(() => {
+    setCountdownSeconds(null);
+    setCountdownCancelled(true);
+    // If there are no 'Bekijk ook' tiles configured, close the overlay completely so player stays clean
+    if (endScreenRelatedVideos.length === 0) {
+      setShowEndScreen(false);
+    }
+  }, [endScreenRelatedVideos.length]);
+
+  // 10-second countdown ticker for configured autoPlayNextVideo
+  useEffect(() => {
+    if (!showEndScreen || !autoPlayNextVideo || countdownSeconds === null || countdownCancelled) {
+      return;
+    }
+    if (countdownSeconds <= 0) {
+      navigateToVideo(autoPlayNextVideo, {
+        autoPlay: true,
+        direction: "ltr",
+        label: "Automatisch vervolg",
+      });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setCountdownSeconds((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [showEndScreen, autoPlayNextVideo, countdownSeconds, countdownCancelled, navigateToVideo]);
+
   // URL voor delen
   const shareUrl = typeof window !== "undefined" ? `${window.location.origin}/video/${id}` : "";
 
@@ -424,9 +699,340 @@ export default function VideoDetail() {
     (carouselPage + 1) * ITEMS_PER_CAROUSEL_PAGE
   );
 
+  // Build optional YouTube-style End-Screen overlay (only rendered when configured & video ended)
+  const endScreenOverlayNode =
+    showEndScreen && hasEndScreenConfig ? (() => {
+      const nextSpeaker = autoPlayNextVideo ? getSpeakerForVideo(autoPlayNextVideo) : null;
+      const nextSpeakerName = nextSpeaker?.name || party.partyName || "Onafhankelijk Steenwijkerland";
+      const nextFormatted = autoPlayNextVideo
+        ? formatVideoDisplayTitle(autoPlayNextVideo, nextSpeakerName)
+        : null;
+      const nextPoster = autoPlayNextVideo
+        ? getVideoThumbnail(
+            autoPlayNextVideo.videoUrl,
+            autoPlayNextVideo.thumbnailUrl,
+            autoPlayNextVideo.id,
+            nextSpeaker?.id
+          ) || `/api/videos/${autoPlayNextVideo.id}/thumbnail.jpg`
+        : "";
+
+      const countdownActive =
+        Boolean(autoPlayNextVideo) && countdownSeconds !== null && !countdownCancelled;
+      const progressRatio = countdownActive
+        ? Math.max(0, Math.min(1, (countdownSeconds ?? 0) / AUTOPLAY_DELAY_SECONDS))
+        : 0;
+      const ringRadius = 18;
+      const ringCircumference = 2 * Math.PI * ringRadius;
+      const ringDashOffset = ringCircumference * (1 - progressRatio);
+
+      const relatedGridClass =
+        endScreenRelatedVideos.length === 1
+          ? "grid-cols-1 max-w-sm mx-auto"
+          : endScreenRelatedVideos.length === 2
+            ? "grid-cols-2 max-w-2xl mx-auto"
+            : "grid-cols-2 sm:grid-cols-3";
+
+      return (
+        <motion.div
+          key={`endscreen-${currentVideo.id}`}
+          initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.25 }}
+          className="absolute inset-0 z-20 bg-neutral-950/92 backdrop-blur-md text-white flex flex-col justify-between p-3 sm:p-5 overflow-y-auto"
+          role="region"
+          aria-label="Eindscherm met vervolgvideo's"
+        >
+          {/* CASE 1: Alleen automatisch vervolg (geen 'Bekijk ook'-tegels) */}
+          {autoPlayNextVideo && endScreenRelatedVideos.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto w-full gap-3 sm:gap-4">
+              <div className="flex items-center gap-3">
+                <div className="relative w-12 h-12 shrink-0 flex items-center justify-center">
+                  <svg className="w-12 h-12 -rotate-90" viewBox="0 0 44 44" aria-hidden="true">
+                    <circle
+                      cx="22"
+                      cy="22"
+                      r={ringRadius}
+                      fill="none"
+                      stroke="rgba(255,255,255,0.16)"
+                      strokeWidth="3"
+                    />
+                    <circle
+                      cx="22"
+                      cy="22"
+                      r={ringRadius}
+                      fill="none"
+                      stroke="hsl(var(--accent))"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      strokeDasharray={ringCircumference}
+                      strokeDashoffset={ringDashOffset}
+                      className="transition-[stroke-dashoffset] duration-700 ease-linear"
+                    />
+                  </svg>
+                  <span className="absolute text-sm font-bold tabular-nums !text-white">
+                    {countdownSeconds ?? 0}
+                  </span>
+                </div>
+                <div className="text-left">
+                  <div className="text-[11px] uppercase tracking-wider font-semibold !text-accent">
+                    Volgende video
+                  </div>
+                  <div className="text-xs text-white/80 tabular-nums">
+                    Speelt automatisch af over {countdownSeconds ?? 0}{" "}
+                    {(countdownSeconds ?? 0) === 1 ? "seconde" : "seconden"}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  navigateToVideo(autoPlayNextVideo, {
+                    autoPlay: true,
+                    direction: "ltr",
+                    label: "Volgende video",
+                  })
+                }
+                className="group w-full max-w-xs rounded-lg overflow-hidden border border-white/15 hover:border-accent/80 bg-black text-left transition-all shadow-lg cursor-pointer"
+              >
+                <div className="aspect-video relative overflow-hidden">
+                  <img
+                    src={nextPoster}
+                    alt={nextFormatted?.displayTitle || autoPlayNextVideo.title}
+                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 opacity-90 group-hover:opacity-100"
+                    onError={(e) => {
+                      (e.target as HTMLImageElement).src = "/assets/markt-steenwijk.jpg";
+                    }}
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent flex items-center justify-center">
+                    <div className="w-11 h-11 rounded-full bg-accent text-accent-foreground flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">
+                      <Play className="w-5 h-5 fill-current ml-0.5" />
+                    </div>
+                  </div>
+                </div>
+                <div className="p-2.5 bg-neutral-900/95">
+                  <div className="font-display text-xs sm:text-sm font-bold !text-white line-clamp-2 leading-snug group-hover:!text-accent transition-colors">
+                    {nextFormatted?.displayTitle || autoPlayNextVideo.title}
+                  </div>
+                </div>
+              </button>
+
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() =>
+                    navigateToVideo(autoPlayNextVideo, {
+                      autoPlay: true,
+                      direction: "ltr",
+                      label: "Volgende video",
+                    })
+                  }
+                  className="bg-accent text-accent-foreground hover:bg-accent/90 font-semibold text-xs h-8 px-3.5 cursor-pointer"
+                >
+                  <SkipForward className="w-3.5 h-3.5 mr-1.5" />
+                  Nu afspelen
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleCancelAutoPlay}
+                  className="border-white/25 bg-white/5 hover:bg-white/15 text-white hover:text-white text-xs h-8 px-3 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5 mr-1" />
+                  Annuleren
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={handleReplayVideo}
+                  className="text-white/80 hover:text-white hover:bg-white/10 text-xs h-8 px-2.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 mr-1" />
+                  Opnieuw
+                </Button>
+              </div>
+            </div>
+          ) : (
+            /* CASE 2 & 3: 'Bekijk ook' tegeloverzicht (met of zonder 10s automatisch vervolg erboven) */
+            <div className="flex flex-col h-full justify-between gap-2.5 sm:gap-3">
+              {/* Bovenbalk: compact 10s autoplay-vervolg óf simpele 'Bekijk ook' titel */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10 shrink-0">
+                {autoPlayNextVideo && countdownActive ? (
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="relative w-9 h-9 shrink-0 flex items-center justify-center">
+                      <svg className="w-9 h-9 -rotate-90" viewBox="0 0 44 44" aria-hidden="true">
+                        <circle
+                          cx="22"
+                          cy="22"
+                          r={ringRadius}
+                          fill="none"
+                          stroke="rgba(255,255,255,0.18)"
+                          strokeWidth="3.5"
+                        />
+                        <circle
+                          cx="22"
+                          cy="22"
+                          r={ringRadius}
+                          fill="none"
+                          stroke="hsl(var(--accent))"
+                          strokeWidth="3.5"
+                          strokeLinecap="round"
+                          strokeDasharray={ringCircumference}
+                          strokeDashoffset={ringDashOffset}
+                          className="transition-[stroke-dashoffset] duration-700 ease-linear"
+                        />
+                      </svg>
+                      <span className="absolute text-xs font-bold tabular-nums !text-white">
+                        {countdownSeconds}
+                      </span>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10px] uppercase tracking-wider font-semibold !text-accent">
+                        Volgende video over {countdownSeconds}s
+                      </div>
+                      <div className="text-xs font-semibold !text-white truncate">
+                        {nextFormatted?.displayTitle || autoPlayNextVideo.title}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigateToVideo(autoPlayNextVideo, {
+                            autoPlay: true,
+                            direction: "ltr",
+                            label: "Volgende video",
+                          })
+                        }
+                        className="px-2.5 py-1 rounded bg-accent text-accent-foreground hover:bg-accent/90 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                      >
+                        <SkipForward className="w-3 h-3" />
+                        <span>Nu afspelen</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelAutoPlay}
+                        className="px-2 py-1 rounded border border-white/20 bg-white/5 hover:bg-white/15 text-white text-[11px] font-medium transition-colors cursor-pointer"
+                      >
+                        Annuleren
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 min-w-0">
+                    <h2 className="font-display text-sm sm:text-base font-bold !text-white tracking-wide">
+                      Bekijk ook
+                    </h2>
+                    {countdownCancelled && autoPlayNextVideo && (
+                      <span className="text-[11px] text-white/60">
+                        • Automatisch vervolg geannuleerd
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleReplayVideo}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/85 hover:text-white bg-white/10 hover:bg-white/20 px-2.5 py-1 rounded transition-colors shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Opnieuw afspelen</span>
+                </button>
+              </div>
+
+              {/* Subkop wanneer zowel 10s autoplay als 'Bekijk ook' actief zijn */}
+              {autoPlayNextVideo && countdownActive && (
+                <div className="text-[11px] uppercase tracking-wider font-semibold text-white/75 -mb-1 shrink-0">
+                  Bekijk ook
+                </div>
+              )}
+
+              {/* YouTube-stijl 'Bekijk ook' tegeloverzicht */}
+              <div className={`grid ${relatedGridClass} gap-2 sm:gap-3 my-auto w-full`}>
+                {endScreenRelatedVideos.map((relVid) => {
+                  const relSpeaker = getSpeakerForVideo(relVid);
+                  const relSpeakerName =
+                    relSpeaker?.name || party.partyName || "Onafhankelijk Steenwijkerland";
+                  const { displayTitle: relTitle } = formatVideoDisplayTitle(
+                    relVid,
+                    relSpeakerName
+                  );
+                  const relPoster =
+                    getVideoThumbnail(
+                      relVid.videoUrl,
+                      relVid.thumbnailUrl,
+                      relVid.id,
+                      relSpeaker?.id
+                    ) || `/api/videos/${relVid.id}/thumbnail.jpg`;
+
+                  return (
+                    <button
+                      key={relVid.id}
+                      type="button"
+                      onClick={() =>
+                        navigateToVideo(relVid, {
+                          autoPlay: true,
+                          direction: "ltr",
+                          label: "Bekijk ook",
+                        })
+                      }
+                      className="group relative aspect-video rounded-lg overflow-hidden border border-white/15 hover:border-accent/85 bg-black text-left shadow-md transition-all focus:outline-none focus:ring-2 focus:ring-accent cursor-pointer"
+                      title={relTitle}
+                    >
+                      <img
+                        src={relPoster}
+                        alt={relTitle}
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 opacity-85 group-hover:opacity-100"
+                        onError={(e) => {
+                          (e.target as HTMLImageElement).src = "/assets/markt-steenwijk.jpg";
+                        }}
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-black/10 group-hover:via-black/15 transition-colors" />
+                      <div className="absolute inset-0 flex items-center justify-center opacity-85 group-hover:opacity-100 transition-opacity">
+                        <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-accent/90 text-accent-foreground flex items-center justify-center shadow-lg group-hover:scale-110 transition-transform">
+                          <Play className="w-4 h-4 fill-current ml-0.5" />
+                        </div>
+                      </div>
+                      <div className="absolute inset-x-0 bottom-0 p-2 sm:p-2.5">
+                        <div className="font-display text-[11px] sm:text-xs font-bold !text-white line-clamp-2 leading-tight group-hover:!text-accent transition-colors">
+                          {relTitle}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </motion.div>
+      );
+    })() : null;
+
   return (
-    <div className="min-h-screen bg-background">
-      <div className="container max-w-7xl mx-auto px-4 sm:px-6 py-6 md:py-10">
+    <div className="min-h-screen bg-background relative">
+      {/* Smooth sliding brand curtain during video-to-video transitions */}
+      <AnimatePresence>
+        {videoTransition && (
+          <VideoTransitionCurtain
+            key={videoTransition.id}
+            direction={videoTransition.direction}
+            targetLabel={videoTransition.targetLabel}
+            targetTitle={videoTransition.targetTitle}
+          />
+        )}
+      </AnimatePresence>
+
+      <motion.div
+        key={currentVideo.id}
+        initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+        className="container max-w-7xl mx-auto px-4 sm:px-6 py-6 md:py-10"
+      >
         {/* Navigatie / Terug-knop */}
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
           <nav aria-label="Kruimelpad" className="flex items-center gap-2">
@@ -470,6 +1076,7 @@ export default function VideoDetail() {
             {/* Videospeler container */}
             <div className="aspect-video bg-black rounded-xl overflow-hidden shadow-2xl relative border border-border">
               <VideoPlayer
+                key={currentVideo.id}
                 url={currentVideo.videoUrl}
                 title={displayTitle}
                 poster={effectivePoster}
@@ -478,6 +1085,11 @@ export default function VideoDetail() {
                 videoId={currentVideo.id}
                 memberId={effectiveSpeakerId}
                 visitToken={videoVisitToken}
+                autoPlay={shouldAutoPlay}
+                onEnded={handleVideoEnded}
+                onPlayStart={handleVideoPlayStart}
+                replaySignal={replaySignal}
+                endScreenOverlay={endScreenOverlayNode}
               />
             </div>
 
@@ -779,6 +1391,16 @@ export default function VideoDetail() {
                       <Link
                         key={v.id}
                         to={`/video/${v.id}`}
+                        onClick={(e) => {
+                          if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                            e.preventDefault();
+                            navigateToVideo(v, {
+                              autoPlay: false,
+                              direction: "ltr",
+                              label: "Video laden",
+                            });
+                          }
+                        }}
                         className="group bg-card hover:bg-secondary/30 border border-border hover:border-accent/60 rounded-lg p-2.5 flex gap-3 items-stretch transition-all shadow-sm"
                         title={vTitle}
                       >
@@ -862,7 +1484,7 @@ export default function VideoDetail() {
             </div>
           </aside>
         </div>
-      </div>
+      </motion.div>
 
       {/* Social Share Dialog */}
       <ShareDialog

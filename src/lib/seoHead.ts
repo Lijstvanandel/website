@@ -394,6 +394,7 @@ export function getRouteFallbackSeo(
   }
   if (
     cleanPath === "/login" ||
+    cleanPath === "/register" ||
     cleanPath === "/registreren" ||
     cleanPath === "/word-lid" ||
     cleanPath === "/wordlid" ||

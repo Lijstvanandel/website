@@ -28,8 +28,13 @@ export class ErrorBoundary extends Component<Props, State> {
     const msg = error?.message || "";
     if (
       msg.includes("Invalid hook call") ||
+      msg.includes("reading 'useContext'") ||
       msg.includes("reading 'useState'") ||
       msg.includes("reading 'useEffect'") ||
+      msg.includes("reading 'useRef'") ||
+      msg.includes("reading 'useMemo'") ||
+      msg.includes("reading 'useCallback'") ||
+      msg.includes("reading 'useReducer'") ||
       msg.includes("dynamically imported module") ||
       msg.includes("Loading chunk")
     ) {

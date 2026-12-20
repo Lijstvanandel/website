@@ -282,6 +282,61 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
     }
   );
 
+  const sanitizeAutoPlayNextVideoId = (
+    raw: unknown,
+    currentVideoId: string,
+    existingVideos: any[]
+  ): string | null => {
+    if (raw === undefined || raw === null) return null;
+    const trimmed = String(raw).trim();
+    if (!trimmed || trimmed.length > 128 || trimmed === String(currentVideoId)) {
+      return null;
+    }
+    const validIds = new Set((existingVideos || []).map((v: any) => String(v.id)));
+    return validIds.has(trimmed) ? trimmed : null;
+  };
+
+  const sanitizeRelatedVideoIds = (
+    raw: unknown,
+    currentVideoId: string,
+    existingVideos: any[]
+  ): string[] => {
+    if (raw === undefined || raw === null || raw === "") return [];
+    let list: unknown[] = [];
+    if (Array.isArray(raw)) {
+      list = raw;
+    } else if (typeof raw === "string") {
+      try {
+        const parsed = JSON.parse(raw);
+        list = Array.isArray(parsed) ? parsed : [parsed];
+      } catch {
+        list = raw.split(",").map((s) => s.trim());
+      }
+    } else {
+      list = [raw];
+    }
+
+    const validIds = new Set((existingVideos || []).map((v: any) => String(v.id)));
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of list) {
+      const idStr = String(item ?? "").trim();
+      if (
+        !idStr ||
+        idStr.length > 128 ||
+        idStr === String(currentVideoId) ||
+        seen.has(idStr) ||
+        !validIds.has(idStr)
+      ) {
+        continue;
+      }
+      seen.add(idStr);
+      result.push(idStr);
+      if (result.length >= 6) break;
+    }
+    return result;
+  };
+
   router.post(
     "/api/admin/videos",
     requireAuth,
@@ -304,7 +359,20 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
       try {
         const db = getDb();
         if (!db.videos) db.videos = [];
-        const { title, category, date, fractieledenIds, wijkSlug, burgerraadslidTitle, description, hoofdstukNr, standpuntNr, standpuntTitel } = req.body;
+        const {
+          title,
+          category,
+          date,
+          fractieledenIds,
+          wijkSlug,
+          burgerraadslidTitle,
+          description,
+          hoofdstukNr,
+          standpuntNr,
+          standpuntTitel,
+          autoPlayNextVideoId,
+          relatedVideoIds,
+        } = req.body;
         let parsedIds: string[] = [];
         if (fractieledenIds) {
           try {
@@ -348,6 +416,17 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           thumbnailUrl = `/api/videos/${videoId}/thumbnail.jpg`;
         }
 
+        const sanitizedAutoPlayNextId = sanitizeAutoPlayNextVideoId(
+          autoPlayNextVideoId,
+          videoId,
+          db.videos
+        );
+        const sanitizedRelatedVideoIds = sanitizeRelatedVideoIds(
+          relatedVideoIds,
+          videoId,
+          db.videos
+        );
+
         const newVideo = {
           id: videoId,
           title: effectiveTitle || "Videobijdrage",
@@ -362,11 +441,14 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           wijkSlug: wijkSlug || null,
           hoofdstukNr: (hoofdstukNr !== undefined && hoofdstukNr !== null && hoofdstukNr !== "") ? parseInt(hoofdstukNr, 10) : null,
           standpuntNr: (standpuntNr !== undefined && standpuntNr !== null && standpuntNr !== "") ? parseInt(standpuntNr, 10) : null,
-          standpuntTitel: standpuntTitel ? String(standpuntTitel).trim() : null
+          standpuntTitel: standpuntTitel ? String(standpuntTitel).trim() : null,
+          autoPlayNextVideoId: sanitizedAutoPlayNextId,
+          relatedVideoIds: sanitizedRelatedVideoIds,
         };
         db.videos.push(newVideo);
         invalidateVideoThumbnailCache(videoId);
         saveDb(db);
+        invalidatePublicSiteSnapshot();
         prebakeVideoThumbnailToDisk(newVideo, db, true).catch(() => {});
         return res.status(201).json(newVideo);
       } catch (err: any) {
@@ -404,7 +486,20 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
         }
 
         const existingVideo = db.videos[index];
-        const { title, category, date, fractieledenIds, wijkSlug, burgerraadslidTitle, description, hoofdstukNr, standpuntNr, standpuntTitel } = req.body;
+        const {
+          title,
+          category,
+          date,
+          fractieledenIds,
+          wijkSlug,
+          burgerraadslidTitle,
+          description,
+          hoofdstukNr,
+          standpuntNr,
+          standpuntTitel,
+          autoPlayNextVideoId,
+          relatedVideoIds,
+        } = req.body;
 
         let parsedIds: string[] = existingVideo.fractieledenIds || [];
         if (fractieledenIds !== undefined) {
@@ -428,6 +523,18 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           thumbnailUrl = `/uploads/thumbnails/video-${req.params.id}.webp`;
         }
 
+        const nextAutoPlayNextVideoId =
+          autoPlayNextVideoId !== undefined
+            ? sanitizeAutoPlayNextVideoId(autoPlayNextVideoId, String(req.params.id), db.videos)
+            : existingVideo.autoPlayNextVideoId ?? null;
+
+        const nextRelatedVideoIds =
+          relatedVideoIds !== undefined
+            ? sanitizeRelatedVideoIds(relatedVideoIds, String(req.params.id), db.videos)
+            : Array.isArray(existingVideo.relatedVideoIds)
+              ? existingVideo.relatedVideoIds
+              : [];
+
         const updatedVideo = {
           ...existingVideo,
           title: title !== undefined ? String(title).trim() : existingVideo.title,
@@ -445,12 +552,15 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           wijkSlug: wijkSlug !== undefined ? (wijkSlug || null) : existingVideo.wijkSlug,
           hoofdstukNr: (hoofdstukNr !== undefined && hoofdstukNr !== null && hoofdstukNr !== "") ? parseInt(hoofdstukNr, 10) : (hoofdstukNr === "" ? null : existingVideo.hoofdstukNr),
           standpuntNr: (standpuntNr !== undefined && standpuntNr !== null && standpuntNr !== "") ? parseInt(standpuntNr, 10) : (standpuntNr === "" ? null : existingVideo.standpuntNr),
-          standpuntTitel: standpuntTitel !== undefined ? (standpuntTitel ? String(standpuntTitel).trim() : null) : existingVideo.standpuntTitel
+          standpuntTitel: standpuntTitel !== undefined ? (standpuntTitel ? String(standpuntTitel).trim() : null) : existingVideo.standpuntTitel,
+          autoPlayNextVideoId: nextAutoPlayNextVideoId,
+          relatedVideoIds: nextRelatedVideoIds,
         };
 
         db.videos[index] = updatedVideo;
         invalidateVideoThumbnailCache(req.params.id);
         saveDb(db);
+        invalidatePublicSiteSnapshot();
         prebakeVideoThumbnailToDisk(updatedVideo, db, true).catch(() => {});
         return res.json(updatedVideo);
       } catch (err: any) {
@@ -464,9 +574,30 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
     try {
       const db = getDb();
       if (!db.videos) db.videos = [];
-      db.videos = db.videos.filter((v: any) => String(v.id) !== String(req.params.id));
+      const deletedId = String(req.params.id);
+      db.videos = db.videos
+        .filter((v: any) => String(v.id) !== deletedId)
+        .map((v: any) => {
+          const needsAutoPlayCleanup = String(v.autoPlayNextVideoId || "") === deletedId;
+          const needsRelatedCleanup =
+            Array.isArray(v.relatedVideoIds) &&
+            v.relatedVideoIds.some((rid: any) => String(rid) === deletedId);
+          if (!needsAutoPlayCleanup && !needsRelatedCleanup) return v;
+          return {
+            ...v,
+            ...(needsAutoPlayCleanup ? { autoPlayNextVideoId: null } : {}),
+            ...(needsRelatedCleanup
+              ? {
+                  relatedVideoIds: v.relatedVideoIds.filter(
+                    (rid: any) => String(rid) !== deletedId
+                  ),
+                }
+              : {}),
+          };
+        });
       invalidateVideoThumbnailCache(req.params.id);
       saveDb(db);
+      invalidatePublicSiteSnapshot();
       res.json({ message: "Verwijderd" });
     } catch (err: any) {
       console.error("[DELETE /api/admin/videos ERROR]", err);

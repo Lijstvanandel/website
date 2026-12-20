@@ -18,6 +18,11 @@ interface VideoPlayerProps {
   memberId?: string;
   visitToken?: string;
   disableTracking?: boolean;
+  autoPlay?: boolean;
+  onEnded?: () => void;
+  onPlayStart?: () => void;
+  replaySignal?: number;
+  endScreenOverlay?: React.ReactNode;
 }
 
 function parseVideoUrl(rawUrl?: string): {
@@ -36,7 +41,7 @@ function parseVideoUrl(rawUrl?: string): {
   if (ytMatch && ytMatch[1]) {
     return {
       type: "youtube",
-      src: `https://www.youtube-nocookie.com/embed/${ytMatch[1]}?rel=0&modestbranding=1`,
+      src: `https://www.youtube-nocookie.com/embed/${ytMatch[1]}?rel=0&modestbranding=1&enablejsapi=1`,
     };
   }
 
@@ -46,7 +51,7 @@ function parseVideoUrl(rawUrl?: string): {
   if (vimeoMatch && vimeoMatch[1]) {
     return {
       type: "vimeo",
-      src: `https://player.vimeo.com/video/${vimeoMatch[1]}`,
+      src: `https://player.vimeo.com/video/${vimeoMatch[1]}?api=1`,
     };
   }
 
@@ -77,12 +82,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   memberId,
   visitToken,
   disableTracking = false,
+  autoPlay = false,
+  onEnded,
+  onPlayStart,
+  replaySignal = 0,
+  endScreenOverlay,
 }) => {
-  const [isPlaying, setIsPlaying] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(Boolean(autoPlay));
   const [activePoster, setActivePoster] = useState<string | undefined>(poster);
   const [didFallback, setDidFallback] = useState(false);
+  const [iframeNonce, setIframeNonce] = useState(0);
   const trackerRef = useRef<VideoEngagementController | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const onEndedRef = useRef(onEnded);
+  const onPlayStartRef = useRef(onPlayStart);
+  const prevReplaySignalRef = useRef(replaySignal);
+
+  onEndedRef.current = onEnded;
+  onPlayStartRef.current = onPlayStart;
 
   const effectiveSubtitleUrl = hasBurnedSubtitles ? undefined : subtitleUrl;
 
@@ -91,8 +109,87 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setDidFallback(false);
   }, [poster]);
 
+  // Sync play state cleanly whenever video source or autoplay intent changes
+  useEffect(() => {
+    setIsPlaying(Boolean(autoPlay));
+    setIframeNonce(0);
+  }, [url, videoId, autoPlay]);
+
   const { type, src } = parseVideoUrl(url);
   const effectiveVideoId = videoId || deriveFallbackVideoId(url, title, memberId);
+
+  // Handle explicit replay requests from end-screen overlay
+  useEffect(() => {
+    if (replaySignal === prevReplaySignalRef.current) return;
+    prevReplaySignalRef.current = replaySignal;
+    if (replaySignal <= 0) return;
+
+    setIsPlaying(true);
+    if (type === "native" && videoRef.current) {
+      try {
+        videoRef.current.currentTime = 0;
+        const playPromise = videoRef.current.play();
+        if (playPromise && typeof playPromise.catch === "function") {
+          playPromise.catch(() => {});
+        }
+      } catch {
+        // ignore browser playback error
+      }
+    } else if (type === "youtube" || type === "vimeo") {
+      setIframeNonce((n) => n + 1);
+    }
+    onPlayStartRef.current?.();
+  }, [replaySignal, type]);
+
+  // Listen to YouTube & Vimeo iframe postMessage events so end-screen & 10s autoplay also work on embeds
+  useEffect(() => {
+    if (!isPlaying || (type !== "youtube" && type !== "vimeo")) return;
+
+    const handleMessage = (event: MessageEvent) => {
+      const origin = String(event.origin || "");
+      const isYoutubeOrigin =
+        origin.includes("youtube.com") || origin.includes("youtube-nocookie.com");
+      const isVimeoOrigin = origin.includes("vimeo.com");
+      if (!isYoutubeOrigin && !isVimeoOrigin) return;
+
+      let data: any = event.data;
+      if (typeof data === "string") {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          return;
+        }
+      }
+      if (!data || typeof data !== "object") return;
+
+      if (type === "youtube" && isYoutubeOrigin) {
+        const playerState =
+          data.event === "onStateChange"
+            ? data.info
+            : data.event === "infoDelivery" && data.info && typeof data.info === "object"
+              ? data.info.playerState
+              : undefined;
+        if (playerState === 0) {
+          trackerRef.current?.markEnded();
+          onEndedRef.current?.();
+        } else if (playerState === 1) {
+          onPlayStartRef.current?.();
+        }
+      } else if (type === "vimeo" && isVimeoOrigin) {
+        if (data.event === "finish" || data.event === "ended") {
+          trackerRef.current?.markEnded();
+          onEndedRef.current?.();
+        } else if (data.event === "play") {
+          onPlayStartRef.current?.();
+        }
+      }
+    };
+
+    window.addEventListener("message", handleMessage);
+    return () => {
+      window.removeEventListener("message", handleMessage);
+    };
+  }, [isPlaying, type]);
 
   // Deduplicate HTML5 textTracks so an embedded MP4 mov_text track and external WebVTT <track>
   // never render on top of each other (also fixes clips generated before `-sn` was enforced).
@@ -191,16 +288,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       }
     };
 
+    const startPlayback = () => {
+      setIsPlaying(true);
+      onPlayStartRef.current?.();
+    };
+
     return (
       <div
         className={`relative w-full h-full bg-black overflow-hidden group cursor-pointer select-none ${className}`}
-        onClick={() => setIsPlaying(true)}
+        onClick={startPlayback}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            setIsPlaying(true);
+            startPlayback();
           }
         }}
         aria-label={`Speel video af: ${title}`}
@@ -240,17 +342,47 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }
 
   if (type === "youtube" || type === "vimeo") {
-    const embedUrl = src.includes("?") ? `${src}&autoplay=1` : `${src}?autoplay=1`;
+    const originParam =
+      type === "youtube" && typeof window !== "undefined"
+        ? `&origin=${encodeURIComponent(window.location.origin)}`
+        : "";
+    const embedUrl = src.includes("?")
+      ? `${src}&autoplay=1${originParam}`
+      : `${src}?autoplay=1${originParam}`;
+
+    const handleEmbedLoad = () => {
+      const win = iframeRef.current?.contentWindow;
+      if (!win) return;
+      try {
+        if (type === "youtube") {
+          win.postMessage(JSON.stringify({ event: "listening", id: effectiveVideoId }), "*");
+          win.postMessage(
+            JSON.stringify({ event: "command", func: "addEventListener", args: ["onStateChange"] }),
+            "*"
+          );
+        } else if (type === "vimeo") {
+          win.postMessage(JSON.stringify({ method: "addEventListener", value: "finish" }), "*");
+          win.postMessage(JSON.stringify({ method: "addEventListener", value: "play" }), "*");
+        }
+      } catch {
+        // ignore cross-origin postMessage setup errors
+      }
+    };
+
     return (
       <div className={`relative w-full h-full bg-black overflow-hidden ${className}`}>
         <iframe
+          key={`${embedUrl}_${iframeNonce}`}
+          ref={iframeRef}
           src={embedUrl}
           title={title}
+          onLoad={handleEmbedLoad}
           className="w-full h-full border-0 absolute inset-0"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
           allowFullScreen
           autoFocus
         />
+        {endScreenOverlay}
       </div>
     );
   }
@@ -288,13 +420,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }
           }
         }}
-        onPlay={() => trackerRef.current?.markPlayingState(true)}
+        onPlay={() => {
+          trackerRef.current?.markPlayingState(true);
+          onPlayStartRef.current?.();
+        }}
         onPause={() => trackerRef.current?.markPlayingState(false)}
         onTimeUpdate={(e) => {
           const el = e.currentTarget;
           trackerRef.current?.reportPlaybackProgress(el.currentTime, el.duration);
         }}
-        onEnded={() => trackerRef.current?.markEnded()}
+        onEnded={() => {
+          trackerRef.current?.markEnded();
+          onEndedRef.current?.();
+        }}
         className="w-full h-full object-cover"
       >
         {effectiveSubtitleUrl && (
@@ -313,6 +451,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </a>
         </p>
       </video>
+      {endScreenOverlay}
     </div>
   );
 };

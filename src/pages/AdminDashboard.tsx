@@ -77,6 +77,8 @@ import {
   Film,
   Compass,
   SlidersHorizontal,
+  SkipForward,
+  LayoutGrid,
 } from "lucide-react";
 import { FractielidBelofte, FractielidMonthlyResult } from "@/components/FractielidWidget";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -192,6 +194,8 @@ interface VideoItem {
   hoofdstukNr?: number | null;
   standpuntNr?: number | null;
   standpuntTitel?: string | null;
+  autoPlayNextVideoId?: string | null;
+  relatedVideoIds?: string[];
 }
 
 interface EventAttendee {
@@ -427,6 +431,9 @@ export default function AdminDashboard() {
   const [newVWijk, setNewVWijk] = useState("");
   const [newVHoofdstuk, setNewVHoofdstuk] = useState<number | "">("");
   const [newVStandpunt, setNewVStandpunt] = useState<number | "">("");
+  const [newVAutoPlayNextId, setNewVAutoPlayNextId] = useState<string>("");
+  const [newVRelatedVideoIds, setNewVRelatedVideoIds] = useState<string[]>([]);
+  const [relatedVideoSearch, setRelatedVideoSearch] = useState<string>("");
   const [editingVideoId, setEditingVideoId] = useState<string | null>(null);
   const [isSubmittingVideo, setIsSubmittingVideo] = useState(false);
   const [videoUploadProgress, setVideoUploadProgress] = useState<{
@@ -1630,6 +1637,11 @@ export default function AdminDashboard() {
     setSelectedFleden(item.fractieledenIds ? item.fractieledenIds.map(String) : []);
     setNewVHoofdstuk(item.hoofdstukNr !== undefined && item.hoofdstukNr !== null ? item.hoofdstukNr : "");
     setNewVStandpunt(item.standpuntNr !== undefined && item.standpuntNr !== null ? item.standpuntNr : "");
+    setNewVAutoPlayNextId(item.autoPlayNextVideoId ? String(item.autoPlayNextVideoId) : "");
+    setNewVRelatedVideoIds(
+      Array.isArray(item.relatedVideoIds) ? item.relatedVideoIds.map(String) : []
+    );
+    setRelatedVideoSearch("");
     setNewVFile(null);
     setNewVThumbnail(null);
   };
@@ -1648,6 +1660,9 @@ export default function AdminDashboard() {
     setNewVWijk("");
     setNewVHoofdstuk("");
     setNewVStandpunt("");
+    setNewVAutoPlayNextId("");
+    setNewVRelatedVideoIds([]);
+    setRelatedVideoSearch("");
     setVideoUploadProgress(null);
   };
 
@@ -1829,6 +1844,10 @@ export default function AdminDashboard() {
           formData.append("standpuntTitel", selS.titel);
         }
       }
+
+      // Eindscherm & Automatisch vervolg (optioneel)
+      formData.append("autoPlayNextVideoId", newVAutoPlayNextId || "");
+      formData.append("relatedVideoIds", JSON.stringify(newVRelatedVideoIds));
 
       const endpoint = editingVideoId ? `/api/admin/videos/${editingVideoId}` : "/api/admin/videos";
       const method = editingVideoId ? "PUT" : "POST";
@@ -4296,6 +4315,226 @@ export default function AdminDashboard() {
                   );
                 })()}
 
+                {/* Eindscherm ('Bekijk ook') & Automatisch vervolg na 10 seconden (Optioneel) */}
+                {(() => {
+                  const candidateVideos = videos.filter(
+                    (v) => String(v.id) !== String(editingVideoId || "")
+                  );
+                  const formatVideoOptionLabel = (v: VideoItem) => {
+                    const member =
+                      v.fractieledenIds && v.fractieledenIds.length > 0
+                        ? availableFractieleden.find(
+                            (f) => String(f.id) === String(v.fractieledenIds![0])
+                          )
+                        : null;
+                    const baseTitle = (v.burgerraadslidTitle || v.title || "Video").trim();
+                    return member ? `${member.name} — ${baseTitle}` : baseTitle;
+                  };
+
+                  const searchLower = relatedVideoSearch.trim().toLowerCase();
+                  const filteredCandidateVideos = candidateVideos.filter((v) => {
+                    if (!searchLower) return true;
+                    const label = formatVideoOptionLabel(v).toLowerCase();
+                    return (
+                      label.includes(searchLower) ||
+                      (v.category || "").toLowerCase().includes(searchLower) ||
+                      (v.date || "").toLowerCase().includes(searchLower)
+                    );
+                  });
+
+                  const selectedRelatedItems = newVRelatedVideoIds
+                    .map((rid) => candidateVideos.find((v) => String(v.id) === String(rid)))
+                    .filter((v): v is VideoItem => Boolean(v));
+
+                  const toggleRelatedVideo = (vidId: string) => {
+                    setNewVRelatedVideoIds((prev) => {
+                      if (prev.includes(vidId)) {
+                        return prev.filter((id) => id !== vidId);
+                      }
+                      if (prev.length >= 6) {
+                        toast.info("Maximaal 6 video's kunnen worden geselecteerd voor het 'Bekijk ook'-eindscherm.");
+                        return prev;
+                      }
+                      return [...prev, vidId];
+                    });
+                  };
+
+                  return (
+                    <div className="p-3.5 bg-muted/20 border border-border/80 rounded-lg space-y-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                          <SkipForward className="w-3.5 h-3.5 text-accent" />
+                          Eindscherm &amp; Automatisch Vervolg (optioneel)
+                        </label>
+                        {(newVAutoPlayNextId || newVRelatedVideoIds.length > 0) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewVAutoPlayNextId("");
+                              setNewVRelatedVideoIds([]);
+                            }}
+                            className="text-[10px] text-muted-foreground hover:text-destructive underline cursor-pointer"
+                          >
+                            Alles wissen
+                          </button>
+                        )}
+                      </div>
+
+                      {candidateVideos.length === 0 ? (
+                        <p className="text-[11px] text-muted-foreground">
+                          Voeg eerst nog een andere video toe om een vervolgvideo of &apos;Bekijk ook&apos;-tegels te kunnen kiezen.
+                        </p>
+                      ) : (
+                        <>
+                          {/* 1. Automatisch vervolg na 10 seconden */}
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-semibold block text-foreground">
+                              Volgende video automatisch afspelen (na 10 seconden)
+                            </label>
+                            <select
+                              value={newVAutoPlayNextId}
+                              onChange={(e) => setNewVAutoPlayNextId(e.target.value)}
+                              className="w-full text-xs h-9 bg-background border border-border rounded px-2.5 text-foreground focus:outline-none focus:ring-1 focus:ring-accent"
+                            >
+                              <option value="">
+                                Geen — niet automatisch een andere video afspelen
+                              </option>
+                              {candidateVideos.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {formatVideoOptionLabel(v)} ({v.date})
+                                </option>
+                              ))}
+                            </select>
+                            <p className="text-[11px] text-muted-foreground leading-relaxed">
+                              Als u hier een video kiest, start deze 10 seconden na afloop automatisch met een soepele pagina-overgang. Laat leeg om na afloop te stoppen.
+                            </p>
+                          </div>
+
+                          {/* 2. YouTube-stijl 'Bekijk ook' tegels op het eindscherm */}
+                          <div className="space-y-2 pt-3 border-t border-border/60">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
+                                <LayoutGrid className="w-3.5 h-3.5 text-accent" />
+                                &apos;Bekijk ook&apos;-tegels op het eindscherm ({newVRelatedVideoIds.length}/6)
+                              </label>
+                              {newVRelatedVideoIds.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setNewVRelatedVideoIds([])}
+                                  className="text-[10px] text-muted-foreground hover:text-destructive underline cursor-pointer"
+                                >
+                                  Selectie wissen
+                                </button>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-muted-foreground leading-relaxed">
+                              Kies optioneel video&apos;s die aan het einde van de video in een tegeloverzicht in beeld verschijnen. Zonder selectie wordt geen &apos;Bekijk ook&apos;-scherm getoond.
+                            </p>
+
+                            {/* Geselecteerde tegels in volgorde */}
+                            {selectedRelatedItems.length > 0 && (
+                              <div className="space-y-1.5">
+                                {selectedRelatedItems.map((selVid, idx) => (
+                                  <div
+                                    key={selVid.id}
+                                    className="flex items-center gap-2 p-1.5 rounded-md bg-card border border-accent/35 text-xs"
+                                  >
+                                    <span className="text-[10px] font-mono text-accent font-bold w-4 text-center shrink-0">
+                                      {idx + 1}.
+                                    </span>
+                                    <img
+                                      src={
+                                        getVideoThumbnail(
+                                          selVid.videoUrl,
+                                          selVid.thumbnailUrl,
+                                          selVid.id,
+                                          selVid.fractieledenIds?.[0]
+                                        ) || `/api/videos/${selVid.id}/thumbnail.jpg`
+                                      }
+                                      alt={selVid.title}
+                                      className="w-12 h-7 object-cover rounded shrink-0 bg-black"
+                                    />
+                                    <span className="flex-1 truncate font-medium text-foreground text-[11px]">
+                                      {formatVideoOptionLabel(selVid)}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleRelatedVideo(String(selVid.id))}
+                                      className="p-1 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive cursor-pointer"
+                                      title="Verwijder uit 'Bekijk ook'"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Zoekfilter + selectielijst */}
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+                              <Input
+                                value={relatedVideoSearch}
+                                onChange={(e) => setRelatedVideoSearch(e.target.value)}
+                                placeholder="Filter beschikbare video's voor 'Bekijk ook'..."
+                                className="pl-8 h-8 text-xs bg-background"
+                              />
+                            </div>
+                            <div className="max-h-44 overflow-y-auto border border-border rounded-md bg-background divide-y divide-border/50">
+                              {filteredCandidateVideos.length === 0 ? (
+                                <div className="p-3 text-[11px] text-muted-foreground text-center">
+                                  Geen andere video&apos;s gevonden.
+                                </div>
+                              ) : (
+                                filteredCandidateVideos.map((v) => {
+                                  const isChecked = newVRelatedVideoIds.includes(String(v.id));
+                                  return (
+                                    <label
+                                      key={v.id}
+                                      className={`flex items-center gap-2.5 p-2 text-xs cursor-pointer transition-colors ${
+                                        isChecked
+                                          ? "bg-accent/10"
+                                          : "hover:bg-muted/50"
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={isChecked}
+                                        onChange={() => toggleRelatedVideo(String(v.id))}
+                                        className="shrink-0"
+                                      />
+                                      <img
+                                        src={
+                                          getVideoThumbnail(
+                                            v.videoUrl,
+                                            v.thumbnailUrl,
+                                            v.id,
+                                            v.fractieledenIds?.[0]
+                                          ) || `/api/videos/${v.id}/thumbnail.jpg`
+                                        }
+                                        alt={v.title}
+                                        className="w-12 h-7 object-cover rounded shrink-0 bg-black"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-[11px] font-medium text-foreground truncate">
+                                          {formatVideoOptionLabel(v)}
+                                        </div>
+                                        <div className="text-[10px] text-muted-foreground">
+                                          {v.category} • {v.date}
+                                        </div>
+                                      </div>
+                                    </label>
+                                  );
+                                })
+                              )}
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div className="flex items-center gap-2 mt-4">
                   {editingVideoId && (
                     <Button
@@ -4587,6 +4826,39 @@ export default function AdminDashboard() {
                             </Link>
                           </div>
                         )}
+
+                        {/* Eindscherm / Automatisch vervolg samenvatting */}
+                        {(() => {
+                          const nextVid = v.autoPlayNextVideoId
+                            ? videos.find((cand) => String(cand.id) === String(v.autoPlayNextVideoId))
+                            : null;
+                          const relatedCount = Array.isArray(v.relatedVideoIds)
+                            ? v.relatedVideoIds.filter((rid) =>
+                                videos.some((cand) => String(cand.id) === String(rid))
+                              ).length
+                            : 0;
+                          if (!nextVid && relatedCount === 0) return null;
+                          return (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2 text-[11px] text-muted-foreground">
+                              {nextVid && (
+                                <span className="inline-flex items-center gap-1 text-foreground/90">
+                                  <SkipForward className="w-3 h-3 text-accent shrink-0" />
+                                  <span>
+                                    Vervolg (10s): <strong className="font-medium">{nextVid.burgerraadslidTitle || nextVid.title}</strong>
+                                  </span>
+                                </span>
+                              )}
+                              {relatedCount > 0 && (
+                                <span className="inline-flex items-center gap-1 text-foreground/90">
+                                  <LayoutGrid className="w-3 h-3 text-accent shrink-0" />
+                                  <span>
+                                    {relatedCount} &apos;Bekijk ook&apos;-{relatedCount === 1 ? "tegel" : "tegels"}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         {/* Gekoppelde fractieleden tags met links naar hun videopagina en quick-filter knop */}
                         {v.fractieledenIds && v.fractieledenIds.length > 0 && (

@@ -55,11 +55,16 @@ const loginSchema = z.object({
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
-export default function Login() {
+export interface LoginFormPanelProps {
+  onSwitchToRegister?: () => void;
+  embedded?: boolean;
+}
+
+export function LoginFormPanel({ onSwitchToRegister, embedded = false }: LoginFormPanelProps) {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { login, isAuthenticated, loading } = useAuth();
-  const { settings: party, isDefaultOsl } = usePartySettings();
+  const { settings: party } = usePartySettings();
   const [isLoading, setIsLoading] = useState(false);
   const [pendingApprovalNotice, setPendingApprovalNotice] = useState<string | null>(null);
   const [twoFactorChallenge, setTwoFactorChallenge] = useState<{
@@ -72,55 +77,6 @@ export default function Login() {
   const [useRecoveryCode, setUseRecoveryCode] = useState(false);
   const [verifyingTwoFactor, setVerifyingTwoFactor] = useState(false);
   const redirectUrl = searchParams.get("redirect");
-
-  // Dynamic benefits carousel state
-  const [benefits, setBenefits] = useState<LoginBenefitItem[]>(() =>
-    isDefaultOsl ? DEFAULT_LOGIN_BENEFITS : []
-  );
-  const [loginSettings, setLoginSettings] = useState<LoginPageSettings>(() =>
-    isDefaultOsl
-      ? DEFAULT_LOGIN_SETTINGS
-      : {
-          ...DEFAULT_LOGIN_SETTINGS,
-          sectionSubtitle: `Als lid van ${party.partyName} staat u dicht bij de lokale politiek van ${party.municipalityName} en bouwt u actief mee aan een betrokken en sterke gemeenschap.`,
-        }
-  );
-  const [activeSlide, setActiveSlide] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
-
-  useEffect(() => {
-    let mounted = true;
-    fetch("/api/login-benefits")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!mounted || !data) return;
-        if (Array.isArray(data.benefits) && data.benefits.length > 0) {
-          const sorted = [...data.benefits].sort(
-            (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0)
-          );
-          setBenefits(sorted);
-        }
-        if (data.settings) {
-          setLoginSettings((prev) => ({ ...prev, ...data.settings }));
-        }
-      })
-      .catch(() => {
-        // Keep defaults on network error
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  // Auto-scrolling carousel effect
-  useEffect(() => {
-    if (isPaused || !loginSettings.autoPlay || benefits.length <= 1) return;
-    const interval = Math.max(2000, Number(loginSettings.autoPlayIntervalMs) || 5000);
-    const timer = setInterval(() => {
-      setActiveSlide((prev) => (prev + 1) % benefits.length);
-    }, interval);
-    return () => clearInterval(timer);
-  }, [isPaused, loginSettings.autoPlay, loginSettings.autoPlayIntervalMs, benefits.length]);
 
   // Auto-redirect if already logged in
   useEffect(() => {
@@ -344,361 +300,238 @@ export default function Login() {
     }
   };
 
+  const registerTarget = redirectUrl
+    ? `/registreren?redirect=${encodeURIComponent(redirectUrl)}`
+    : "/registreren";
+
   return (
-    <div className="container max-w-5xl mx-auto py-12 md:py-20 px-4">
-      <div className="text-center mb-10 md:mb-12">
-        <h1 className="text-3xl md:text-5xl font-display mb-3">
-          Inloggen Ledenportaal
-        </h1>
-        <p className="text-foreground/80 max-w-lg mx-auto text-base">
-          Welkom terug bij {party.partyName}. Log in met uw account om toegang te krijgen tot uw persoonlijke omgeving.
+    <div className={embedded ? "w-full" : "bg-card p-6 sm:p-8 rounded-xl shadow-lg border border-accent/20"}>
+      <div className="mb-6">
+        <h2 className="text-2xl sm:text-3xl font-display tracking-wide text-foreground">
+          Inloggen
+        </h2>
+        <p className="text-sm text-muted-foreground mt-1">
+          Log in met uw {party.partyName}-account om toegang te krijgen tot uw persoonlijke omgeving.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Inloggen Formulier Card */}
-        <div className="lg:col-span-6 bg-card p-6 sm:p-8 rounded-xl shadow-lg border border-accent/20">
-          <h2 className="text-xl font-display mb-1 text-foreground">Account inloggen</h2>
-          <p className="text-xs text-foreground/70 mb-4">
-            Vul uw gebruikersnaam of e-mailadres en wachtwoord in om verder te gaan.
-          </p>
-
-          {/* Pending Approval Notice Banner */}
-          {pendingApprovalNotice && (
-            <div className="mb-6 p-4 rounded-xl bg-amber-500/15 border-2 border-amber-500/40 text-amber-950 dark:text-amber-100 flex items-start gap-3.5 shadow-sm animate-in fade-in slide-in-from-top-2">
-              <Clock className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <div className="font-bold text-sm text-foreground">
-                  {pendingApprovalNotice}
-                </div>
-                <p className="text-xs text-muted-foreground leading-relaxed">
-                  Uw registratie is in behandeling. Een beheerder dient uw account eerst te accepteren.
-                </p>
-              </div>
+      {/* Pending Approval Notice Banner */}
+      {pendingApprovalNotice && (
+        <div className="mb-6 p-4 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-950 dark:text-amber-100 flex items-start gap-3.5 shadow-sm">
+          <Clock className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div className="font-semibold text-sm text-foreground">
+              {pendingApprovalNotice}
             </div>
-          )}
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Uw registratie is in behandeling. Een beheerder dient uw account eerst te accepteren.
+            </p>
+          </div>
+        </div>
+      )}
 
-          {redirectUrl && (
-            <div className="mb-5 p-3 rounded-lg bg-accent/10 border border-accent/30 text-xs text-foreground flex items-center gap-2.5">
-              <Sparkles className="w-4 h-4 text-accent shrink-0" />
-              <span>Log in met uw account om direct door te gaan naar uw sollicitatie of aanmelding.</span>
+      {redirectUrl && (
+        <div className="mb-5 p-3.5 rounded-xl bg-accent/10 border border-accent/30 text-xs text-foreground flex items-center gap-2.5">
+          <Sparkles className="w-4 h-4 text-accent shrink-0" />
+          <span>Log in met uw account om direct door te gaan naar uw sollicitatie of aanmelding.</span>
+        </div>
+      )}
+
+      {twoFactorChallenge ? (
+        <form onSubmit={handleVerifyTwoFactor} className="space-y-5">
+          <div className="p-4 rounded-xl bg-accent/10 border border-accent/30 flex items-start gap-3">
+            <ShieldCheck className="w-5 h-5 text-accent shrink-0 mt-0.5" />
+            <div className="space-y-1 text-xs">
+              <p className="font-semibold text-foreground">
+                Tweestapsverificatie met Google Authenticator
+              </p>
+              <p className="text-muted-foreground leading-relaxed">
+                Account: <strong className="text-foreground">{twoFactorChallenge.accountLabel}</strong>.{" "}
+                {useRecoveryCode
+                  ? "Voer één van uw opgeslagen eenmalige herstelcodes in."
+                  : "Open Google Authenticator op uw telefoon en voer de actuele 6-cijferige code in."}
+              </p>
             </div>
-          )}
+          </div>
 
-          {twoFactorChallenge ? (
-            <form onSubmit={handleVerifyTwoFactor} className="space-y-5">
-              <div className="p-4 rounded-xl bg-accent/10 border border-accent/30 flex items-start gap-3">
-                <ShieldCheck className="w-5 h-5 text-accent shrink-0 mt-0.5" />
-                <div className="space-y-1 text-xs">
-                  <p className="font-semibold text-foreground">
-                    Tweestapsverificatie met Google Authenticator
-                  </p>
-                  <p className="text-muted-foreground leading-relaxed">
-                    Account: <strong className="text-foreground">{twoFactorChallenge.accountLabel}</strong>.{" "}
-                    {useRecoveryCode
-                      ? "Voer één van uw opgeslagen eenmalige herstelcodes in."
-                      : "Open Google Authenticator op uw telefoon en voer de actuele 6-cijferige code in."}
-                  </p>
-                </div>
-              </div>
+          <div className="space-y-2">
+            <label
+              htmlFor="login-two-factor-code"
+              className="text-sm font-medium text-foreground flex items-center gap-1.5"
+            >
+              <Smartphone className="w-4 h-4 text-accent" />
+              {useRecoveryCode ? "Eenmalige herstelcode" : "6-cijferige authenticatiecode"}
+            </label>
+            <Input
+              id="login-two-factor-code"
+              type="text"
+              inputMode={useRecoveryCode ? "text" : "numeric"}
+              autoComplete="one-time-code"
+              autoFocus
+              maxLength={useRecoveryCode ? 12 : 6}
+              placeholder={useRecoveryCode ? "ABCD-EFGH" : "000000"}
+              value={twoFactorCode}
+              onChange={(e) =>
+                setTwoFactorCode(
+                  useRecoveryCode
+                    ? e.target.value.toUpperCase().slice(0, 12)
+                    : e.target.value.replace(/\D/g, "").slice(0, 6)
+                )
+              }
+              className="text-center font-mono text-xl tracking-[0.35em] h-12"
+              required
+            />
+          </div>
 
-              <div className="space-y-2">
-                <label
-                  htmlFor="login-two-factor-code"
-                  className="text-sm font-medium text-foreground flex items-center gap-1.5"
-                >
-                  <Smartphone className="w-4 h-4 text-accent" />
-                  {useRecoveryCode ? "Eenmalige herstelcode" : "6-cijferige authenticatiecode"}
-                </label>
-                <Input
-                  id="login-two-factor-code"
-                  type="text"
-                  inputMode={useRecoveryCode ? "text" : "numeric"}
-                  autoComplete="one-time-code"
-                  autoFocus
-                  maxLength={useRecoveryCode ? 12 : 6}
-                  placeholder={useRecoveryCode ? "ABCD-EFGH" : "000000"}
-                  value={twoFactorCode}
-                  onChange={(e) =>
-                    setTwoFactorCode(
-                      useRecoveryCode
-                        ? e.target.value.toUpperCase().slice(0, 12)
-                        : e.target.value.replace(/\D/g, "").slice(0, 6)
-                    )
-                  }
-                  className="text-center font-mono text-xl tracking-[0.35em] h-12"
-                  required
-                />
-              </div>
+          <Button
+            type="submit"
+            className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold h-11"
+            disabled={verifyingTwoFactor || (!useRecoveryCode && twoFactorCode.length !== 6)}
+          >
+            {verifyingTwoFactor ? (
+              <>
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                Code controleren...
+              </>
+            ) : (
+              "Verifiëren & inloggen"
+            )}
+          </Button>
 
-              <Button
-                type="submit"
-                className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold h-11"
-                disabled={verifyingTwoFactor || (!useRecoveryCode && twoFactorCode.length !== 6)}
-              >
-                {verifyingTwoFactor ? (
-                  <>
-                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    Code controleren...
-                  </>
-                ) : (
-                  "Verifiëren & inloggen"
-                )}
-              </Button>
+          <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setUseRecoveryCode((prev) => !prev);
+                setTwoFactorCode("");
+              }}
+              className="text-accent hover:underline font-medium cursor-pointer"
+            >
+              {useRecoveryCode
+                ? "Gebruik Google Authenticator code"
+                : "Geen telefoon bij de hand? Gebruik herstelcode"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTwoFactorChallenge(null);
+                setTwoFactorCode("");
+                setCaptchaResetKey((k) => k + 1);
+              }}
+              className="text-muted-foreground hover:text-foreground hover:underline cursor-pointer"
+            >
+              Terug
+            </button>
+          </div>
+        </form>
+      ) : (
+        <Form {...form}>
+          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
+            <FormField
+              control={form.control}
+              name="username"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Gebruikersnaam of e-mailadres</FormLabel>
+                  <FormControl>
+                    <Input placeholder="Gebruikersnaam of e-mailadres" className="h-11" {...field} />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name="password"
+              render={({ field }) => (
+                <FormItem>
+                  <div className="flex items-center justify-between">
+                    <FormLabel>Wachtwoord</FormLabel>
+                    <button
+                      type="button"
+                      onClick={() => setForgotOpen(true)}
+                      className="text-xs text-accent hover:underline focus:outline-none font-medium cursor-pointer"
+                    >
+                      Wachtwoord vergeten?
+                    </button>
+                  </div>
+                  <FormControl>
+                    <Input type="password" placeholder="Uw wachtwoord" className="h-11" {...field} />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
 
-              <div className="flex items-center justify-between gap-2 pt-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUseRecoveryCode((prev) => !prev);
-                    setTwoFactorCode("");
-                  }}
-                  className="text-accent hover:underline font-medium"
-                >
-                  {useRecoveryCode
-                    ? "Gebruik Google Authenticator code"
-                    : "Geen telefoon bij de hand? Gebruik herstelcode"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTwoFactorChallenge(null);
-                    setTwoFactorCode("");
-                    setCaptchaResetKey((k) => k + 1);
-                  }}
-                  className="text-muted-foreground hover:text-foreground hover:underline"
-                >
-                  Terug
-                </button>
-              </div>
-            </form>
-          ) : (
-            <Form {...form}>
-              <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
-                <FormField
-                  control={form.control}
-                  name="username"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Gebruikersnaam of e-mailadres</FormLabel>
-                      <FormControl>
-                        <Input placeholder="Gebruikersnaam of e-mailadres" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name="password"
-                  render={({ field }) => (
-                    <FormItem>
-                      <div className="flex items-center justify-between">
-                        <FormLabel>Wachtwoord</FormLabel>
-                        <button
-                          type="button"
-                          onClick={() => setForgotOpen(true)}
-                          className="text-xs text-accent hover:underline focus:outline-none font-medium"
-                        >
-                          Wachtwoord vergeten?
-                        </button>
-                      </div>
-                      <FormControl>
-                        <Input type="password" placeholder="Uw wachtwoord" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
+            <FormField
+              control={form.control}
+              name="rememberMe"
+              render={({ field }) => (
+                <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-xl border border-border/80 bg-muted/30 p-3.5 transition-colors hover:bg-muted/50">
+                  <FormControl>
+                    <Checkbox
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                      id="remember-me-checkbox"
+                      className="mt-0.5"
+                    />
+                  </FormControl>
+                  <div className="space-y-1 leading-none select-none">
+                    <label
+                      htmlFor="remember-me-checkbox"
+                      className="text-sm font-medium text-foreground cursor-pointer"
+                    >
+                      Onthoud mij op dit apparaat
+                    </label>
+                    <p className="text-xs text-muted-foreground">
+                      Automatisch ingelogd blijven in de PWA app en browser.
+                    </p>
+                  </div>
+                </FormItem>
+              )}
+            />
 
-                <FormField
-                  control={form.control}
-                  name="rememberMe"
-                  render={({ field }) => (
-                    <FormItem className="flex flex-row items-start space-x-3 space-y-0 rounded-lg border border-accent/20 bg-accent/5 p-3.5 shadow-sm transition-colors hover:bg-accent/10">
-                      <FormControl>
-                        <Checkbox
-                          checked={field.value}
-                          onCheckedChange={field.onChange}
-                          id="remember-me-checkbox"
-                          className="mt-0.5"
-                        />
-                      </FormControl>
-                      <div className="space-y-1 leading-none select-none">
-                        <label
-                          htmlFor="remember-me-checkbox"
-                          className="text-sm font-medium text-foreground cursor-pointer"
-                        >
-                          Onthoud mij op dit apparaat
-                        </label>
-                        <p className="text-xs text-foreground/70">
-                          Automatisch ingelogd blijven in de PWA app en browser.
-                        </p>
-                      </div>
-                    </FormItem>
-                  )}
-                />
+            <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
+            <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
 
-                <AntiSpamHoneypot value={honeypot} onChange={setHoneypot} />
-                <AntiSpamCaptcha onTokenChange={setCaptchaToken} resetKey={captchaResetKey} />
+            <Button
+              type="submit"
+              className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold h-11 transition-transform active:scale-[0.99] cursor-pointer"
+              disabled={isLoading}
+            >
+              {isLoading ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Bezig met inloggen...
+                </>
+              ) : (
+                "Inloggen"
+              )}
+            </Button>
+          </form>
+        </Form>
+      )}
 
-                <Button
-                  type="submit"
-                  className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold h-11"
-                  disabled={isLoading}
-                >
-                  {isLoading ? "Bezig met inloggen..." : "Inloggen"}
-                </Button>
-              </form>
-            </Form>
-          )}
-
-          <div className="mt-8 pt-6 border-t border-accent/20 text-center">
-            <p className="text-sm text-foreground/80 mb-3">Nog geen account?</p>
-            <Link to={redirectUrl ? `/registreren?redirect=${encodeURIComponent(redirectUrl)}` : "/registreren"}>
-              <Button
-                variant="outline"
-                className="w-full border-accent text-accent hover:bg-accent hover:text-accent-foreground font-medium"
+      {!embedded && (
+        <div className="mt-7 pt-5 border-t border-border/70 text-center">
+          <p className="text-sm text-muted-foreground">
+            Nog geen account?{" "}
+            {onSwitchToRegister ? (
+              <button
+                type="button"
+                onClick={onSwitchToRegister}
+                className="text-accent hover:underline font-semibold cursor-pointer inline-flex items-center gap-1"
               >
                 Word lid (Registreren)
-              </Button>
-            </Link>
-          </div>
-        </div>
-
-        {/* Rechterkolom: Voordelen als lid (Automatisch scrollend carrousel) */}
-        <div
-          className="lg:col-span-6 bg-accent/5 border border-accent/30 rounded-xl p-6 sm:p-8 shadow-sm relative overflow-hidden flex flex-col justify-between h-full"
-          onMouseEnter={() => setIsPaused(true)}
-          onMouseLeave={() => setIsPaused(false)}
-        >
-          <div>
-            <div className="flex items-center justify-between gap-2.5 mb-3">
-              <div className="flex items-center gap-2.5">
-                <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-accent/15 text-accent">
-                  <CheckCircle2 className="w-5 h-5 text-accent" />
-                </span>
-                <h2 className="text-xl md:text-2xl font-display text-foreground">
-                  {loginSettings.sectionTitle || "Voordelen als lid"}
-                </h2>
-              </div>
-
-              {benefits.length > 1 && (
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setActiveSlide((prev) => (prev - 1 + benefits.length) % benefits.length)
-                    }
-                    className="w-7 h-7 rounded-lg border border-accent/25 bg-background/60 hover:bg-accent/15 text-foreground/80 hover:text-accent flex items-center justify-center transition-colors cursor-pointer"
-                    aria-label="Vorig voordeel"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveSlide((prev) => (prev + 1) % benefits.length)}
-                    className="w-7 h-7 rounded-lg border border-accent/25 bg-background/60 hover:bg-accent/15 text-foreground/80 hover:text-accent flex items-center justify-center transition-colors cursor-pointer"
-                    aria-label="Volgend voordeel"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <p className="text-sm text-foreground/80 mb-5 leading-relaxed">
-              {loginSettings.sectionSubtitle ||
-                `Als lid van ${party.partyName} staat u dicht bij de lokale politiek van ${party.municipalityName} en bouwt u actief mee aan een betrokken en sterke gemeenschap.`}
-            </p>
-
-            {/* Automatisch scrollend carrousel van voordelen */}
-            {benefits.length > 0 && (
-              <div className="space-y-3">
-                <div className="relative overflow-hidden rounded-xl">
-                  <div
-                    className="flex transition-transform duration-500 ease-out"
-                    style={{ transform: `translateX(-${activeSlide * 100}%)` }}
-                  >
-                    {benefits.map((benefit, index) => (
-                      <div key={benefit.id || index} className="w-full shrink-0 space-y-3">
-                        {/* Gekoppelde afbeelding BOVEN het balkje */}
-                        {(benefit.imageUrl || isDefaultOsl) && (
-                          <div className="relative aspect-16/10 w-full rounded-xl overflow-hidden border border-accent/25 bg-muted shadow-sm">
-                            <img
-                              src={benefit.imageUrl || "/assets/markt-steenwijk.jpg"}
-                              alt={benefit.imageAlt || benefit.text}
-                              className="w-full h-full object-cover"
-                              onError={(e) => {
-                                if (isDefaultOsl) {
-                                  (e.currentTarget as HTMLImageElement).src = "/assets/markt-steenwijk.jpg";
-                                } else {
-                                  (e.currentTarget as HTMLImageElement).style.display = "none";
-                                }
-                              }}
-                            />
-                            <div className="absolute inset-0 bg-gradient-to-t from-black/35 via-transparent to-transparent pointer-events-none" />
-                            <span className="absolute top-3 right-3 px-2.5 py-0.5 rounded-full bg-black/60 backdrop-blur-xs text-white text-[11px] font-semibold">
-                              {index + 1} / {benefits.length}
-                            </span>
-                          </div>
-                        )}
-
-                        {/* Het balkje met geselecteerd icoon en aanpasbare tekst onder de afbeelding */}
-                        <div className="flex items-start gap-3.5 p-3.5 rounded-xl bg-background/80 border border-accent/25 backdrop-blur-sm shadow-xs transition-colors">
-                          <div className="shrink-0 mt-0.5 w-8 h-8 rounded-lg bg-accent/15 flex items-center justify-center text-accent">
-                            {renderLoginBenefitIcon(benefit.icon, "w-4 h-4")}
-                          </div>
-                          <span className="text-sm text-foreground/95 font-medium leading-snug">
-                            {benefit.text}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Carrousel indicator-dots & snelle selectie */}
-                {benefits.length > 1 && (
-                  <div className="flex items-center justify-center gap-2 pt-1">
-                    {benefits.map((benefit, idx) => (
-                      <button
-                        key={benefit.id || idx}
-                        type="button"
-                        onClick={() => setActiveSlide(idx)}
-                        aria-label={`Ga naar voordeel ${idx + 1}`}
-                        className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
-                          idx === activeSlide
-                            ? "w-7 bg-accent"
-                            : "w-2 bg-accent/30 hover:bg-accent/50"
-                        }`}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
+              </button>
+            ) : (
+              <Link to={registerTarget} className="text-accent hover:underline font-semibold">
+                Word lid (Registreren)
+              </Link>
             )}
-          </div>
-
-          <div className="mt-6 pt-5 border-t border-accent/20">
-            <p className="text-xs text-foreground/70 mb-3">
-              {loginSettings.footerText || "Samen bereiken we meer voor Steenwijk en alle kernen."}
-            </p>
-            <Link
-              to={
-                redirectUrl
-                  ? `/registreren?redirect=${encodeURIComponent(redirectUrl)}`
-                  : "/registreren"
-              }
-            >
-              <Button className="w-full bg-accent text-accent-foreground hover:bg-accent/90 font-semibold flex items-center justify-center gap-2">
-                <span>{loginSettings.ctaButtonText || "Sluit u vandaag nog aan"}</span>
-                <ArrowRight className="w-4 h-4" />
-              </Button>
-            </Link>
-          </div>
+          </p>
         </div>
-      </div>
+      )}
 
       {/* DIALOG: WACHTWOORD VERGETEN */}
       <Dialog
@@ -791,6 +624,151 @@ export default function Login() {
           )}
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+export default function Login() {
+  const { settings: party, isDefaultOsl } = usePartySettings();
+  const [searchParams] = useSearchParams();
+  const redirectUrl = searchParams.get("redirect");
+
+  // Dynamic benefits carousel state (standalone fallback)
+  const [benefits, setBenefits] = useState<LoginBenefitItem[]>(() =>
+    isDefaultOsl ? DEFAULT_LOGIN_BENEFITS : []
+  );
+  const [loginSettings, setLoginSettings] = useState<LoginPageSettings>(() =>
+    isDefaultOsl
+      ? DEFAULT_LOGIN_SETTINGS
+      : {
+          ...DEFAULT_LOGIN_SETTINGS,
+          sectionSubtitle: `Als lid van ${party.partyName} staat u dicht bij de lokale politiek van ${party.municipalityName} en bouwt u actief mee aan een betrokken en sterke gemeenschap.`,
+        }
+  );
+  const [activeSlide, setActiveSlide] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    fetch("/api/login-benefits")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!mounted || !data) return;
+        if (Array.isArray(data.benefits) && data.benefits.length > 0) {
+          const sorted = [...data.benefits].sort(
+            (a, b) => (Number(a.order) || 0) - (Number(b.order) || 0)
+          );
+          setBenefits(sorted);
+        }
+        if (data.settings) {
+          setLoginSettings((prev) => ({ ...prev, ...data.settings }));
+        }
+      })
+      .catch(() => {
+        // Keep defaults on network error
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isPaused || !loginSettings.autoPlay || benefits.length <= 1) return;
+    const interval = Math.max(2000, Number(loginSettings.autoPlayIntervalMs) || 5000);
+    const timer = setInterval(() => {
+      setActiveSlide((prev) => (prev + 1) % benefits.length);
+    }, interval);
+    return () => clearInterval(timer);
+  }, [isPaused, loginSettings.autoPlay, loginSettings.autoPlayIntervalMs, benefits.length]);
+
+  return (
+    <div className="container max-w-5xl mx-auto py-12 md:py-20 px-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <div className="lg:col-span-6">
+          <LoginFormPanel />
+        </div>
+        <div
+          className="lg:col-span-6 bg-accent/5 border border-accent/30 rounded-xl p-6 sm:p-8 shadow-sm relative overflow-hidden flex flex-col justify-between h-full"
+          onMouseEnter={() => setIsPaused(true)}
+          onMouseLeave={() => setIsPaused(false)}
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2.5 mb-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-accent/15 text-accent">
+                  <CheckCircle2 className="w-5 h-5 text-accent" />
+                </span>
+                <h2 className="text-xl md:text-2xl font-display text-foreground">
+                  {loginSettings.sectionTitle || "Voordelen als lid"}
+                </h2>
+              </div>
+              {benefits.length > 1 && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveSlide((prev) => (prev - 1 + benefits.length) % benefits.length)
+                    }
+                    className="w-7 h-7 rounded-lg border border-accent/25 bg-background/60 hover:bg-accent/15 text-foreground/80 hover:text-accent flex items-center justify-center transition-colors cursor-pointer"
+                    aria-label="Vorig voordeel"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSlide((prev) => (prev + 1) % benefits.length)}
+                    className="w-7 h-7 rounded-lg border border-accent/25 bg-background/60 hover:bg-accent/15 text-foreground/80 hover:text-accent flex items-center justify-center transition-colors cursor-pointer"
+                    aria-label="Volgend voordeel"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+            <p className="text-sm text-foreground/80 mb-5 leading-relaxed">
+              {loginSettings.sectionSubtitle ||
+                `Als lid van ${party.partyName} staat u dicht bij de lokale politiek van ${party.municipalityName} en bouwt u actief mee aan een betrokken en sterke gemeenschap.`}
+            </p>
+            {benefits.length > 0 && (
+              <div className="space-y-3">
+                <div className="relative overflow-hidden rounded-xl">
+                  <div
+                    className="flex transition-transform duration-500 ease-out"
+                    style={{ transform: `translateX(-${activeSlide * 100}%)` }}
+                  >
+                    {benefits.map((benefit, index) => (
+                      <div key={benefit.id || index} className="w-full shrink-0 space-y-3">
+                        <div className="flex items-start gap-3.5 p-3.5 rounded-xl bg-background/80 border border-accent/25 shadow-xs">
+                          <div className="shrink-0 mt-0.5 w-8 h-8 rounded-lg bg-accent/15 flex items-center justify-center text-accent">
+                            {renderLoginBenefitIcon(benefit.icon, "w-4 h-4")}
+                          </div>
+                          <span className="text-sm text-foreground/95 font-medium leading-snug">
+                            {benefit.text}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="mt-6 pt-5 border-t border-accent/20">
+            <Link
+              to={
+                redirectUrl
+                  ? `/registreren?redirect=${encodeURIComponent(redirectUrl)}`
+                  : "/registreren"
+              }
+            >
+              <Button className="w-full bg-accent text-accent-foreground hover:bg-accent/90 font-semibold flex items-center justify-center gap-2">
+                <span>{loginSettings.ctaButtonText || "Sluit u vandaag nog aan"}</span>
+                <ArrowRight className="w-4 h-4" />
+              </Button>
+            </Link>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
