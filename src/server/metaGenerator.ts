@@ -1065,55 +1065,72 @@ export function getPageMetadata(urlPath: string, host: string, db: Record<string
     const videoId = directVideoMatch[1].toLowerCase();
     const video = (db?.videos || []).find((v: any) => String(v.id).toLowerCase() === videoId);
     if (video) {
+      const isExplainer = Boolean(video.isExplainer);
       let speaker: any = null;
-      if (video.fractieledenIds && video.fractieledenIds.length > 0) {
-        const firstFid = String(video.fractieledenIds[0]).toLowerCase();
-        speaker =
-          activeFractieleden.find(
-            (m: any) =>
-              String(m.id).toLowerCase() === firstFid ||
-              (m.name && m.name.toLowerCase().includes(firstFid))
-          ) || null;
-      }
-      if (!speaker && video.title) {
-        speaker =
-          activeFractieleden.find(
-            (m: any) => m.name && video.title.toLowerCase().includes(m.name.toLowerCase())
-          ) || null;
+      if (!isExplainer) {
+        if (video.fractieledenIds && video.fractieledenIds.length > 0) {
+          const firstFid = String(video.fractieledenIds[0]).toLowerCase();
+          speaker =
+            activeFractieleden.find(
+              (m: any) =>
+                String(m.id).toLowerCase() === firstFid ||
+                (m.name && m.name.toLowerCase().includes(firstFid))
+            ) || null;
+        }
+        if (!speaker && video.title) {
+          speaker =
+            activeFractieleden.find(
+              (m: any) => m.name && video.title.toLowerCase().includes(m.name.toLowerCase())
+            ) || null;
+        }
       }
       const speakerName = speaker?.name || partyName;
       const isBurger =
         speaker?.type?.toLowerCase() === "burgerraadslid" ||
         speaker?.role?.toLowerCase().includes("burgerraadslid");
-      const speakerRole = isBurger ? "Burgerraadslid" : speaker?.role || "Gemeenteraadslid";
+      const speakerRole = isExplainer
+        ? "Explainer"
+        : isBurger
+          ? "Burgerraadslid"
+          : speaker?.role || "Gemeenteraadslid";
 
-      let rawVTitle = (video.burgerraadslidTitle || video.title || "").trim();
-      if (rawVTitle) {
-        const nameOverRegex = new RegExp(`^${speakerName}\\s+over\\s+`, "i");
-        rawVTitle = rawVTitle.replace(nameOverRegex, "");
-        const tussenkomstRegex = new RegExp(`^tussenkomst(?:\\s+van)?(?:\\s+${speakerName})?\\s+over\\s+`, "i");
-        rawVTitle = rawVTitle.replace(tussenkomstRegex, "");
-        rawVTitle = rawVTitle.replace(
-          /^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i,
-          ""
-        );
-        rawVTitle = rawVTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim();
+      let formattedHeadline = "";
+      let cleanVTitle = "";
+      if (isExplainer) {
+        cleanVTitle = (video.title || "").trim() || "Explainer";
+        formattedHeadline = cleanVTitle;
+      } else {
+        let rawVTitle = (video.burgerraadslidTitle || video.title || "").trim();
+        if (rawVTitle) {
+          const escapedSpeaker = speakerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const nameOverRegex = new RegExp(`^${escapedSpeaker}\\s+over\\s+`, "i");
+          rawVTitle = rawVTitle.replace(nameOverRegex, "");
+          const tussenkomstRegex = new RegExp(`^tussenkomst(?:\\s+van)?(?:\\s+${escapedSpeaker})?\\s+over\\s+`, "i");
+          rawVTitle = rawVTitle.replace(tussenkomstRegex, "");
+          rawVTitle = rawVTitle.replace(
+            /^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i,
+            ""
+          );
+          rawVTitle = rawVTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim();
+        }
+        cleanVTitle = rawVTitle;
+        if (
+          !cleanVTitle ||
+          cleanVTitle.toLowerCase() === "videobijdrage" ||
+          cleanVTitle.toLowerCase() === "video bijdrage" ||
+          cleanVTitle.toLowerCase() === "bijdrage"
+        ) {
+          cleanVTitle = "het raadsvoorstel";
+        }
+        formattedHeadline = `${speakerName} over ‘${cleanVTitle}’`;
       }
-      let cleanVTitle = rawVTitle;
-      if (
-        !cleanVTitle ||
-        cleanVTitle.toLowerCase() === "videobijdrage" ||
-        cleanVTitle.toLowerCase() === "video bijdrage" ||
-        cleanVTitle.toLowerCase() === "bijdrage"
-      ) {
-        cleanVTitle = "het raadsvoorstel";
-      }
-      const formattedHeadline = `${speakerName} over ‘${cleanVTitle}’`;
 
       const fullContextDesc = stripHtml(video.description || "");
       const cleanDesc = fullContextDesc
         ? truncate(fullContextDesc, 160)
-        : `Bekijk hoe ${speakerName} spreekt over ‘${cleanVTitle}’ in de gemeenteraad van ${municipality}.`;
+        : isExplainer
+          ? `Bekijk deze explainer van ${partyName} over ${cleanVTitle} in ${municipality}.`
+          : `Bekijk hoe ${speakerName} spreekt over ‘${cleanVTitle}’ in de gemeenteraad van ${municipality}.`;
 
       let videoImage = "";
       if (

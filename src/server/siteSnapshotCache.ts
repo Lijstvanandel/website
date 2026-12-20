@@ -428,27 +428,33 @@ export function buildPublicSiteSnapshot(db: any, forceNewVersion = false): Publi
         : { ...cleanedV };
 
     const cleanId = String(enriched.id || "").replace(/[^a-zA-Z0-9_-]/g, "");
-    const memberId =
-      enriched.fractieledenIds && enriched.fractieledenIds.length > 0
-        ? enriched.fractieledenIds[0]
-        : enriched.personId || "";
-    let linkedMember = memberId
-      ? fractieleden.find((m: any) => String(m.id) === String(memberId))
-      : null;
-    if (!linkedMember && enriched.title) {
-      for (const m of fractieleden) {
-        if (m.name && enriched.title.toLowerCase().includes(m.name.toLowerCase())) {
-          linkedMember = m;
-          break;
+    const isExplainer = Boolean(enriched.isExplainer);
+    let linkedMember: any = null;
+    if (!isExplainer) {
+      const memberId =
+        enriched.fractieledenIds && enriched.fractieledenIds.length > 0
+          ? enriched.fractieledenIds[0]
+          : enriched.personId || "";
+      linkedMember = memberId
+        ? fractieleden.find((m: any) => String(m.id) === String(memberId))
+        : null;
+      if (!linkedMember && enriched.title) {
+        for (const m of fractieleden) {
+          if (m.name && enriched.title.toLowerCase().includes(m.name.toLowerCase())) {
+            linkedMember = m;
+            break;
+          }
         }
       }
     }
     const memberCutout = linkedMember?.cutoutImageUrl || linkedMember?.photoNoBgUrl;
-    const memberVer = memberCutout
-      ? path.basename(memberCutout)
-      : linkedMember?.imgUrl
-        ? path.basename(linkedMember.imgUrl)
-        : version;
+    const memberVer = isExplainer
+      ? `explainer_${version}`
+      : memberCutout
+        ? path.basename(memberCutout)
+        : linkedMember?.imgUrl
+          ? path.basename(linkedMember.imgUrl)
+          : version;
 
     const needsAutoThumb =
       !enriched.thumbnailUrl ||

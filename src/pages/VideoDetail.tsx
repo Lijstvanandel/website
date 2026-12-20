@@ -55,6 +55,7 @@ interface VideoItem {
   hoofdstukNr?: number | null;
   standpuntNr?: number | null;
   standpuntTitel?: string | null;
+  isExplainer?: boolean;
   autoPlayNextVideoId?: string | null;
   relatedVideoIds?: string[];
 }
@@ -67,6 +68,17 @@ function formatVideoDisplayTitle(video: VideoItem, speakerName: string): {
   cleanTitle: string;
   displayTitle: string;
 } {
+  if (video.isExplainer) {
+    const cleanExplainerTitle = (video.title || "Explainer")
+      .trim()
+      .replace(/^['"‘“](.*)['"’”]$/, "$1")
+      .trim() || "Explainer";
+    return {
+      cleanTitle: cleanExplainerTitle,
+      displayTitle: cleanExplainerTitle,
+    };
+  }
+
   let cleanTitle = (video.burgerraadslidTitle || video.title || "").trim();
   const escapedSpeaker = speakerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   cleanTitle = cleanTitle.replace(new RegExp(`^${escapedSpeaker}\\s+over\\s+`, "i"), "");
@@ -298,24 +310,24 @@ export default function VideoDetail() {
   useEffect(() => {
     if (!currentVideo) return;
 
+    const isExp = Boolean(currentVideo.isExplainer);
     const matchedSpeaker =
-      currentVideo.fractieledenIds && currentVideo.fractieledenIds.length > 0
+      !isExp && currentVideo.fractieledenIds && currentVideo.fractieledenIds.length > 0
         ? fractieleden.find((m) => String(m.id).toLowerCase() === String(currentVideo.fractieledenIds![0]).toLowerCase())
         : null;
     const spName = matchedSpeaker?.name || party.partyName;
-    let cleanTitle = (currentVideo.burgerraadslidTitle || currentVideo.title || "").trim();
-    cleanTitle = cleanTitle.replace(new RegExp(`^${spName}\\s+over\\s+`, "i"), "");
-    cleanTitle = cleanTitle.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
-    cleanTitle = cleanTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
-    const formatted = `${spName} over ‘${cleanTitle}’`;
+    const { cleanTitle, displayTitle: formatted } = formatVideoDisplayTitle(currentVideo, spName);
 
     document.title = `${formatted} | ${party.partyName}`;
 
     const fullDesc = (currentVideo.description || "").trim();
+    const defaultFallbackDesc = isExp
+      ? `Bekijk deze explainer van ${party.partyName} over ${cleanTitle} in ${party.municipalityName}.`
+      : `Bekijk hoe ${spName} spreekt over ‘${cleanTitle}’ in de gemeenteraad van ${party.municipalityName}.`;
     const shortDesc =
       fullDesc.length > 160
         ? `${fullDesc.slice(0, 157)}...`
-        : fullDesc || `Bekijk hoe ${spName} spreekt over ‘${cleanTitle}’ in de gemeenteraad van ${party.municipalityName}.`;
+        : fullDesc || defaultFallbackDesc;
 
     const metaDescEl = document.querySelector('meta[name="description"]');
     if (metaDescEl) {
@@ -330,8 +342,12 @@ export default function VideoDetail() {
     }
 
     const poster =
-      getVideoThumbnail(currentVideo.videoUrl, currentVideo.thumbnailUrl, currentVideo.id, matchedSpeaker?.id) ||
-      `${origin}/api/videos/${currentVideo.id}/thumbnail.jpg`;
+      getVideoThumbnail(
+        currentVideo.videoUrl,
+        currentVideo.thumbnailUrl,
+        currentVideo.id,
+        isExp ? undefined : matchedSpeaker?.id
+      ) || `${origin}/api/videos/${currentVideo.id}/thumbnail.jpg`;
     const absPoster = poster.startsWith("http") ? poster : `${origin}${poster.startsWith("/") ? "" : "/"}${poster}`;
 
     const jsonLdId = "video-detail-client-jsonld";
@@ -354,15 +370,22 @@ export default function VideoDetail() {
       "uploadDate": currentVideo.date ? new Date(currentVideo.date).toISOString() : new Date().toISOString(),
       "inLanguage": "nl-NL",
       "url": canonicalHref,
-      "author": {
-        "@type": "Person",
-        "name": spName,
-        "affiliation": {
-          "@type": "PoliticalParty",
-          "name": party.partyName,
-          "alternateName": partyAltNames,
-        },
-      },
+      "author": isExp
+        ? {
+            "@type": "PoliticalParty",
+            "name": party.partyName,
+            "alternateName": partyAltNames,
+            "url": origin,
+          }
+        : {
+            "@type": "Person",
+            "name": spName,
+            "affiliation": {
+              "@type": "PoliticalParty",
+              "name": party.partyName,
+              "alternateName": partyAltNames,
+            },
+          },
       "publisher": {
         "@type": "PoliticalParty",
         "name": party.partyName,
@@ -381,9 +404,12 @@ export default function VideoDetail() {
     };
   }, [currentVideo, fractieleden, party, isDefaultOsl]);
 
-  // Gekoppelde spreker (raadslid / burgerraadslid)
+  // Gekoppelde spreker (raadslid / burgerraadslid) — Explainers hebben bewust geen spreker
   const speaker = useMemo(() => {
-    if (!currentVideo || !currentVideo.fractieledenIds || currentVideo.fractieledenIds.length === 0) {
+    if (!currentVideo || currentVideo.isExplainer) {
+      return null;
+    }
+    if (!currentVideo.fractieledenIds || currentVideo.fractieledenIds.length === 0) {
       return fractieleden[0] || null;
     }
     const targetId = String(currentVideo.fractieledenIds[0]).toLowerCase();
@@ -398,13 +424,17 @@ export default function VideoDetail() {
 
   // AVG-proof privacyvriendelijke meting: gedeeld sessietoken tussen videopagina en speler
   const videoVisitToken = useMemo(() => createEphemeralVisitToken(), [currentVideo?.id]);
-  const effectiveSpeakerId = speaker?.id || currentVideo?.fractieledenIds?.[0];
+  const effectiveSpeakerId = currentVideo?.isExplainer
+    ? undefined
+    : (speaker?.id || currentVideo?.fractieledenIds?.[0]);
 
   useEffect(() => {
     if (!currentVideo?.id) return;
     const controller = createVideoEngagementController({
       videoId: currentVideo.id,
-      title: currentVideo.burgerraadslidTitle || currentVideo.title,
+      title: currentVideo.isExplainer
+        ? currentVideo.title
+        : (currentVideo.burgerraadslidTitle || currentVideo.title),
       memberId: effectiveSpeakerId,
       visitToken: videoVisitToken,
       countPageDwell: true,
@@ -414,6 +444,7 @@ export default function VideoDetail() {
     };
   }, [
     currentVideo?.id,
+    currentVideo?.isExplainer,
     currentVideo?.burgerraadslidTitle,
     currentVideo?.title,
     effectiveSpeakerId,
@@ -436,6 +467,7 @@ export default function VideoDetail() {
   // Helper om een spreker voor een willekeurige video in de carrousel te vinden
   const getSpeakerForVideo = useCallback(
     (vid: VideoItem): FractielidItem | null => {
+      if (vid.isExplainer) return null;
       if (!vid.fractieledenIds || vid.fractieledenIds.length === 0) return null;
       const targetId = String(vid.fractieledenIds[0]).toLowerCase();
       return (
@@ -669,17 +701,30 @@ export default function VideoDetail() {
     );
   }
 
-  const speakerName = speaker?.name || "Onafhankelijk Steenwijkerland";
-  let cleanVideoTitle = (currentVideo.burgerraadslidTitle || currentVideo.title || "").trim();
-  const nameOverRegex = new RegExp(`^${speakerName}\\s+over\\s+`, "i");
-  cleanVideoTitle = cleanVideoTitle.replace(nameOverRegex, "");
-  cleanVideoTitle = cleanVideoTitle.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
-  cleanVideoTitle = cleanVideoTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
-  const displayTitle = `${speakerName} over ‘${cleanVideoTitle}’`;
+  const isExplainer = Boolean(currentVideo.isExplainer);
+  const speakerName = speaker?.name || party.partyName || "Onafhankelijk Steenwijkerland";
+  const { cleanTitle: cleanVideoTitle, displayTitle } = formatVideoDisplayTitle(
+    currentVideo,
+    speakerName
+  );
+  const formattedWijkLabel = currentVideo.wijkSlug
+    ? currentVideo.wijkSlug
+        .split("-")
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(" ")
+    : "";
 
   const effectivePoster =
-    getVideoThumbnail(currentVideo.videoUrl, currentVideo.thumbnailUrl, currentVideo.id, speaker?.id) ||
-    `/api/videos/${currentVideo.id}/thumbnail.jpg?personId=${encodeURIComponent(speaker?.id || "")}`;
+    getVideoThumbnail(
+      currentVideo.videoUrl,
+      currentVideo.thumbnailUrl,
+      currentVideo.id,
+      isExplainer ? undefined : speaker?.id
+    ) ||
+    (isExplainer
+      ? `/api/videos/${currentVideo.id}/thumbnail.jpg`
+      : `/api/videos/${currentVideo.id}/thumbnail.jpg?personId=${encodeURIComponent(speaker?.id || "")}`);
 
   const formattedDate = currentVideo.date
     ? new Date(currentVideo.date).toLocaleDateString("nl-NL", {
@@ -690,8 +735,9 @@ export default function VideoDetail() {
     : "Recent";
 
   const isBurger =
-    speaker?.type?.toLowerCase() === "burgerraadslid" ||
-    speaker?.role?.toLowerCase().includes("burgerraadslid");
+    !isExplainer &&
+    (speaker?.type?.toLowerCase() === "burgerraadslid" ||
+      speaker?.role?.toLowerCase().includes("burgerraadslid"));
 
   // Huidige zichtbare video's in de verticale carrousel
   const visibleCarouselVideos = shuffledVideos.slice(
@@ -1040,18 +1086,41 @@ export default function VideoDetail() {
               Home
             </Link>
             <span>/</span>
-            <Link to="/fractie" className="hover:text-accent transition-colors">
-              Fractie
-            </Link>
-            {speaker && (
-              <>
-                <span>/</span>
-                <Link
-                  to={`/raadsleden/${speaker.id}`}
-                  className="hover:text-accent transition-colors"
-                >
-                  {speaker.name}
+            {isExplainer ? (
+              currentVideo.wijkSlug ? (
+                <>
+                  <Link to="/wijken-en-kernen" className="hover:text-accent transition-colors">
+                    Wijken &amp; Kernen
+                  </Link>
+                  <span>/</span>
+                  <Link
+                    to={`/wijken-en-kernen/${currentVideo.wijkSlug}`}
+                    className="hover:text-accent transition-colors"
+                  >
+                    {formattedWijkLabel}
+                  </Link>
+                </>
+              ) : (
+                <Link to="/nieuws" className="hover:text-accent transition-colors">
+                  Explainers &amp; Nieuws
                 </Link>
+              )
+            ) : (
+              <>
+                <Link to="/fractie" className="hover:text-accent transition-colors">
+                  Fractie
+                </Link>
+                {speaker && (
+                  <>
+                    <span>/</span>
+                    <Link
+                      to={`/raadsleden/${speaker.id}`}
+                      className="hover:text-accent transition-colors"
+                    >
+                      {speaker.name}
+                    </Link>
+                  </>
+                )}
               </>
             )}
             <span>/</span>
@@ -1061,11 +1130,28 @@ export default function VideoDetail() {
           </nav>
 
           <Link
-            to={speaker ? `/raadsleden/${speaker.id}` : "/fractie"}
+            to={
+              isExplainer
+                ? currentVideo.wijkSlug
+                  ? `/wijken-en-kernen/${currentVideo.wijkSlug}`
+                  : "/nieuws"
+                : speaker
+                  ? `/raadsleden/${speaker.id}`
+                  : "/fractie"
+            }
             className="inline-flex items-center gap-1.5 font-semibold text-accent hover:text-accent/80 transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Terug naar {speaker ? speaker.name : "overzicht"}</span>
+            <span>
+              Terug naar{" "}
+              {isExplainer
+                ? currentVideo.wijkSlug
+                  ? formattedWijkLabel
+                  : "overzicht"
+                : speaker
+                  ? speaker.name
+                  : "overzicht"}
+            </span>
           </Link>
         </div>
 
@@ -1098,7 +1184,7 @@ export default function VideoDetail() {
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground mb-2.5">
                 <span className="px-2.5 py-0.5 rounded-sm bg-accent/15 border border-accent/30 text-[11px] uppercase tracking-wider text-accent font-semibold flex items-center gap-1">
                   <Tag className="w-3 h-3" />
-                  {currentVideo.category || (isBurger ? "Burgerraadslid" : "Raadsdebat")}
+                  {currentVideo.category || (isExplainer ? "Explainer" : isBurger ? "Burgerraadslid" : "Raadsdebat")}
                 </span>
 
                 <span className="flex items-center gap-1">
@@ -1112,7 +1198,7 @@ export default function VideoDetail() {
                     className="flex items-center gap-1 text-muted-foreground hover:text-accent transition-colors"
                   >
                     <MapPin className="w-3 h-3 text-accent" />
-                    <span className="capitalize">{currentVideo.wijkSlug.replace("-", " ")}</span>
+                    <span className="capitalize">{currentVideo.wijkSlug.replace(/-/g, " ")}</span>
                   </Link>
                 )}
 
@@ -1137,7 +1223,9 @@ export default function VideoDetail() {
             {/* Actiebalk: Alleen de deelknop met alle opties in de dialoog */}
             <div className="py-2.5 px-4 bg-card rounded-lg border border-border flex items-center justify-between gap-3 shadow-sm">
               <span className="text-xs text-muted-foreground font-medium">
-                Vind je deze bijdrage waardevol? Deel hem met anderen:
+                {isExplainer
+                  ? "Vind je deze explainer waardevol? Deel hem met anderen:"
+                  : "Vind je deze bijdrage waardevol? Deel hem met anderen:"}
               </span>
               <Button
                 type="button"
@@ -1240,6 +1328,55 @@ export default function VideoDetail() {
                 </div>
               </div>
             )}
+
+            {/* Explainer contextbalk (zonder raadslid) */}
+            {isExplainer && (
+              <div className="bg-gradient-to-r from-card via-card to-secondary/30 rounded-xl border border-border p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-sm">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="w-12 h-12 rounded-xl bg-accent/15 border border-accent/30 flex items-center justify-center text-accent shrink-0">
+                    <VideoIcon className="w-6 h-6" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-semibold uppercase tracking-widest text-accent">
+                      Explainer • {party.partyName}
+                    </div>
+                    <h3 className="font-display text-base sm:text-lg font-bold text-foreground leading-snug">
+                      {currentVideo.wijkSlug
+                        ? `Uitleg over een casus in ${formattedWijkLabel}`
+                        : `Achtergrond & uitleg voor ${party.municipalityName}`}
+                    </h3>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Heldere toelichting op wat er speelt en wat dit betekent voor inwoners.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 self-stretch sm:self-auto shrink-0">
+                  {currentVideo.wijkSlug && (
+                    <Button
+                      asChild
+                      size="sm"
+                      className="bg-accent text-accent-foreground hover:bg-accent/90 text-xs uppercase tracking-wider font-semibold"
+                    >
+                      <Link to={`/wijken-en-kernen/${currentVideo.wijkSlug}`}>
+                        <MapPin className="w-3.5 h-3.5 mr-1.5" />
+                        <span>Meer over {formattedWijkLabel}</span>
+                      </Link>
+                    </Button>
+                  )}
+                  <Button
+                    asChild
+                    variant="outline"
+                    size="sm"
+                    className="text-xs uppercase tracking-wider font-semibold border-border hover:border-accent"
+                  >
+                    <Link to="/standpunten">
+                      <span>Bekijk standpunten</span>
+                    </Link>
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* RECHTER KOLOM: Gekoppeld Standpunt (boven Meer Video's) + Verticale Carrousel */}
@@ -1312,7 +1449,7 @@ export default function VideoDetail() {
                     <span>Meer Video's</span>
                   </h2>
                   <p className="text-[11px] text-muted-foreground">
-                    Willekeurige video's van alle raadsleden
+                    Willekeurige video&apos;s en explainers
                   </p>
                 </div>
 
@@ -1369,16 +1506,15 @@ export default function VideoDetail() {
                 >
                   {visibleCarouselVideos.map((v) => {
                     const vSpeaker = getSpeakerForVideo(v);
-                    const vSpeakerName = vSpeaker?.name || "Onafhankelijk Steenwijkerland";
-                    let cleanVTitle = (v.burgerraadslidTitle || v.title || "").trim();
-                    const nameOverRegex = new RegExp(`^${vSpeakerName}\\s+over\\s+`, "i");
-                    cleanVTitle = cleanVTitle.replace(nameOverRegex, "");
-                    cleanVTitle = cleanVTitle.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
-                    cleanVTitle = cleanVTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
-                    const vTitle = `${vSpeakerName} over ‘${cleanVTitle}’`;
+                    const vSpeakerName = vSpeaker?.name || party.partyName || "Onafhankelijk Steenwijkerland";
+                    const { displayTitle: vTitle } = formatVideoDisplayTitle(v, vSpeakerName);
                     const vPoster =
-                      getVideoThumbnail(v.videoUrl, v.thumbnailUrl, v.id) ||
-                      `/api/videos/${v.id}/thumbnail.jpg`;
+                      getVideoThumbnail(
+                        v.videoUrl,
+                        v.thumbnailUrl,
+                        v.id,
+                        v.isExplainer ? undefined : vSpeaker?.id
+                      ) || `/api/videos/${v.id}/thumbnail.jpg`;
 
                     const vDate = v.date
                       ? new Date(v.date).toLocaleDateString("nl-NL", {
@@ -1397,7 +1533,7 @@ export default function VideoDetail() {
                             navigateToVideo(v, {
                               autoPlay: false,
                               direction: "ltr",
-                              label: "Video laden",
+                              label: v.isExplainer ? "Explainer laden" : "Video laden",
                             });
                           }
                         }}
@@ -1419,9 +1555,9 @@ export default function VideoDetail() {
                               <Play className="w-3.5 h-3.5 fill-current translate-x-0.5" />
                             </div>
                           </div>
-                          {v.category && (
+                          {(v.isExplainer || v.category) && (
                             <span className="absolute bottom-1 right-1 bg-black/80 backdrop-blur-sm text-accent text-[9px] font-semibold px-1 py-0.5 rounded">
-                              {v.category}
+                              {v.isExplainer ? "Explainer" : v.category}
                             </span>
                           )}
                         </div>
@@ -1433,20 +1569,27 @@ export default function VideoDetail() {
                               {vTitle}
                             </h3>
 
-                            {vSpeaker && (
+                            {v.isExplainer ? (
+                              <p className="text-[11px] text-muted-foreground mt-1 truncate flex items-center gap-1">
+                                <VideoIcon className="w-2.5 h-2.5 text-accent shrink-0" />
+                                <span className="font-medium text-foreground/80 truncate">
+                                  Explainer{v.wijkSlug ? ` • ${v.wijkSlug.replace(/-/g, " ")}` : ""}
+                                </span>
+                              </p>
+                            ) : vSpeaker ? (
                               <p className="text-[11px] text-muted-foreground mt-1 truncate flex items-center gap-1">
                                 <User className="w-2.5 h-2.5 text-accent shrink-0" />
                                 <span className="font-medium text-foreground/80 truncate">
                                   {vSpeaker.name}
                                 </span>
                               </p>
-                            )}
+                            ) : null}
                           </div>
 
                           <div className="flex items-center justify-between text-[10px] text-muted-foreground mt-1">
                             <span>{vDate}</span>
                             <span className="font-semibold text-accent group-hover:underline">
-                              Bekijk video →
+                              {v.isExplainer ? "Bekijk explainer →" : "Bekijk video →"}
                             </span>
                           </div>
                         </div>
@@ -1490,8 +1633,13 @@ export default function VideoDetail() {
       <ShareDialog
         open={shareDialogOpen}
         onOpenChange={setShareDialogOpen}
-        title={`${displayTitle} | Onafhankelijk Steenwijkerland`}
-        description={currentVideo.description || `Bekijk hoe ${speaker?.name || "Onafhankelijk Steenwijkerland"} spreekt over ‘${cleanVideoTitle}’ in de gemeenteraad van Steenwijkerland.`}
+        title={`${displayTitle} | ${party.partyName}`}
+        description={
+          currentVideo.description ||
+          (isExplainer
+            ? `Bekijk deze explainer van ${party.partyName} over ${cleanVideoTitle} in ${party.municipalityName}.`
+            : `Bekijk hoe ${speaker?.name || party.partyName} spreekt over ‘${cleanVideoTitle}’ in de gemeenteraad van ${party.municipalityName}.`)
+        }
         url={shareUrl}
         imageUrl={effectivePoster}
       />

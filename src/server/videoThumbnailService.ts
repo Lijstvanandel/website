@@ -730,6 +730,7 @@ export async function generateVideoThumbnailBothFormats(
     personId?: string;
     memberId?: string;
     date?: string;
+    isExplainer?: boolean;
   },
   db?: any
 ): Promise<{ jpgBuffer: Buffer; webpBuffer: Buffer }> {
@@ -744,81 +745,89 @@ export async function generateVideoThumbnailBothFormats(
   const accentColor = party.accentColor || "#EAB308";
   const accentSoftColor = lightenHexColor(accentColor, 0.25);
 
-  const category = (video.category || "Raadsdebat").trim();
+  const isExplainer = Boolean(video.isExplainer);
+  const category = (video.category || (isExplainer ? "Explainer" : "Raadsdebat")).trim();
   const rawWijkSlug = (video.wijkSlug || "").trim().toLowerCase();
 
-  // 1. Resolve Person and Cutout Image
-  const targetMemberId =
-    (video.fractieledenIds && video.fractieledenIds.length > 0
-      ? String(video.fractieledenIds[0]).toLowerCase()
-      : "") ||
-    (video.personId ? String(video.personId).toLowerCase() : "") ||
-    (video.memberId ? String(video.memberId).toLowerCase() : "");
+  // 1. Resolve Person and Cutout Image (skipped completely for Explainers)
+  let foundMember: any = null;
+  let memberName = partyName;
+  let memberRole = `Gemeenteraad ${municipalityName}`;
+  let cutoutUrl = "";
 
-  const allMembers =
-    db?.fractieleden && db.fractieleden.length > 0
-      ? db.fractieleden
-      : isOsl
-        ? DEFAULT_FRACTIELEDEN
-        : [];
+  if (!isExplainer) {
+    const targetMemberId =
+      (video.fractieledenIds && video.fractieledenIds.length > 0
+        ? String(video.fractieledenIds[0]).toLowerCase()
+        : "") ||
+      (video.personId ? String(video.personId).toLowerCase() : "") ||
+      (video.memberId ? String(video.memberId).toLowerCase() : "");
 
-  let foundMember = targetMemberId
-    ? allMembers.find(
-        (m: any) =>
-          String(m.id).toLowerCase() === targetMemberId ||
-          (m.name && m.name.toLowerCase() === targetMemberId) ||
-          (m.firstName && m.firstName.toLowerCase() === targetMemberId)
-      ) ||
-      (isOsl
-        ? DEFAULT_FRACTIELEDEN.find(
-            (m: any) =>
-              String(m.id).toLowerCase() === targetMemberId ||
-              m.name.toLowerCase().includes(targetMemberId)
-          )
-        : null)
-    : null;
+    const allMembers =
+      db?.fractieleden && db.fractieleden.length > 0
+        ? db.fractieleden
+        : isOsl
+          ? DEFAULT_FRACTIELEDEN
+          : [];
 
-  if (!foundMember) {
-    const rawT = (video.title || video.burgerraadslidTitle || "").toLowerCase();
-    for (const m of allMembers) {
-      if (m.name && rawT.includes(m.name.toLowerCase())) {
-        foundMember = m;
-        break;
-      }
-      if (m.firstName && rawT.includes(m.firstName.toLowerCase())) {
-        foundMember = m;
-        break;
+    foundMember = targetMemberId
+      ? allMembers.find(
+          (m: any) =>
+            String(m.id).toLowerCase() === targetMemberId ||
+            (m.name && m.name.toLowerCase() === targetMemberId) ||
+            (m.firstName && m.firstName.toLowerCase() === targetMemberId)
+        ) ||
+        (isOsl
+          ? DEFAULT_FRACTIELEDEN.find(
+              (m: any) =>
+                String(m.id).toLowerCase() === targetMemberId ||
+                m.name.toLowerCase().includes(targetMemberId)
+            )
+          : null)
+      : null;
+
+    if (!foundMember) {
+      const rawT = (video.title || video.burgerraadslidTitle || "").toLowerCase();
+      for (const m of allMembers) {
+        if (m.name && rawT.includes(m.name.toLowerCase())) {
+          foundMember = m;
+          break;
+        }
+        if (m.firstName && rawT.includes(m.firstName.toLowerCase())) {
+          foundMember = m;
+          break;
+        }
       }
     }
-  }
 
-  if (!foundMember) {
-    foundMember = allMembers[0] || (isOsl ? DEFAULT_FRACTIELEDEN[0] : null);
-  }
-
-  const memberName = foundMember ? foundMember.name : partyName;
-  const isBurger =
-    foundMember?.type?.toLowerCase() === "burgerraadslid" ||
-    foundMember?.role?.toLowerCase().includes("burgerraadslid");
-  const memberRole = foundMember
-    ? isBurger
-      ? "Burgerraadslid"
-      : foundMember.role || "Raadslid"
-    : `Gemeenteraad ${municipalityName}`;
-
-  let cutoutUrl = foundMember?.cutoutImageUrl || foundMember?.photoNoBgUrl || "";
-  if (!cutoutUrl && foundMember && isOsl) {
-    const defaultMatch = DEFAULT_FRACTIELEDEN.find(
-      (df) =>
-        String(df.id) === String(foundMember.id) ||
-        df.name.toLowerCase() === (foundMember.name || "").toLowerCase()
-    );
-    if (defaultMatch?.cutoutImageUrl) {
-      cutoutUrl = defaultMatch.cutoutImageUrl;
+    if (!foundMember) {
+      foundMember = allMembers[0] || (isOsl ? DEFAULT_FRACTIELEDEN[0] : null);
     }
-  }
-  if (!cutoutUrl && foundMember?.imgUrl) {
-    cutoutUrl = foundMember.imgUrl;
+
+    memberName = foundMember ? foundMember.name : partyName;
+    const isBurger =
+      foundMember?.type?.toLowerCase() === "burgerraadslid" ||
+      foundMember?.role?.toLowerCase().includes("burgerraadslid");
+    memberRole = foundMember
+      ? isBurger
+        ? "Burgerraadslid"
+        : foundMember.role || "Raadslid"
+      : `Gemeenteraad ${municipalityName}`;
+
+    cutoutUrl = foundMember?.cutoutImageUrl || foundMember?.photoNoBgUrl || "";
+    if (!cutoutUrl && foundMember && isOsl) {
+      const defaultMatch = DEFAULT_FRACTIELEDEN.find(
+        (df) =>
+          String(df.id) === String(foundMember.id) ||
+          df.name.toLowerCase() === (foundMember.name || "").toLowerCase()
+      );
+      if (defaultMatch?.cutoutImageUrl) {
+        cutoutUrl = defaultMatch.cutoutImageUrl;
+      }
+    }
+    if (!cutoutUrl && foundMember?.imgUrl) {
+      cutoutUrl = foundMember.imgUrl;
+    }
   }
 
   // 2. Resolve Wijk and background (preferring wijk banner, then uploaded party hero background, OSL fallback only for OSL)
@@ -847,32 +856,38 @@ export async function generateVideoThumbnailBothFormats(
   }
 
   // 3. Clean raw title and construct headline
-  let rawTitle = (video.burgerraadslidTitle || video.title || "").trim();
-  if (rawTitle) {
-    const escapedMember = memberName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const nameOverRegex = new RegExp(`^${escapedMember}\\s+over\\s+`, "i");
-    rawTitle = rawTitle.replace(nameOverRegex, "");
-    const tussenkomstRegex = new RegExp(
-      `^tussenkomst(?:\\s+van)?(?:\\s+${escapedMember})?\\s+over\\s+`,
-      "i"
-    );
-    rawTitle = rawTitle.replace(tussenkomstRegex, "");
-    rawTitle = rawTitle.replace(
-      /^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i,
-      ""
-    );
-    rawTitle = rawTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim();
+  let fullHeadline = "";
+  if (isExplainer) {
+    const cleanExplainerTitle = (video.title || "").trim() || "Explainer";
+    fullHeadline = cleanExplainerTitle;
+  } else {
+    let rawTitle = (video.burgerraadslidTitle || video.title || "").trim();
+    if (rawTitle) {
+      const escapedMember = memberName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const nameOverRegex = new RegExp(`^${escapedMember}\\s+over\\s+`, "i");
+      rawTitle = rawTitle.replace(nameOverRegex, "");
+      const tussenkomstRegex = new RegExp(
+        `^tussenkomst(?:\\s+van)?(?:\\s+${escapedMember})?\\s+over\\s+`,
+        "i"
+      );
+      rawTitle = rawTitle.replace(tussenkomstRegex, "");
+      rawTitle = rawTitle.replace(
+        /^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i,
+        ""
+      );
+      rawTitle = rawTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim();
+    }
+    let cleanTitle = rawTitle;
+    if (
+      !cleanTitle ||
+      cleanTitle.toLowerCase() === "videobijdrage" ||
+      cleanTitle.toLowerCase() === "video bijdrage" ||
+      cleanTitle.toLowerCase() === "bijdrage"
+    ) {
+      cleanTitle = "het raadsvoorstel";
+    }
+    fullHeadline = `${memberName} over ‘${cleanTitle}’`;
   }
-  let cleanTitle = rawTitle;
-  if (
-    !cleanTitle ||
-    cleanTitle.toLowerCase() === "videobijdrage" ||
-    cleanTitle.toLowerCase() === "video bijdrage" ||
-    cleanTitle.toLowerCase() === "bijdrage"
-  ) {
-    cleanTitle = "het raadsvoorstel";
-  }
-  const fullHeadline = `${memberName} over ‘${cleanTitle}’`;
 
   const partyHeroBg = (party.heroBackgroundUrl || "").trim();
   const safePartyHeroBg = partyHeroBg && (isOsl || !isLegacyOslStaticAsset(partyHeroBg)) ? partyHeroBg : "";
@@ -883,7 +898,7 @@ export async function generateVideoThumbnailBothFormats(
     configuredLogoUrl && (isOsl || !isLegacyOslStaticAsset(configuredLogoUrl)) ? configuredLogoUrl : "";
 
   const cacheKey = String(
-    `party_v3_${video.id || "preview"}_${partyName}_${municipalityName}_${primaryColor}_${accentColor}_${safeConfiguredLogoUrl}_${cutoutUrl}_${effectiveBgUrl}_${fullHeadline}`
+    `party_v3_${isExplainer ? "explainer" : "member"}_${video.id || "preview"}_${partyName}_${municipalityName}_${primaryColor}_${accentColor}_${safeConfiguredLogoUrl}_${cutoutUrl}_${effectiveBgUrl}_${category}_${wijkNaam}_${fullHeadline}`
   );
 
   const cached = thumbnailCache.get(cacheKey);
@@ -895,11 +910,16 @@ export async function generateVideoThumbnailBothFormats(
   const [bgBuffer, brandLogoBuf, personRes] = await Promise.all([
     loadResizedBackgroundBuffer(effectiveBgUrl, isOsl, primaryColor),
     loadBrandLogoOverlayBuffer(safeConfiguredLogoUrl, isOsl, 78),
-    loadPersonCutoutBuffer(cutoutUrl),
+    isExplainer ? Promise.resolve(null) : loadPersonCutoutBuffer(cutoutUrl),
   ]);
 
-  // 5. Wrap Headline Text
-  const titleLines = wrapThumbnailHeadline(fullHeadline, 24, 4, partyName);
+  // 5. Wrap Headline Text (wider line budget for Explainers since no portrait occupies the right half)
+  const titleLines = wrapThumbnailHeadline(
+    fullHeadline,
+    isExplainer ? 32 : 24,
+    4,
+    isExplainer ? "Explainer" : partyName
+  );
   const fontSize = titleLines.length >= 4 ? 33 : titleLines.length === 3 ? 38 : 44;
   const lineHeight = titleLines.length >= 4 ? 41 : titleLines.length === 3 ? 47 : 54;
   const titleStartY = titleLines.length >= 4 ? 196 : titleLines.length === 3 ? 218 : 246;
@@ -951,7 +971,7 @@ export async function generateVideoThumbnailBothFormats(
   const headlinePaths = renderHeadlineByOffset(
     boldFont,
     titleLines,
-    memberName,
+    isExplainer ? "" : memberName,
     60,
     titleStartY,
     lineHeight,
@@ -961,10 +981,16 @@ export async function generateVideoThumbnailBothFormats(
 
   const partyPrefixFontSize = partyNameUpper.length > 26 ? 15 : 17;
   const partyPrefixWidth = measureTextWidth(boldFont, partyNameUpper, partyPrefixFontSize);
+  const footerRoleText = isExplainer ? "Explainer" : memberRole;
+  const footerSubText = isExplainer
+    ? wijkNaam
+      ? `${wijkNaam} • ${municipalityName}`
+      : municipalityName
+    : `Gemeenteraad ${municipalityName}`;
   const speakerPaths = `
     ${textToVectorPath(boldFont, partyNameUpper, 60, 525, partyPrefixFontSize, accentColor)}
-    ${textToVectorPath(regFont, ` • ${memberRole}`, 60 + partyPrefixWidth, 525, 16, "#e2e8f0")}
-    ${textToVectorPath(regFont, `Gemeenteraad ${municipalityName}`, 60, 550, 14, "#cbd5e1")}
+    ${textToVectorPath(regFont, ` • ${footerRoleText}`, 60 + partyPrefixWidth, 525, 16, "#e2e8f0")}
+    ${textToVectorPath(regFont, footerSubText, 60, 550, 14, "#cbd5e1")}
   `;
 
   const bgGradSvg = Buffer.from(`
@@ -1137,6 +1163,7 @@ export async function generateVideoThumbnailBuffer(
     personId?: string;
     memberId?: string;
     date?: string;
+    isExplainer?: boolean;
   },
   db?: any,
   format: "jpeg" | "webp" = "jpeg"

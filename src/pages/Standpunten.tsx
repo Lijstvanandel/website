@@ -64,6 +64,7 @@ export interface VideoItem {
   thumbnailUrl?: string;
   fractieledenIds?: string[];
   wijkSlug?: string;
+  isExplainer?: boolean;
   hoofdstukNr?: number | null;
   standpuntNr?: number | null;
   standpuntTitel?: string | null;
@@ -117,25 +118,31 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
       date: "",
       fractieledenIds: [] as string[],
       wijkSlug: undefined as string | undefined,
+      isExplainer: false,
       isBurger: false,
       isStatic: true,
     })),
     ...dynamicVideos.map((v) => {
-      const isBurger = fractieleden.some(
-        (f) =>
-          v.fractieledenIds?.includes(f.id) &&
-          (f.type?.toLowerCase() === "burgerraadslid" || f.role?.toLowerCase().includes("burgerraadslid"))
-      );
+      const isExplainer = Boolean(v.isExplainer);
+      const isBurger =
+        !isExplainer &&
+        fractieleden.some(
+          (f) =>
+            v.fractieledenIds?.includes(f.id) &&
+            (f.type?.toLowerCase() === "burgerraadslid" || f.role?.toLowerCase().includes("burgerraadslid"))
+        );
       return {
         id: v.id,
-        title: v.burgerraadslidTitle || v.title,
+        title: isExplainer ? v.title : (v.burgerraadslidTitle || v.title),
         videoUrl: v.videoUrl,
+        subtitleUrl: v.subtitleUrl,
         thumbnailUrl: v.thumbnailUrl,
         description: v.description,
-        category: v.category,
+        category: v.category || (isExplainer ? "Explainer" : "Raadsdebat"),
         date: v.date,
-        fractieledenIds: v.fractieledenIds || [],
+        fractieledenIds: isExplainer ? [] : (v.fractieledenIds || []),
         wijkSlug: v.wijkSlug,
+        isExplainer,
         isBurger,
         isStatic: false,
       };
@@ -231,23 +238,30 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
                   >
                     {/* Titel en badges */}
                     <div>
-                      {v.isBurger && (
+                      {v.isExplainer ? (
+                        <span className="inline-block text-[10px] uppercase tracking-wider font-semibold px-2 py-0.5 rounded bg-accent/20 text-accent border border-accent/30 mb-1.5">
+                          Explainer
+                        </span>
+                      ) : v.isBurger ? (
                         <span className="inline-block text-[10px] uppercase tracking-wider font-semibold px-2 py-0.5 rounded bg-accent/20 text-accent border border-accent/30 mb-1.5">
                           Burgerraadslid
                         </span>
-                      )}
+                      ) : null}
                       <div className="font-semibold text-sm text-foreground leading-snug">
                         {(() => {
-                          const fl = v.fractieledenIds && v.fractieledenIds.length > 0
-                            ? fractieleden.find((f) => String(f.id) === String(v.fractieledenIds[0]))
-                            : null;
-                          const speakerName = fl?.name || party.partyName;
-                          let cleanT = (v.title || "").trim();
-                          const nameOverRegex = new RegExp(`^${speakerName}\\s+over\\s+`, "i");
-                          cleanT = cleanT.replace(nameOverRegex, "");
-                          cleanT = cleanT.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
-                          cleanT = cleanT.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
-                          const formattedTitle = `${speakerName} over ‘${cleanT}’`;
+                          let formattedTitle = (v.title || "").trim();
+                          if (!v.isExplainer) {
+                            const fl = v.fractieledenIds && v.fractieledenIds.length > 0
+                              ? fractieleden.find((f) => String(f.id) === String(v.fractieledenIds[0]))
+                              : null;
+                            const speakerName = fl?.name || party.partyName;
+                            let cleanT = formattedTitle;
+                            const nameOverRegex = new RegExp(`^${speakerName}\\s+over\\s+`, "i");
+                            cleanT = cleanT.replace(nameOverRegex, "");
+                            cleanT = cleanT.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
+                            cleanT = cleanT.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
+                            formattedTitle = `${speakerName} over ‘${cleanT}’`;
+                          }
                           return !v.isStatic ? (
                             <Link to={`/video/${v.id}`} className="hover:text-accent transition-colors">
                               {formattedTitle}
@@ -276,7 +290,7 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
                               className="inline-flex items-center gap-1 text-muted-foreground hover:text-accent transition-colors"
                             >
                               <MapPin className="w-3 h-3 text-accent" />
-                              <span className="capitalize">{v.wijkSlug.replace("-", " ")}</span>
+                              <span className="capitalize">{v.wijkSlug.replace(/-/g, " ")}</span>
                             </Link>
                           </>
                         )}
@@ -288,11 +302,21 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
                       <VideoPlayer
                         url={v.videoUrl}
                         title={v.title}
-                        poster={getVideoThumbnail(v.videoUrl, v.thumbnailUrl, v.id, v.fractieledenIds?.[0]) || `/api/videos/${v.id}/thumbnail.jpg?personId=${encodeURIComponent(v.fractieledenIds?.[0] || "")}`}
+                        poster={
+                          getVideoThumbnail(
+                            v.videoUrl,
+                            v.thumbnailUrl,
+                            v.id,
+                            v.isExplainer ? undefined : v.fractieledenIds?.[0]
+                          ) ||
+                          (v.isExplainer
+                            ? `/api/videos/${v.id}/thumbnail.jpg`
+                            : `/api/videos/${v.id}/thumbnail.jpg?personId=${encodeURIComponent(v.fractieledenIds?.[0] || "")}`)
+                        }
                         subtitleUrl={v.subtitleUrl}
                         hasBurnedSubtitles={Boolean((v as any).hasBurnedSubtitles)}
                         videoId={v.id}
-                        memberId={v.fractieledenIds?.[0]}
+                        memberId={v.isExplainer ? undefined : v.fractieledenIds?.[0]}
                         className="w-full h-full"
                       />
                     </div>
@@ -304,7 +328,7 @@ const StandpuntCard = ({ hNr, s, dynamicVideos, fractieleden, newsItems, isSelec
                     )}
 
                     {/* Gekoppelde fractieleden */}
-                    {v.fractieledenIds && v.fractieledenIds.length > 0 && (
+                    {!v.isExplainer && v.fractieledenIds && v.fractieledenIds.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/50">
                         <span className="text-[10px] text-muted-foreground">Spreker(s):</span>
                         {v.fractieledenIds.map((fid) => {

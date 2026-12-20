@@ -73,13 +73,19 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
       const wantsWebp = req.path.endsWith(".webp") || (req.headers.accept && req.headers.accept.includes("image/webp") && !req.path.endsWith(".jpg"));
       const format: "webp" | "jpeg" = wantsWebp ? "webp" : "jpeg";
 
+      const queryIsExplainer =
+        req.query.isExplainer === "1" ||
+        req.query.isExplainer === "true" ||
+        req.query.type === "explainer";
+
       if (!video) {
         const fallbackBuf = await generateVideoThumbnailBuffer(
           {
-            title: queryTitle || "het raadsvoorstel",
-            category: "Raadsdebat",
-            personId: queryPersonId,
+            title: queryTitle || (queryIsExplainer ? "Explainer" : "het raadsvoorstel"),
+            category: queryIsExplainer ? "Explainer" : "Raadsdebat",
+            personId: queryIsExplainer ? "" : queryPersonId,
             wijkSlug: queryWijk,
+            isExplainer: queryIsExplainer,
           },
           db,
           format
@@ -89,11 +95,13 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
         return res.send(fallbackBuf);
       }
 
+      const isExplainerVideo = Boolean(video.isExplainer);
       const targetVideo = {
         ...video,
-        personId: queryPersonId || video.personId,
+        personId: isExplainerVideo ? "" : (queryPersonId || video.personId),
         title: queryTitle || video.title,
         wijkSlug: queryWijk || video.wijkSlug,
+        isExplainer: isExplainerVideo,
       };
 
       const buffer = await generateVideoThumbnailBuffer(targetVideo, db, format);
@@ -115,10 +123,14 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
   router.get("/api/thumbnail/video/compose", async (req, res) => {
     try {
       const db = getDb();
-      const title = (req.query.title as string) || "het raadsvoorstel";
+      const isExplainer =
+        req.query.isExplainer === "1" ||
+        req.query.isExplainer === "true" ||
+        req.query.type === "explainer";
+      const title = (req.query.title as string) || (isExplainer ? "Explainer" : "het raadsvoorstel");
       const wijkSlug = (req.query.wijk as string) || "";
-      const personId = (req.query.personId || req.query.memberId as string) || "";
-      const category = (req.query.category as string) || "Raadsdebat";
+      const personId = isExplainer ? "" : ((req.query.personId || req.query.memberId as string) || "");
+      const category = (req.query.category as string) || (isExplainer ? "Explainer" : "Raadsdebat");
       const format = req.query.format === "webp" ? "webp" : "jpeg";
       const allowCache = req.query.cache === "1" || Boolean(req.query.v);
 
@@ -128,6 +140,7 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           category,
           wijkSlug,
           personId,
+          isExplainer,
         },
         db,
         format
@@ -372,9 +385,15 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           standpuntTitel,
           autoPlayNextVideoId,
           relatedVideoIds,
+          isExplainer: rawIsExplainer,
         } = req.body;
+        const isExplainer =
+          rawIsExplainer === true ||
+          rawIsExplainer === "true" ||
+          rawIsExplainer === "1";
+
         let parsedIds: string[] = [];
-        if (fractieledenIds) {
+        if (!isExplainer && fractieledenIds) {
           try {
             parsedIds = typeof fractieledenIds === "string" ? JSON.parse(fractieledenIds) : fractieledenIds;
           } catch {
@@ -384,14 +403,19 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
         if (!Array.isArray(parsedIds)) {
           parsedIds = [parsedIds].filter(Boolean);
         }
+        if (isExplainer) {
+          parsedIds = [];
+        }
 
         // Controleer of de video aan een burgerraadslid is gekoppeld
-        const linkedMembers = (db.fractieleden || []).filter((f: any) => parsedIds.map(String).includes(String(f.id)));
+        const linkedMembers = isExplainer
+          ? []
+          : (db.fractieleden || []).filter((f: any) => parsedIds.map(String).includes(String(f.id)));
         const hasBurgerraadslid = linkedMembers.some((f: any) =>
           f.type?.toLowerCase() === "burgerraadslid" || f.role?.toLowerCase().includes("burgerraadslid")
         );
 
-        const effectiveTitle = (title || burgerraadslidTitle || "").trim();
+        const effectiveTitle = (isExplainer ? (title || "") : (title || burgerraadslidTitle || "")).trim();
         if (hasBurgerraadslid && !effectiveTitle) {
           return res.status(400).json({
             error: "Een titel is verplicht wanneer de video aan een burgerraadslid is gekoppeld."
@@ -429,10 +453,10 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
 
         const newVideo = {
           id: videoId,
-          title: effectiveTitle || "Videobijdrage",
-          burgerraadslidTitle: burgerraadslidTitle?.trim() || effectiveTitle || "",
+          title: effectiveTitle || (isExplainer ? "Explainer" : "Videobijdrage"),
+          burgerraadslidTitle: isExplainer ? "" : (burgerraadslidTitle?.trim() || effectiveTitle || ""),
           description: description ? String(description).trim() : "",
-          category: category || "Algemeen",
+          category: category || (isExplainer ? "Explainer" : "Algemeen"),
           date: date || new Date().toISOString().slice(0, 10),
           videoUrl,
           ...(req.body.subtitleUrl ? { subtitleUrl: String(req.body.subtitleUrl).trim() } : {}),
@@ -442,6 +466,7 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           hoofdstukNr: (hoofdstukNr !== undefined && hoofdstukNr !== null && hoofdstukNr !== "") ? parseInt(hoofdstukNr, 10) : null,
           standpuntNr: (standpuntNr !== undefined && standpuntNr !== null && standpuntNr !== "") ? parseInt(standpuntNr, 10) : null,
           standpuntTitel: standpuntTitel ? String(standpuntTitel).trim() : null,
+          isExplainer,
           autoPlayNextVideoId: sanitizedAutoPlayNextId,
           relatedVideoIds: sanitizedRelatedVideoIds,
         };
@@ -499,10 +524,18 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           standpuntTitel,
           autoPlayNextVideoId,
           relatedVideoIds,
+          isExplainer: rawIsExplainer,
         } = req.body;
 
+        const nextIsExplainer =
+          rawIsExplainer !== undefined
+            ? rawIsExplainer === true || rawIsExplainer === "true" || rawIsExplainer === "1"
+            : Boolean(existingVideo.isExplainer);
+
         let parsedIds: string[] = existingVideo.fractieledenIds || [];
-        if (fractieledenIds !== undefined) {
+        if (nextIsExplainer) {
+          parsedIds = [];
+        } else if (fractieledenIds !== undefined) {
           try {
             parsedIds = typeof fractieledenIds === "string" ? JSON.parse(fractieledenIds) : fractieledenIds;
           } catch {
@@ -538,7 +571,11 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
         const updatedVideo = {
           ...existingVideo,
           title: title !== undefined ? String(title).trim() : existingVideo.title,
-          burgerraadslidTitle: burgerraadslidTitle !== undefined ? String(burgerraadslidTitle).trim() : existingVideo.burgerraadslidTitle,
+          burgerraadslidTitle: nextIsExplainer
+            ? ""
+            : burgerraadslidTitle !== undefined
+              ? String(burgerraadslidTitle).trim()
+              : existingVideo.burgerraadslidTitle,
           description: description !== undefined ? String(description).trim() : existingVideo.description,
           category: category !== undefined ? category : existingVideo.category,
           date: date !== undefined ? date : existingVideo.date,
@@ -553,6 +590,7 @@ export function createNewsMediaRouter(ctx: ServerRouteContext): express.Router {
           hoofdstukNr: (hoofdstukNr !== undefined && hoofdstukNr !== null && hoofdstukNr !== "") ? parseInt(hoofdstukNr, 10) : (hoofdstukNr === "" ? null : existingVideo.hoofdstukNr),
           standpuntNr: (standpuntNr !== undefined && standpuntNr !== null && standpuntNr !== "") ? parseInt(standpuntNr, 10) : (standpuntNr === "" ? null : existingVideo.standpuntNr),
           standpuntTitel: standpuntTitel !== undefined ? (standpuntTitel ? String(standpuntTitel).trim() : null) : existingVideo.standpuntTitel,
+          isExplainer: nextIsExplainer,
           autoPlayNextVideoId: nextAutoPlayNextVideoId,
           relatedVideoIds: nextRelatedVideoIds,
         };

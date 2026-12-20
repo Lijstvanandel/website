@@ -106,11 +106,13 @@ interface WijkVideo {
   burgerraadslidTitle?: string;
   description?: string;
   videoUrl: string;
+  subtitleUrl?: string;
   thumbnailUrl?: string;
   posterJpgUrl?: string;
   wijkSlug?: string;
   personId?: string;
   fractieledenIds?: string[];
+  isExplainer?: boolean;
   category?: string;
   date?: string;
 }
@@ -714,11 +716,16 @@ const WijkDetail = () => {
             {combinedMediaItems.map((entry) => {
               if (entry.kind === "video") {
                 const v = entry.item;
-                const memberId = v.fractieledenIds?.[0] || v.personId;
+                const isExplainer = Boolean(v.isExplainer);
+                const memberId = isExplainer ? undefined : (v.fractieledenIds?.[0] || v.personId);
+                const displayTitle = isExplainer ? v.title : (v.burgerraadslidTitle || v.title);
                 const effectivePoster =
                   getVideoThumbnail(v.videoUrl, v.thumbnailUrl, v.id, memberId) ||
                   v.posterJpgUrl ||
                   `/uploads/thumbnails/video-${v.id}.webp`;
+                const eyebrowLabel = isExplainer
+                  ? `Explainer${v.category && v.category.toLowerCase() !== "explainer" ? ` • ${v.category}` : ""}${v.date ? ` • ${v.date}` : ""}`
+                  : `Video${v.category ? ` • ${v.category}` : ""}${v.date ? ` • ${v.date}` : ""}`;
 
                 return (
                   <CarouselItem key={`video-${v.id}`} className="md:basis-1/2 lg:basis-1/3">
@@ -726,7 +733,7 @@ const WijkDetail = () => {
                       <div className="aspect-video bg-black flex-shrink-0 relative overflow-hidden">
                         <VideoPlayer
                           url={v.videoUrl}
-                          title={v.burgerraadslidTitle || v.title}
+                          title={displayTitle}
                           poster={effectivePoster}
                           subtitleUrl={v.subtitleUrl}
                           hasBurnedSubtitles={Boolean((v as any).hasBurnedSubtitles)}
@@ -739,19 +746,24 @@ const WijkDetail = () => {
                         <div>
                           <div className="text-[10px] uppercase tracking-widest text-accent mb-2 flex items-center gap-1.5">
                             <Video className="w-3 h-3" />
-                            <span>Video{v.category ? ` • ${v.category}` : ""}{v.date ? ` • ${v.date}` : ""}</span>
+                            <span>{eyebrowLabel}</span>
                           </div>
                           <h3 className="font-display text-lg mb-2 leading-snug">
                             <Link to={`/video/${v.id}`} className="hover:text-accent transition-colors">
-                              {v.title}
+                              {displayTitle}
                             </Link>
                           </h3>
+                          {v.description && (
+                            <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
+                              {v.description}
+                            </p>
+                          )}
                         </div>
                         <Link
                           to={`/video/${v.id}`}
                           className="text-xs text-accent hover:underline inline-flex items-center gap-1 mt-2"
                         >
-                          Bekijk video <ArrowRight className="w-3 h-3" />
+                          {isExplainer ? "Bekijk explainer" : "Bekijk video"} <ArrowRight className="w-3 h-3" />
                         </Link>
                       </div>
                     </div>

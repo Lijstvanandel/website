@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 interface VideoRedirectItem {
   id: string;
   fractieledenIds?: string[];
+  isExplainer?: boolean;
 }
 
 export default function VideoRedirect() {
@@ -24,9 +25,11 @@ export default function VideoRedirect() {
       .then((videos: VideoRedirectItem[]) => {
         const found = videos.find((v) => String(v.id) === String(id));
         if (found) {
-          const memberId = found.fractieledenIds && found.fractieledenIds.length > 0
-            ? found.fractieledenIds[0]
-            : "1";
+          if (found.isExplainer || !found.fractieledenIds || found.fractieledenIds.length === 0) {
+            navigate(`/video/${id}`, { replace: true });
+            return;
+          }
+          const memberId = found.fractieledenIds[0];
           // Redirect to the member video page with parameter and fragment
           navigate(`/fractie/${memberId}/videos?v=${id}#video-item-${id}`, { replace: true });
         } else {

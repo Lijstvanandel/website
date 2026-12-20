@@ -194,6 +194,7 @@ interface VideoItem {
   hoofdstukNr?: number | null;
   standpuntNr?: number | null;
   standpuntTitel?: string | null;
+  isExplainer?: boolean;
   autoPlayNextVideoId?: string | null;
   relatedVideoIds?: string[];
 }
@@ -431,6 +432,7 @@ export default function AdminDashboard() {
   const [newVWijk, setNewVWijk] = useState("");
   const [newVHoofdstuk, setNewVHoofdstuk] = useState<number | "">("");
   const [newVStandpunt, setNewVStandpunt] = useState<number | "">("");
+  const [newVIsExplainer, setNewVIsExplainer] = useState<boolean>(false);
   const [newVAutoPlayNextId, setNewVAutoPlayNextId] = useState<string>("");
   const [newVRelatedVideoIds, setNewVRelatedVideoIds] = useState<string[]>([]);
   const [relatedVideoSearch, setRelatedVideoSearch] = useState<string>("");
@@ -487,19 +489,28 @@ export default function AdminDashboard() {
   }, [videos, availableFractieleden]);
 
   const videosWithoutRaadslidCount = useMemo(() => {
-    return videos.filter((v) => !v.fractieledenIds || v.fractieledenIds.length === 0).length;
+    return videos.filter((v) => !v.isExplainer && (!v.fractieledenIds || v.fractieledenIds.length === 0)).length;
   }, [videos]);
 
-  // Gefilterde video's op basis van zoekbalk en raadslid
+  const explainerVideosCount = useMemo(() => {
+    return videos.filter((v) => Boolean(v.isExplainer)).length;
+  }, [videos]);
+
+  // Gefilterde video's op basis van zoekbalk en raadslid / type
   const filteredVideos = useMemo(() => {
     return videos.filter((v) => {
-      // 1. Filter per raadslid
+      // 1. Filter per raadslid of type
       if (videoRaadslidFilter !== "all") {
-        if (videoRaadslidFilter === "none") {
-          if (v.fractieledenIds && v.fractieledenIds.length > 0) {
+        if (videoRaadslidFilter === "explainer") {
+          if (!v.isExplainer) {
+            return false;
+          }
+        } else if (videoRaadslidFilter === "none") {
+          if (v.isExplainer || (v.fractieledenIds && v.fractieledenIds.length > 0)) {
             return false;
           }
         } else {
+          if (v.isExplainer) return false;
           const targetMember = availableFractieleden.find(
             (f) => String(f.id) === String(videoRaadslidFilter)
           );
@@ -522,13 +533,14 @@ export default function AdminDashboard() {
       // 2. Zoekbalk filter
       if (videoSearch.trim()) {
         const query = videoSearch.toLowerCase().trim();
-        const displayTitle = (v.burgerraadslidTitle || v.title || "").toLowerCase();
+        const displayTitle = (v.isExplainer ? v.title : (v.burgerraadslidTitle || v.title || "")).toLowerCase();
         const originalTitle = (v.title || "").toLowerCase();
         const description = (v.description || "").toLowerCase();
         const category = (v.category || "").toLowerCase();
         const wijk = (v.wijkSlug || "").toLowerCase();
         const standpunt = (v.standpuntTitel || "").toLowerCase();
         const date = (v.date || "").toLowerCase();
+        const typeLabel = v.isExplainer ? "explainer uitlegvideo casus" : "";
 
         const linkedMemberNames = (v.fractieledenIds || [])
           .map((fid) => {
@@ -549,6 +561,7 @@ export default function AdminDashboard() {
           wijk.includes(query) ||
           standpunt.includes(query) ||
           date.includes(query) ||
+          typeLabel.includes(query) ||
           linkedMemberNames.includes(query);
 
         if (!matches) {
@@ -1637,6 +1650,7 @@ export default function AdminDashboard() {
     setSelectedFleden(item.fractieledenIds ? item.fractieledenIds.map(String) : []);
     setNewVHoofdstuk(item.hoofdstukNr !== undefined && item.hoofdstukNr !== null ? item.hoofdstukNr : "");
     setNewVStandpunt(item.standpuntNr !== undefined && item.standpuntNr !== null ? item.standpuntNr : "");
+    setNewVIsExplainer(Boolean(item.isExplainer));
     setNewVAutoPlayNextId(item.autoPlayNextVideoId ? String(item.autoPlayNextVideoId) : "");
     setNewVRelatedVideoIds(
       Array.isArray(item.relatedVideoIds) ? item.relatedVideoIds.map(String) : []
@@ -1660,6 +1674,7 @@ export default function AdminDashboard() {
     setNewVWijk("");
     setNewVHoofdstuk("");
     setNewVStandpunt("");
+    setNewVIsExplainer(false);
     setNewVAutoPlayNextId("");
     setNewVRelatedVideoIds([]);
     setRelatedVideoSearch("");
@@ -1788,14 +1803,16 @@ export default function AdminDashboard() {
       return;
     }
 
-    const selectedBurgerraadsleden = fractieleden.filter(
-      (f) =>
-        selectedFleden.includes(f.id) &&
-        (f.type?.toLowerCase() === "burgerraadslid" || f.role?.toLowerCase().includes("burgerraadslid"))
-    );
+    const selectedBurgerraadsleden = newVIsExplainer
+      ? []
+      : fractieleden.filter(
+          (f) =>
+            selectedFleden.includes(f.id) &&
+            (f.type?.toLowerCase() === "burgerraadslid" || f.role?.toLowerCase().includes("burgerraadslid"))
+        );
     const hasBurgerraadslid = selectedBurgerraadsleden.length > 0;
 
-    const effectiveTitle = (newVBurgerTitle || newVTitle).trim();
+    const effectiveTitle = (newVIsExplainer ? newVTitle : (newVBurgerTitle || newVTitle)).trim();
     if (hasBurgerraadslid && !effectiveTitle) {
       toast.error("Als de video aan een burgerraadslid is gekoppeld, is een titel verplicht!");
       return;
@@ -1822,13 +1839,14 @@ export default function AdminDashboard() {
       }
 
       const formData = new FormData();
+      formData.append("isExplainer", newVIsExplainer ? "true" : "false");
       formData.append("title", effectiveTitle || newVTitle);
-      if (newVBurgerTitle) formData.append("burgerraadslidTitle", newVBurgerTitle);
+      if (!newVIsExplainer && newVBurgerTitle) formData.append("burgerraadslidTitle", newVBurgerTitle);
       if (newVDescription) formData.append("description", newVDescription);
-      formData.append("category", newVCategory || "Algemeen");
+      formData.append("category", newVCategory || (newVIsExplainer ? "Explainer" : "Algemeen"));
       formData.append("date", newVDate || new Date().toISOString().slice(0, 10));
       formData.append("wijkSlug", newVWijk);
-      formData.append("fractieledenIds", JSON.stringify(selectedFleden));
+      formData.append("fractieledenIds", JSON.stringify(newVIsExplainer ? [] : selectedFleden));
       if (finalVideoUrl) formData.append("videoUrl", finalVideoUrl);
       if (newVThumbnail) formData.append("thumbnail", newVThumbnail);
 
@@ -3947,12 +3965,70 @@ export default function AdminDashboard() {
                 )}
               </div>
               <form onSubmit={submitVideo} className="space-y-4">
+                {/* Type Video selector: Raadsbijdrage vs Explainer */}
+                <div>
+                  <label className="text-sm font-medium mb-1.5 block">Type video</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewVIsExplainer(false);
+                        if (newVCategory === "Explainer") {
+                          setNewVCategory("");
+                        }
+                      }}
+                      className={`px-3 py-2.5 rounded-lg border text-left transition-all cursor-pointer ${
+                        !newVIsExplainer
+                          ? "border-accent bg-accent/10 text-foreground ring-1 ring-accent/40"
+                          : "border-border bg-background hover:bg-muted/50 text-muted-foreground"
+                      }`}
+                    >
+                      <div className="text-xs font-semibold flex items-center gap-1.5">
+                        <User className="w-3.5 h-3.5 text-accent shrink-0" />
+                        <span>Raadsbijdrage</span>
+                      </div>
+                      <p className="text-[10px] text-muted-foreground mt-0.5 leading-snug">
+                        Gekoppeld aan raadslid of burgerraadslid
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewVIsExplainer(true);
+                        setSelectedFleden([]);
+                        setNewVBurgerTitle("");
+                        if (!newVCategory || newVCategory === "Raadsdebat" || newVCategory === "Algemeen") {
+                          setNewVCategory("Explainer");
+                        }
+                      }}
+                      className={`px-3 py-2.5 rounded-lg border text-left transition-all cursor-pointer ${
+                        newVIsExplainer
+                          ? "border-accent bg-accent/10 text-foreground ring-1 ring-accent/40"
+                          : "border-border bg-background hover:bg-muted/50 text-muted-foreground"
+                      }`}
+                    >
+                      <div className="text-xs font-semibold flex items-center gap-1.5">
+                        <Film className="w-3.5 h-3.5 text-accent shrink-0" />
+                        <span>Explainer</span>
+                      </div>
+                      <p className="text-[10px] text-muted-foreground mt-0.5 leading-snug">
+                        Casus breder uitgelegd, zonder raadslid
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
                 <div>
                   <label className="text-sm font-medium mb-1 block">Titel</label>
                   <Input
                     required
                     value={newVTitle}
                     onChange={(e) => setNewVTitle(e.target.value)}
+                    placeholder={
+                      newVIsExplainer
+                        ? "Bijv. Hoe werkt de verdeling van sociale huurwoningen?"
+                        : ""
+                    }
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-4">
@@ -3962,7 +4038,7 @@ export default function AdminDashboard() {
                       required
                       value={newVCategory}
                       onChange={(e) => setNewVCategory(e.target.value)}
-                      placeholder="Raadsdebat, Interview..."
+                      placeholder={newVIsExplainer ? "Explainer, Dossier uitleg..." : "Raadsdebat, Interview..."}
                     />
                   </div>
                   <div>
@@ -4067,31 +4143,47 @@ export default function AdminDashboard() {
                     </div>
                   )}
                 </div>
-                {/* Dynamische Thumbnail Live Preview (standaard opgebouwd met lid + wijk/hero + titel) */}
+                {/* Dynamische Thumbnail Live Preview (standaard opgebouwd met lid + wijk/hero + titel, of zonder lid voor Explainers) */}
                 <div className="p-4 rounded-xl border border-accent/40 bg-accent/5 space-y-3">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 text-xs font-bold text-accent">
                       <Sparkles className="w-4 h-4" />
-                      <span>Standaard thumbnail (automatisch opgebouwd)</span>
+                      <span>
+                        {newVIsExplainer
+                          ? "Explainer thumbnail (automatisch opgebouwd, zonder raadslid)"
+                          : "Standaard thumbnail (automatisch opgebouwd)"}
+                      </span>
                     </div>
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-accent/20 text-accent font-semibold">
                       OpenGraph &amp; Website
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    De thumbnail van elke video wordt standaard automatisch opgebouwd als <strong className="text-foreground">&apos;%naam%&apos; over &apos;%titel van de video%&apos;</strong> met daarnaast de foto zonder achtergrond, en op de achtergrond de foto van de betreffende wijk- of kernpagina (of de algemene achtergrond van {party.municipalityName} indien niet gekoppeld). Dit werkt direct met terugwerkende kracht zodra er een nieuwe vrijstaande foto wordt geüpload.
+                    {newVIsExplainer ? (
+                      <>
+                        De thumbnail van deze explainer gebruikt exact dezelfde vormgeving met de foto van de gekoppelde wijk of kern op de achtergrond (of de algemene achtergrond van {party.municipalityName}), maar <strong className="text-foreground">zonder raadslid</strong> en direct met de titel van de casus.
+                      </>
+                    ) : (
+                      <>
+                        De thumbnail van elke video wordt standaard automatisch opgebouwd als <strong className="text-foreground">&apos;%naam%&apos; over &apos;%titel van de video%&apos;</strong> met daarnaast de foto zonder achtergrond, en op de achtergrond de foto van de betreffende wijk- of kernpagina (of de algemene achtergrond van {party.municipalityName} indien niet gekoppeld). Dit werkt direct met terugwerkende kracht zodra er een nieuwe vrijstaande foto wordt geüpload.
+                      </>
+                    )}
                   </p>
                   
                   {/* Live preview canvas image */}
                   <div className="space-y-1.5">
                     <div className="aspect-[1200/630] w-full max-w-[440px] rounded-lg overflow-hidden border border-border bg-black/50 shadow-md relative group">
                       <img
-                        key={`${newVBurgerTitle || newVTitle}_${newVWijk}_${selectedFleden[0]}_${newVCategory}`}
+                        key={`${newVIsExplainer ? "exp" : "mem"}_${newVIsExplainer ? newVTitle : (newVBurgerTitle || newVTitle)}_${newVWijk}_${newVIsExplainer ? "" : (selectedFleden[0] || "")}_${newVCategory}`}
                         src={`/api/thumbnail/video/compose?title=${encodeURIComponent(
-                          newVBurgerTitle || newVTitle || "het raadsvoorstel"
+                          newVIsExplainer
+                            ? newVTitle || "Explainer"
+                            : newVBurgerTitle || newVTitle || "het raadsvoorstel"
                         )}&wijk=${encodeURIComponent(newVWijk)}&personId=${encodeURIComponent(
-                          selectedFleden[0] || ""
-                        )}&category=${encodeURIComponent(newVCategory || "Raadsdebat")}`}
+                          newVIsExplainer ? "" : selectedFleden[0] || ""
+                        )}&category=${encodeURIComponent(
+                          newVCategory || (newVIsExplainer ? "Explainer" : "Raadsdebat")
+                        )}&isExplainer=${newVIsExplainer ? "1" : "0"}`}
                         alt="Automatisch gegenereerde thumbnail preview"
                         className="w-full h-full object-cover transition-opacity duration-300"
                       />
@@ -4102,15 +4194,22 @@ export default function AdminDashboard() {
                   </div>
 
                   <div className="text-[11px] text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 pt-1 border-t border-border/40">
-                    <span>
-                      👤 Spreker:{" "}
-                      <strong className="text-foreground">
-                        {(() => {
-                          const m = fractieleden.find((fl) => String(fl.id) === String(selectedFleden[0]));
-                          return m ? `${m.name} (${m.role})` : "Standaard fractielid";
-                        })()}
-                      </strong>
-                    </span>
+                    {newVIsExplainer ? (
+                      <span>
+                        🎬 Type:{" "}
+                        <strong className="text-foreground">Explainer (geen raadslid op thumbnail)</strong>
+                      </span>
+                    ) : (
+                      <span>
+                        👤 Spreker:{" "}
+                        <strong className="text-foreground">
+                          {(() => {
+                            const m = fractieleden.find((fl) => String(fl.id) === String(selectedFleden[0]));
+                            return m ? `${m.name} (${m.role})` : "Standaard fractielid";
+                          })()}
+                        </strong>
+                      </span>
+                    )}
                     <span>
                       📍 Achtergrond:{" "}
                       <strong className="text-foreground">
@@ -4133,7 +4232,9 @@ export default function AdminDashboard() {
                     onChange={(e) => setNewVThumbnail(e.target.files?.[0] || null)}
                   />
                   <p className="text-[11px] text-muted-foreground mt-1">
-                    Laat leeg om standaard de automatisch samengestelde thumbnail met raadslid en wijk te behouden.
+                    {newVIsExplainer
+                      ? "Laat leeg om standaard de automatisch samengestelde explainer-thumbnail met wijk/kern-achtergrond te behouden."
+                      : "Laat leeg om standaard de automatisch samengestelde thumbnail met raadslid en wijk te behouden."}
                   </p>
                 </div>
                 <div>
@@ -4142,79 +4243,97 @@ export default function AdminDashboard() {
                   </label>
                   <textarea
                     className="w-full min-h-[80px] p-2.5 rounded-md border border-input bg-background text-sm leading-relaxed focus:outline-none focus:ring-1 focus:ring-accent"
-                    placeholder="Korte toelichting over de tussenkomst, het agendapunt of raadsdebat. Wordt meegenomen bij het delen op social media en getoond bij de video."
+                    placeholder={
+                      newVIsExplainer
+                        ? "Korte uitleg over de casus, achtergrond en wat inwoners hieraan hebben. Wordt getoond bij de explainer en bij het delen."
+                        : "Korte toelichting over de tussenkomst, het agendapunt of raadsdebat. Wordt meegenomen bij het delen op social media en getoond bij de video."
+                    }
                     value={newVDescription}
                     onChange={(e) => setNewVDescription(e.target.value)}
                     rows={3}
                   />
                 </div>
-                <div>
-                  <label className="text-sm font-medium mb-2 block">
-                    Gekoppelde Fractieleden
-                  </label>
-                  <div className="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto border border-border p-2 rounded">
-                    {fractieleden.map((f) => {
-                      const isBurger =
-                        f.type?.toLowerCase() === "burgerraadslid" ||
-                        f.role?.toLowerCase().includes("burgerraadslid");
-                      return (
-                        <label
-                          key={f.id}
-                          className="flex items-center gap-2 text-xs cursor-pointer hover:bg-muted/50 p-1 rounded"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={selectedFleden.includes(f.id)}
-                            onChange={() => handleFledSelect(f.id)}
-                          />
-                          <span className="font-medium">{f.name}</span>
-                          <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded ${
-                              isBurger
-                                ? "bg-accent/20 text-accent font-semibold"
-                                : "text-muted-foreground bg-muted"
-                            }`}
-                          >
-                            {f.role || f.type}
-                          </span>
-                        </label>
-                      );
-                    })}
+                {newVIsExplainer ? (
+                  <div className="p-3 rounded-lg border border-border/80 bg-muted/20 text-xs text-muted-foreground flex items-start gap-2.5">
+                    <Film className="w-4 h-4 text-accent shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold text-foreground block">
+                        Explainer zonder gekoppeld raadslid
+                      </span>
+                      Deze video wordt niet gekoppeld aan een fractielid, maar kan wel worden gekoppeld aan een wijk of kern (verschijnt daar onder <em>Nieuws &amp; video&apos;s</em>), een standpunt en eindscherm-vervolgvideo&apos;s.
+                    </div>
                   </div>
-                </div>
-
-                {/* Banner & titel veld als Burgerraadslid is geselecteerd */}
-                {(() => {
-                  const selectedBurgerraadsleden = fractieleden.filter(
-                    (f) =>
-                      selectedFleden.includes(f.id) &&
-                      (f.type?.toLowerCase() === "burgerraadslid" ||
-                        f.role?.toLowerCase().includes("burgerraadslid"))
-                  );
-                  if (selectedBurgerraadsleden.length === 0) return null;
-                  return (
-                    <div className="p-3 bg-accent/10 border border-accent/40 rounded text-xs space-y-2">
-                      <div className="font-semibold text-accent flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-accent" />
-                        Gekoppeld aan burgerraadslid ({selectedBurgerraadsleden.map((b) => b.name).join(", ")})
-                      </div>
-                      <p className="text-muted-foreground">
-                        Als de video aan een burgerraadslid is gekoppeld, moet er ook een titel worden meegegeven.
-                      </p>
-                      <div>
-                        <label className="text-[11px] font-semibold block mb-1 text-foreground">
-                          Specifieke titel voor Burgerraadslid (optioneel, overschrijft algemene titel):
-                        </label>
-                        <Input
-                          placeholder="Bijv. Tussenkomst Nathan ten Wolde over bereikbaarheid"
-                          value={newVBurgerTitle}
-                          onChange={(e) => setNewVBurgerTitle(e.target.value)}
-                          className="text-xs h-8 bg-background"
-                        />
+                ) : (
+                  <>
+                    <div>
+                      <label className="text-sm font-medium mb-2 block">
+                        Gekoppelde Fractieleden
+                      </label>
+                      <div className="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto border border-border p-2 rounded">
+                        {fractieleden.map((f) => {
+                          const isBurger =
+                            f.type?.toLowerCase() === "burgerraadslid" ||
+                            f.role?.toLowerCase().includes("burgerraadslid");
+                          return (
+                            <label
+                              key={f.id}
+                              className="flex items-center gap-2 text-xs cursor-pointer hover:bg-muted/50 p-1 rounded"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selectedFleden.includes(f.id)}
+                                onChange={() => handleFledSelect(f.id)}
+                              />
+                              <span className="font-medium">{f.name}</span>
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded ${
+                                  isBurger
+                                    ? "bg-accent/20 text-accent font-semibold"
+                                    : "text-muted-foreground bg-muted"
+                                }`}
+                              >
+                                {f.role || f.type}
+                              </span>
+                            </label>
+                          );
+                        })}
                       </div>
                     </div>
-                  );
-                })()}
+
+                    {/* Banner & titel veld als Burgerraadslid is geselecteerd */}
+                    {(() => {
+                      const selectedBurgerraadsleden = fractieleden.filter(
+                        (f) =>
+                          selectedFleden.includes(f.id) &&
+                          (f.type?.toLowerCase() === "burgerraadslid" ||
+                            f.role?.toLowerCase().includes("burgerraadslid"))
+                      );
+                      if (selectedBurgerraadsleden.length === 0) return null;
+                      return (
+                        <div className="p-3 bg-accent/10 border border-accent/40 rounded text-xs space-y-2">
+                          <div className="font-semibold text-accent flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-accent" />
+                            Gekoppeld aan burgerraadslid ({selectedBurgerraadsleden.map((b) => b.name).join(", ")})
+                          </div>
+                          <p className="text-muted-foreground">
+                            Als de video aan een burgerraadslid is gekoppeld, moet er ook een titel worden meegegeven.
+                          </p>
+                          <div>
+                            <label className="text-[11px] font-semibold block mb-1 text-foreground">
+                              Specifieke titel voor Burgerraadslid (optioneel, overschrijft algemene titel):
+                            </label>
+                            <Input
+                              placeholder="Bijv. Tussenkomst Nathan ten Wolde over bereikbaarheid"
+                              value={newVBurgerTitle}
+                              onChange={(e) => setNewVBurgerTitle(e.target.value)}
+                              className="text-xs h-8 bg-background"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </>
+                )}
 
                 {/* Standpunt & Hoofdstuk Koppeling (Optioneel) */}
                 {(() => {
@@ -4321,6 +4440,9 @@ export default function AdminDashboard() {
                     (v) => String(v.id) !== String(editingVideoId || "")
                   );
                   const formatVideoOptionLabel = (v: VideoItem) => {
+                    if (v.isExplainer) {
+                      return `Explainer — ${(v.title || "Explainer").trim()}`;
+                    }
                     const member =
                       v.fractieledenIds && v.fractieledenIds.length > 0
                         ? availableFractieleden.find(
@@ -4660,6 +4782,9 @@ export default function AdminDashboard() {
                         })}
                       </optgroup>
                       <optgroup label="Overig">
+                        <option value="explainer">
+                          Explainers ({explainerVideosCount})
+                        </option>
                         <option value="none">
                           Zonder gekoppeld raadslid ({videosWithoutRaadslidCount})
                         </option>
@@ -4691,10 +4816,16 @@ export default function AdminDashboard() {
                     )}
                     {videoRaadslidFilter !== "all" && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent/15 text-accent border border-accent/30 font-medium">
-                        <User className="w-3 h-3" />
-                        {videoRaadslidFilter === "none"
-                          ? "Zonder raadslid koppeling"
-                          : availableFractieleden.find((f) => String(f.id) === String(videoRaadslidFilter))?.name || "Geselecteerd raadslid"}
+                        {videoRaadslidFilter === "explainer" ? (
+                          <Film className="w-3 h-3" />
+                        ) : (
+                          <User className="w-3 h-3" />
+                        )}
+                        {videoRaadslidFilter === "explainer"
+                          ? "Explainers"
+                          : videoRaadslidFilter === "none"
+                            ? "Zonder raadslid koppeling"
+                            : availableFractieleden.find((f) => String(f.id) === String(videoRaadslidFilter))?.name || "Geselecteerd raadslid"}
                         <button
                           type="button"
                           onClick={() => {
@@ -4752,17 +4883,22 @@ export default function AdminDashboard() {
                 )}
 
                 {paginatedVideos.map((v) => {
-                  const linkedMember = v.fractieledenIds && v.fractieledenIds.length > 0
+                  const isExplainer = Boolean(v.isExplainer);
+                  const linkedMember = !isExplainer && v.fractieledenIds && v.fractieledenIds.length > 0
                     ? availableFractieleden.find((f) => String(f.id) === String(v.fractieledenIds[0]))
                     : null;
                   const speakerName = linkedMember ? linkedMember.name : party.partyName;
-                  let cleanVTitle = (v.burgerraadslidTitle || v.title || "").trim();
-                  const escapedSpeakerName = speakerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-                  const nameOverRegex = new RegExp(`^${escapedSpeakerName}\\s+over\\s+`, "i");
-                  cleanVTitle = cleanVTitle.replace(nameOverRegex, "");
-                  cleanVTitle = cleanVTitle.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
-                  cleanVTitle = cleanVTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
-                  const displayTitle = `${speakerName} over ‘${cleanVTitle}’`;
+                  let cleanVTitle = (isExplainer ? v.title : (v.burgerraadslidTitle || v.title || "")).trim();
+                  if (!isExplainer) {
+                    const escapedSpeakerName = speakerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                    const nameOverRegex = new RegExp(`^${escapedSpeakerName}\\s+over\\s+`, "i");
+                    cleanVTitle = cleanVTitle.replace(nameOverRegex, "");
+                    cleanVTitle = cleanVTitle.replace(/^(?:videobijdrage|video bijdrage|videobijdragen|video-bijdrage|tussenkomst|bijdrage|inbreng|toelichting)\s*(?:over\s*)?/i, "");
+                    cleanVTitle = cleanVTitle.replace(/^['"‘“](.*)['"’”]$/, "$1").trim() || "het raadsvoorstel";
+                  }
+                  const displayTitle = isExplainer
+                    ? cleanVTitle || "Explainer"
+                    : `${speakerName} over ‘${cleanVTitle}’`;
                   return (
                     <div
                       key={v.id}
@@ -4771,7 +4907,17 @@ export default function AdminDashboard() {
                       <div className="w-full sm:w-44 aspect-video bg-black rounded-lg overflow-hidden shrink-0 border border-border">
                         <VideoPlayer
                           url={v.videoUrl}
-                          poster={getVideoThumbnail(v.videoUrl, v.thumbnailUrl, v.id, v.fractieledenIds?.[0]) || `/api/videos/${v.id}/thumbnail.jpg?personId=${encodeURIComponent(v.fractieledenIds?.[0] || "")}`}
+                          poster={
+                            getVideoThumbnail(
+                              v.videoUrl,
+                              v.thumbnailUrl,
+                              v.id,
+                              isExplainer ? undefined : v.fractieledenIds?.[0]
+                            ) ||
+                            (isExplainer
+                              ? `/api/videos/${v.id}/thumbnail.jpg`
+                              : `/api/videos/${v.id}/thumbnail.jpg?personId=${encodeURIComponent(v.fractieledenIds?.[0] || "")}`)
+                          }
                           subtitleUrl={v.subtitleUrl}
                           hasBurnedSubtitles={Boolean((v as any).hasBurnedSubtitles)}
                           disableTracking
@@ -4779,8 +4925,15 @@ export default function AdminDashboard() {
                         />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="font-semibold text-sm leading-snug">{displayTitle}</div>
-                        {v.title && v.title !== cleanVTitle && (
+                        <div className="font-semibold text-sm leading-snug flex flex-wrap items-center gap-2">
+                          {isExplainer && (
+                            <span className="text-[10px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-accent/20 text-accent border border-accent/30">
+                              Explainer
+                            </span>
+                          )}
+                          <span>{displayTitle}</span>
+                        </div>
+                        {!isExplainer && v.title && v.title !== cleanVTitle && (
                           <div className="text-[11px] text-muted-foreground italic mt-0.5">
                             Oorspronkelijke titel: {v.title}
                           </div>
@@ -4788,13 +4941,15 @@ export default function AdminDashboard() {
                         <div className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-1.5">
                           <span>{v.category} • {v.date}</span>
                           {v.wijkSlug && <span>• Wijk: {v.wijkSlug}</span>}
-                          {v.thumbnailUrl && !v.thumbnailUrl.includes("/thumbnail.jpg") && !v.thumbnailUrl.includes("ytimg") ? (
+                          {v.thumbnailUrl && !v.thumbnailUrl.includes("/thumbnail.jpg") && !v.thumbnailUrl.includes("ytimg") && !v.thumbnailUrl.includes("/uploads/thumbnails/video-") ? (
                             <span className="px-1.5 py-0.2 rounded text-[10px] bg-muted border border-border font-medium">
                               Eigen omslagafbeelding
                             </span>
                           ) : (
                             <span className="px-1.5 py-0.2 rounded text-[10px] bg-accent/15 text-accent border border-accent/25 font-semibold">
-                              ✨ Automatische thumbnail (Lid + Wijk/Hero)
+                              {isExplainer
+                                ? "✨ Automatische thumbnail (Explainer + Wijk/Hero)"
+                                : "✨ Automatische thumbnail (Lid + Wijk/Hero)"}
                             </span>
                           )}
                         </div>
