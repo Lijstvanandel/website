@@ -675,6 +675,8 @@ Willen beide lokale partijen wél gezamenlijke evenementen/ticketscanners delen 
 
 ## 5. Updates uitrollen (Update Workflow)
 
+Maak vóór elke update eerst een back-up (zie stap 12): `sudo /usr/local/bin/backup-osl.sh`. Controleer met `git status` dat er geen lokale wijzigingen in de projectmap staan.
+
 Voor Partij 1:
 ```bash
 cd /var/www/lijst-van-andel

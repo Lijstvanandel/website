@@ -14,6 +14,7 @@ import { ensureBestuurDocumentPdf } from "./organizationDocService.js";
 import {
   getEffectivePartySettings,
   isBlankPartySeedMode,
+  withoutFictionalIban,
   type PublicPartySettings,
 } from "./partySettingsService.js";
 import { buildHoogeveenWijkenRecords } from "./wijkDistributionService.js";
@@ -600,6 +601,12 @@ export function getDb() {
     if (db.membershipSettings.popupDelaySeconds === undefined) { db.membershipSettings.popupDelaySeconds = 90; changed = true; }
     if (db.membershipSettings.popupTitle === undefined) { db.membershipSettings.popupTitle = "Lukt het lid worden niet?"; changed = true; }
     if (db.membershipSettings.popupText === undefined) { db.membershipSettings.popupText = "U kunt ook €25,00 overmaken naar ons rekeningnummer {iban} (t.n.v. {accountName}) en in de omschrijving uw e-mailadres en telefoonnummer zetten. Wij nemen dan contact met u op."; changed = true; }
+  }
+
+  // Het verzonnen standaardrekeningnummer mag niet als betaalgegeven op de site blijven staan
+  if (db.membershipSettings.bankIban && !withoutFictionalIban(db.membershipSettings.bankIban)) {
+    db.membershipSettings.bankIban = "";
+    changed = true;
   }
 
   if (db.treasurerKascommissie?.reportFileName === "kascommissie_verslag_lijstvanandel_boekjaar2025.pdf") {

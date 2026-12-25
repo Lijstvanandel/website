@@ -1738,7 +1738,7 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
                     })
                   }
                   className="text-xs h-9 font-mono"
-                  placeholder="bijv. NL91 RBRB 0823 4192 11"
+                  placeholder="bijv. NL91 ABNA 0417 1643 00"
                 />
               </div>
 

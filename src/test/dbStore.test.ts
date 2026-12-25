@@ -112,6 +112,19 @@ describe("getDb bij het opstarten", () => {
     expect((await startServer()).getDb().membershipSettings.amount).toBe(30);
   });
 
+  it("haalt het verzonnen standaardrekeningnummer weg, maar laat een echt nummer staan", async () => {
+    for (const [stored, expected] of [
+      ["NL91 RBRB 0823 4192 11", ""],
+      ["NL91 ABNA 0417 1643 00", "NL91 ABNA 0417 1643 00"],
+    ]) {
+      const first = await startServer();
+      const db = first.getDb();
+      first.saveDb({ ...db, membershipSettings: { ...db.membershipSettings, bankIban: stored } });
+      first.stop();
+      expect((await startServer()).getDb().membershipSettings.bankIban).toBe(expected);
+    }
+  });
+
   it("zet het startprofiel van een partnerpartij na verwijderen niet terug", async () => {
     vi.stubEnv("PARTY_SEED_MODE", "blank");
     const first = await startServer();
