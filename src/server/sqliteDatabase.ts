@@ -712,6 +712,8 @@ export function getDbFromSqlite(forceReload = false): any {
     if (kvRows.length > 0 && kvRows[0].values) {
       for (const [k, v] of kvRows[0].values) {
         if (k === "__migrated") continue;
+        // Een oude lege kopie in kv_store mag de opgeslagen lidmaatschapsinstellingen niet overschrijven
+        if (k === "membershipSettings" && result.membershipSettings) continue;
         try {
           result[k] = JSON.parse(v);
         } catch (_e) {

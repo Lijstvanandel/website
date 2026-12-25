@@ -127,7 +127,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
     },
     secretary: {
       roleTitle: "Secretaris",
-      name: isDefaultOsl ? "Anja ter Horst" : "",
+      name: "",
       description: "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief.",
       bio: `Bestuurslid van ${party.partyName}. Betrokken bij organisatie, leden en lokale verankering van de partij.`,
       email: `secretariaat@${partyEmailDomain}`,
@@ -194,7 +194,7 @@ export const BestuurManager: React.FC<BestuurManagerProps> = ({ token: propToken
             },
             secretary: {
               roleTitle: data.secretary?.roleTitle || "Secretaris",
-              name: data.secretary?.name ?? (isDefaultOsl ? "Anja ter Horst" : ""),
+              name: data.secretary?.name ?? "",
               description: data.secretary?.description || "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief.",
               bio: data.secretary?.bio || data.secretary?.description || `Bestuurslid van ${party.partyName}. Betrokken bij organisatie, leden en lokale verankering van de partij.`,
               email: data.secretary?.email || `secretariaat@${partyEmailDomain}`,

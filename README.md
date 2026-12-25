@@ -284,13 +284,13 @@ import { loadVaultTable, saveVaultItem, persistVaultSqlite } from "./src/server/
   );
   const hash = await bcrypt.hash(password, 12);
   const record = existing
-    ? { ...existing, username, email: email || existing.email, passwordHash: hash, role: "admin", portalApproved: true, isActive: true }
+    ? { ...existing, username, email: email || existing.email, password: hash, role: "admin", portalApproved: true, isActive: true }
     : {
         id: crypto.randomUUID(),
         username,
         email,
         fullName: username,
-        passwordHash: hash,
+        password: hash,
         role: "admin",
         portalApproved: true,
         isActive: true,

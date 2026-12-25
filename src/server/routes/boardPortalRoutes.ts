@@ -32,7 +32,7 @@ export function createBoardPortalRouter(ctx: ServerRouteContext): express.Router
     const afdrachten = db.treasurerAfdrachten || [];
     const budget = db.treasurerBudget || [];
     const kascommissie = db.treasurerKascommissie || {};
-    const settings = db.treasurerSettings || { fourEyesThreshold: 250, wbtrCompliant: true, anbiStatusActive: true };
+    const settings = db.treasurerSettings || { fourEyesThreshold: 250, wbtrCompliant: false, anbiStatusActive: false };
     const membershipSettings = db.membershipSettings || { amount: 12.00, enabled: true };
     const donations = Array.isArray(db.donations) ? db.donations : [];
     const members = (db.users || []).map((u: any) => getSafeUserWithMembership(u));
@@ -685,7 +685,7 @@ export function createBoardPortalRouter(ctx: ServerRouteContext): express.Router
       },
       secretary: {
         roleTitle: "Secretaris",
-        name: "Anja ter Horst",
+        name: "Nog in te vullen",
         description: "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief.",
         email: "secretariaat@onafhankelijksteenwijkerland.nl",
         phone: "",

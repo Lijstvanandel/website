@@ -372,7 +372,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
     },
     secretary: {
       roleTitle: "Secretaris",
-      name: isDefaultOsl ? "Anja ter Horst" : "",
+      name: "",
       description: "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief.",
       email: `secretariaat@${partyEmailDomain}`,
       panelNote: "Eigen beveiligd Secretarispaneel"
@@ -1034,7 +1034,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
         },
         secretary: {
           roleTitle: dailyBoard.secretary?.roleTitle || "Secretaris",
-          name: dailyBoard.secretary?.name ?? (isDefaultOsl ? "Anja ter Horst" : ""),
+          name: dailyBoard.secretary?.name ?? "",
           description: dailyBoard.secretary?.description || "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief.",
           email: dailyBoard.secretary?.email || `secretariaat@${partyEmailDomain}`,
           phone: dailyBoard.secretary?.phone || "",
@@ -1417,7 +1417,7 @@ export function ChairmanManager({ token, currentUser, headers }: Props) {
                     </span>
                     <FolderKanban className="w-4 h-4 text-indigo-600" />
                   </div>
-                  <div className="font-semibold text-base">{dailyBoard?.secretary?.name || "Anja ter Horst"}</div>
+                  <div className="font-semibold text-base">{dailyBoard?.secretary?.name || "Nog in te vullen"}</div>
                   {dailyBoard?.secretary?.email && (
                     <div className="text-[11px] text-muted-foreground font-mono mt-0.5">{dailyBoard.secretary.email}</div>
                   )}

@@ -30,6 +30,7 @@ import { saveVaultItem, deleteVaultItem } from "../sqliteDatabase.js";
 import { validateUploadedFileOnDisk, resolveSafePublicUploadPath } from "../uploadValidation.js";
 import type { ServerRouteContext } from "../serverContext.js";
 import { getEffectivePartySettings } from "../partySettingsService.js";
+import { isPubliclyKnownPassword } from "../publicPasswords.js";
 
 const ALLOWED_USER_ROLES = new Set([
   "member",
@@ -356,6 +357,15 @@ export function createAuthUsersRouter(ctx: ServerRouteContext): express.Router {
       return res.status(403).json({
         error: "Dit account is gedeactiveerd. Neem contact op met het bestuur.",
         code: "ACCOUNT_DISABLED"
+      });
+    }
+
+    // Standaardwachtwoorden uit de openbare broncode geven nooit toegang, ook niet bij bestaande accounts
+    if (isPubliclyKnownPassword(password)) {
+      console.warn(`[SECURITY] Inlog geweigerd voor ${user.username}: account gebruikt nog een openbaar standaardwachtwoord.`);
+      return res.status(403).json({
+        error: "Dit account gebruikt nog een standaardwachtwoord dat openbaar bekend is. Kies een nieuw wachtwoord via 'Wachtwoord vergeten' of vraag de beheerder om er een in te stellen.",
+        code: "DEFAULT_PASSWORD_BLOCKED"
       });
     }
 
