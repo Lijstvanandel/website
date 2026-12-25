@@ -231,6 +231,14 @@ export function sanitizeSafeUrl(val: unknown, allowRelative = false): string {
   return "";
 }
 
+/** Verzonnen rekeningnummer dat eerder als standaard in de code stond. Mag nergens als betaalgegeven verschijnen. */
+const FICTIONAL_IBAN = "NL91RBRB0823419211";
+
+export function withoutFictionalIban(iban: unknown): string {
+  const value = typeof iban === "string" ? iban.trim() : "";
+  return value.replace(/\s+/g, "").toUpperCase() === FICTIONAL_IBAN ? "" : value;
+}
+
 export function normalizeAndValidateIban(raw: unknown): { valid: boolean; formatted: string } {
   if (typeof raw !== "string") return { valid: false, formatted: "" };
   const compact = raw.replace(/\s+/g, "").toUpperCase();
@@ -238,7 +246,7 @@ export function normalizeAndValidateIban(raw: unknown): { valid: boolean; format
   if (!/^[A-Z]{2}[0-9]{2}[A-Z0-9]{10,30}$/.test(compact)) {
     return { valid: false, formatted: compact };
   }
-  // Format in groups of 4 for clean display (e.g. NL91 RBRB 0823 4192 11)
+  // Format in groups of 4 for clean display (e.g. NL91 ABNA 0417 1643 00)
   const formatted = compact.replace(/(.{4})/g, "$1 ").trim();
   return { valid: true, formatted };
 }
@@ -428,7 +436,7 @@ export function getDefaultPartySettings(): PublicPartySettings {
     primaryColor: DEFAULT_HEX_PRIMARY,
     accentColor: DEFAULT_HEX_ACCENT,
     surfaceTone: "dark",
-    donationIban: isOslEnv ? "NL91 RBRB 0823 4192 11" : "",
+    donationIban: "",
     donationAccountHolder: partyName,
     donationDescription: `Donatie ${partyName}`,
     stripePublishableKey: (process.env.STRIPE_PUBLISHABLE_KEY || "").trim(),
@@ -581,13 +589,7 @@ export function getEffectivePartySettings(): PublicPartySettings {
           ? defaults.instagramUrl
           : ""
     ).trim(),
-    donationIban: (
-      stored.donationIban !== undefined
-        ? stored.donationIban
-        : isOsl
-          ? defaults.donationIban
-          : ""
-    ).trim(),
+    donationIban: withoutFictionalIban(stored.donationIban),
     donationAccountHolder: (
       stored.donationAccountHolder !== undefined
         ? stored.donationAccountHolder

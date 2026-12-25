@@ -284,13 +284,13 @@ import { loadVaultTable, saveVaultItem, persistVaultSqlite } from "./src/server/
   );
   const hash = await bcrypt.hash(password, 12);
   const record = existing
-    ? { ...existing, username, email: email || existing.email, passwordHash: hash, role: "admin", portalApproved: true, isActive: true }
+    ? { ...existing, username, email: email || existing.email, password: hash, role: "admin", portalApproved: true, isActive: true }
     : {
         id: crypto.randomUUID(),
         username,
         email,
         fullName: username,
-        passwordHash: hash,
+        password: hash,
         role: "admin",
         portalApproved: true,
         isActive: true,
@@ -674,6 +674,8 @@ Willen beide lokale partijen wél gezamenlijke evenementen/ticketscanners delen 
 ---
 
 ## 5. Updates uitrollen (Update Workflow)
+
+Maak vóór elke update eerst een back-up (zie stap 12): `sudo /usr/local/bin/backup-osl.sh`. Controleer met `git status` dat er geen lokale wijzigingen in de projectmap staan.
 
 Voor Partij 1:
 ```bash

@@ -501,7 +501,7 @@ export function createPartySettingsRouter(ctx: ServerRouteContext): express.Rout
     if (body.donationIban !== undefined) {
       const ibanRes = normalizeAndValidateIban(body.donationIban);
       if (!ibanRes.valid) {
-        return res.status(400).json({ error: "Ongeldig IBAN-formaat (bijv. NL91 RBRB 0823 4192 11)." });
+        return res.status(400).json({ error: "Ongeldig IBAN-formaat (bijv. NL91 ABNA 0417 1643 00)." });
       }
       publicPatch.donationIban = ibanRes.formatted;
       changedFields.push("donationIban");

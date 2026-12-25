@@ -233,7 +233,7 @@ export function SecretaryManager({
   const [actionForm, setActionForm] = useState({
     title: "",
     meetingTitle: "Regulier Secretariaat",
-    assignedTo: currentUser?.fullName || (isDefaultOsl ? "Anja ter Horst (Secretaris)" : "Secretaris"),
+    assignedTo: currentUser?.fullName || "Secretaris",
     dueDate: new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0],
     priority: "normaal" as "hoog" | "normaal" | "laag",
     notes: "",
@@ -427,7 +427,7 @@ export function SecretaryManager({
         setActionForm({
           title: "",
           meetingTitle: "Regulier Secretariaat",
-          assignedTo: currentUser?.fullName || (isDefaultOsl ? "Anja ter Horst (Secretaris)" : "Secretaris"),
+          assignedTo: currentUser?.fullName || "Secretaris",
           dueDate: new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0],
           priority: "normaal",
           notes: "",
@@ -492,7 +492,7 @@ export function SecretaryManager({
       },
       secretary: {
         title: "Secretaris",
-        name: isDefaultOsl ? "Anja ter Horst" : "Secretaris",
+        name: "Secretaris",
         description: "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief.",
         badge: "Eigen beveiligd Secretarispaneel"
       },
@@ -570,12 +570,12 @@ export function SecretaryManager({
   const handleOpenEditCompliance = () => {
     setComplianceForm({
       kvk: {
-        kvkNumber: compliance.kvk?.kvkNumber || party.kvkNumber || (isDefaultOsl ? "08194821" : ""),
+        kvkNumber: compliance.kvk?.kvkNumber || party.kvkNumber || "",
         associationName: compliance.kvk?.associationName || party.partyName,
         statutorySeat: compliance.kvk?.statutorySeat || party.municipalityName,
-        lastMutationDate: compliance.kvk?.lastMutationDate || "2026-04-10",
+        lastMutationDate: compliance.kvk?.lastMutationDate || "",
         status: compliance.kvk?.status || "Actueel",
-        boardMembersRegistered: [...(compliance.kvk?.boardMembersRegistered || (isDefaultOsl ? ["Sammy van Andel (Voorzitter)", "Anja ter Horst (Secretaris)", "Stef Mars (Penningmeester)"] : []))]
+        boardMembersRegistered: [...(compliance.kvk?.boardMembersRegistered || (isDefaultOsl ? ["Sammy van Andel (Voorzitter)", "Stef Mars (Penningmeester)"] : []))]
       },
       wbtr: {
         compliant: compliance.wbtr?.compliant !== false,
@@ -587,8 +587,8 @@ export function SecretaryManager({
       },
       ubo: {
         registered: compliance.ubo?.registered !== false,
-        registrationDate: compliance.ubo?.registrationDate || "2022-03-24",
-        lastVerificationDate: compliance.ubo?.lastVerificationDate || "2026-03-10",
+        registrationDate: compliance.ubo?.registrationDate || "",
+        lastVerificationDate: compliance.ubo?.lastVerificationDate || "",
         status: compliance.ubo?.status || "Gevalideerd"
       },
       avg: {
@@ -649,7 +649,7 @@ export function SecretaryManager({
       },
       candidateCommittee: {
         status: elections.candidateCommittee?.status || "Gesprekken gaande",
-        lead: elections.candidateCommittee?.lead || (isDefaultOsl ? "Anja ter Horst (Secretaris)" : "Secretaris"),
+        lead: elections.candidateCommittee?.lead || "Secretaris",
         interviewPeriod: elections.candidateCommittee?.interviewPeriod || "September - December 2025",
         kiesraadDeadlinesChecked: elections.candidateCommittee?.kiesraadDeadlinesChecked !== false,
         notes: elections.candidateCommittee?.notes || "Scoutingprofielen opgesteld conform statuten; formele Kiesraad formulieren gereed."
@@ -1009,7 +1009,7 @@ export function SecretaryManager({
                     </span>
                   </div>
                   <h4 className="font-bold text-base text-foreground mt-1">
-                    {dailyBoard?.secretary?.name || (isDefaultOsl ? "Anja ter Horst" : "Nog in te vullen")}
+                    {dailyBoard?.secretary?.name || "Nog in te vullen"}
                   </h4>
                   <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
                     {dailyBoard?.secretary?.description || "Verantwoordelijk voor correspondentie, notulering ALV, ledenadministratie, KvK/WBTR-formaliteiten en het partijarchief."}
@@ -1608,7 +1608,7 @@ export function SecretaryManager({
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
-                    {compliance.kvk?.status || "Actueel"}
+                    {compliance.kvk?.status || "Nog niet ingevuld"}
                   </span>
                   <button
                     onClick={handleOpenEditCompliance}
@@ -1622,7 +1622,7 @@ export function SecretaryManager({
               <div className="space-y-2 text-xs text-muted-foreground">
                 <div className="flex justify-between py-1 border-b border-border/60">
                   <span>KvK Nummer:</span>
-                  <strong className="text-foreground">{compliance.kvk?.kvkNumber || party.kvkNumber || (isDefaultOsl ? "08194821" : "Nog niet ingevuld")}</strong>
+                  <strong className="text-foreground">{compliance.kvk?.kvkNumber || party.kvkNumber || "Nog niet ingevuld"}</strong>
                 </div>
                 <div className="flex justify-between py-1 border-b border-border/60">
                   <span>Statutaire zetel:</span>
@@ -1630,7 +1630,7 @@ export function SecretaryManager({
                 </div>
                 <div className="flex justify-between py-1 border-b border-border/60">
                   <span>Laatste mutatie bestuur:</span>
-                  <strong className="text-foreground">{compliance.kvk?.lastMutationDate || "2026-04-10"}</strong>
+                  <strong className="text-foreground">{compliance.kvk?.lastMutationDate || "Nog niet ingevuld"}</strong>
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-muted/40 text-xs text-muted-foreground space-y-1">
@@ -1705,7 +1705,7 @@ export function SecretaryManager({
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
-                    {compliance.ubo?.status || "Gevalideerd"}
+                    {compliance.ubo?.status || "Nog niet ingevuld"}
                   </span>
                   <button
                     onClick={handleOpenEditCompliance}
@@ -1723,11 +1723,11 @@ export function SecretaryManager({
               <div className="space-y-1.5 text-xs text-muted-foreground">
                 <div className="flex justify-between py-1 border-b border-border/60">
                   <span>Eerste registratiedatum:</span>
-                  <strong className="text-foreground">{compliance.ubo?.registrationDate || "2022-03-24"}</strong>
+                  <strong className="text-foreground">{compliance.ubo?.registrationDate || "Nog niet ingevuld"}</strong>
                 </div>
                 <div className="flex justify-between py-1 border-b border-border/60">
                   <span>Laatste verificatie:</span>
-                  <strong className="text-foreground">{compliance.ubo?.lastVerificationDate || "2026-03-10"}</strong>
+                  <strong className="text-foreground">{compliance.ubo?.lastVerificationDate || "Nog niet ingevuld"}</strong>
                 </div>
               </div>
             </div>

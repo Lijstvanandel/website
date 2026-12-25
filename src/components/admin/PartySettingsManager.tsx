@@ -1481,7 +1481,7 @@ export const PartySettingsManager: React.FC<PartySettingsManagerProps> = ({ toke
                   <Input
                     value={donationIban}
                     onChange={(e) => setDonationIban(e.target.value)}
-                    placeholder="NL91 RBRB 0823 4192 11"
+                    placeholder="NL91 ABNA 0417 1643 00"
                     className="font-mono"
                   />
                 </div>

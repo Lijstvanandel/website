@@ -868,17 +868,17 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
                   <div className="text-muted-foreground font-medium">Kascommissie Decharge</div>
                   <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-0.5 flex items-center gap-1.5">
                     <CheckCircle className="w-4 h-4" />
-                    <span>{data?.kascommissie?.dechargeStatus || "Goedgekeurd door Kascommissie"}</span>
+                    <span>{data?.kascommissie?.dechargeStatus || "Nog niet ingevuld"}</span>
                   </div>
                   <div className="text-[10px] text-muted-foreground mt-1">
-                    Laatste controle: {data?.kascommissie?.lastAuditDate || "24 maart 2026"}
+                    Laatste controle: {data?.kascommissie?.lastAuditDate || "nog niet ingevuld"}
                   </div>
                 </div>
 
                 <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
                   <div className="text-muted-foreground font-medium">WBTR & ANBI Status</div>
                   <div className="text-sm font-bold text-foreground mt-0.5">
-                    Actief • RSIN: {data?.settings?.anbiRsin || "854912034"}
+                    {data?.settings?.anbiStatusActive ? "Actief" : "Nog niet ingevuld"} • RSIN: {data?.settings?.anbiRsin || "nog niet ingevuld"}
                   </div>
                   <p className="text-[10px] text-muted-foreground mt-1">
                     Giften zijn onder voorwaarden fiscaal aftrekbaar voor donateurs
@@ -1643,7 +1643,7 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
               </div>
 
               <div className="text-[11px] text-muted-foreground border-t border-border pt-3">
-                Volgende formele audit: {data?.kascommissie?.nextAuditDate || "20 maart 2027"} (ALV)
+                Volgende formele audit: {data?.kascommissie?.nextAuditDate || "nog niet ingevuld"} (ALV)
               </div>
             </div>
           </div>
@@ -1738,7 +1738,7 @@ export function TreasurerManager(props?: TreasurerManagerProps) {
                     })
                   }
                   className="text-xs h-9 font-mono"
-                  placeholder="bijv. NL91 RBRB 0823 4192 11"
+                  placeholder="bijv. NL91 ABNA 0417 1643 00"
                 />
               </div>
 

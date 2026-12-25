@@ -233,6 +233,9 @@ export function RegisterFormPanel({
       });
   }, []);
 
+  // Zonder rekeningnummer valt er niets over te maken: verberg dan de hulp met bankgegevens
+  const hasBankIban = Boolean(membershipConfig?.bankIban);
+
   // Pop-up na 1,5 minuut (90 seconden) als de bezoeker op de Word Lid pagina is
   useEffect(() => {
     if (isPaymentSuccess || verificationSuccess || registeredPaymentInfo) {
@@ -240,7 +243,7 @@ export function RegisterFormPanel({
     }
 
     const isEnabled = membershipConfig?.popupEnabled !== false;
-    if (!isEnabled) return;
+    if (!isEnabled || !hasBankIban) return;
 
     const delaySeconds =
       membershipConfig?.popupDelaySeconds !== undefined ? membershipConfig.popupDelaySeconds : 90;
@@ -254,7 +257,7 @@ export function RegisterFormPanel({
     }, delaySeconds * 1000);
 
     return () => clearTimeout(timer);
-  }, [isPaymentSuccess, verificationSuccess, registeredPaymentInfo, membershipConfig]);
+  }, [isPaymentSuccess, verificationSuccess, registeredPaymentInfo, membershipConfig, hasBankIban]);
 
   // Handle return from Stripe Checkout
   useEffect(() => {
@@ -986,29 +989,31 @@ export function RegisterFormPanel({
             </Button>
 
             {/* Handmatige Overboeking Hulp Banner */}
-            <div className="mt-6 p-4 rounded-xl bg-muted/40 border border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                  <Banknote className="w-4 h-4" />
+            {hasBankIban && (
+              <div className="mt-6 p-4 rounded-xl bg-muted/40 border border-border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                    <Banknote className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="font-semibold text-foreground block">Lukt het lid worden niet via het formulier?</span>
+                    <span className="text-muted-foreground block">
+                      U kunt de contributie ook direct per bank overmaken naar ons rekeningnummer.
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <span className="font-semibold text-foreground block">Lukt het lid worden niet via het formulier?</span>
-                  <span className="text-muted-foreground block">
-                    U kunt de contributie ook direct per bank overmaken naar ons rekeningnummer.
-                  </span>
-                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowHelpModal(true)}
+                  className="shrink-0 text-xs h-8 gap-1.5 border-primary/30 text-primary hover:bg-primary/10 font-semibold"
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                  Bekijk bankgegevens
+                </Button>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setShowHelpModal(true)}
-                className="shrink-0 text-xs h-8 gap-1.5 border-primary/30 text-primary hover:bg-primary/10 font-semibold"
-              >
-                <HelpCircle className="w-3.5 h-3.5" />
-                Bekijk bankgegevens
-              </Button>
-            </div>
+            )}
 
             {!embedded && (
               <div className="mt-5 pt-5 border-t border-border/70 text-center text-sm text-muted-foreground">
@@ -1036,16 +1041,18 @@ export function RegisterFormPanel({
       </div>
 
       {/* Floating Hulpknop voor snelle toegang */}
-      <div className="fixed bottom-6 right-6 z-40">
-        <Button
-          type="button"
-          onClick={() => setShowHelpModal(true)}
-          className="shadow-xl bg-card text-foreground hover:bg-muted border border-border rounded-full px-4 py-2.5 h-auto text-xs font-semibold flex items-center gap-2 transition-all hover:scale-105 active:scale-95"
-        >
-          <HelpCircle className="w-4 h-4 text-accent" />
-          <span>Hulp bij lid worden?</span>
-        </Button>
-      </div>
+      {hasBankIban && (
+        <div className="fixed bottom-6 right-6 z-40">
+          <Button
+            type="button"
+            onClick={() => setShowHelpModal(true)}
+            className="shadow-xl bg-card text-foreground hover:bg-muted border border-border rounded-full px-4 py-2.5 h-auto text-xs font-semibold flex items-center gap-2 transition-all hover:scale-105 active:scale-95"
+          >
+            <HelpCircle className="w-4 h-4 text-accent" />
+            <span>Hulp bij lid worden?</span>
+          </Button>
+        </div>
+      )}
 
       {/* Pop-up Modal (opent automatisch na 1,5 minuut of handmatig via knop) */}
       <MembershipHelpModal

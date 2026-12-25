@@ -193,9 +193,9 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     expect(isValidHexColor("red")).toBe(false);
     expect(isValidHexColor("#12345G")).toBe(false);
 
-    expect(normalizeAndValidateIban("nl91rbrb0823419211")).toEqual({
+    expect(normalizeAndValidateIban("nl91abna0417164300")).toEqual({
       valid: true,
-      formatted: "NL91 RBRB 0823 4192 11",
+      formatted: "NL91 ABNA 0417 1643 00",
     });
     expect(normalizeAndValidateIban("INVALID").valid).toBe(false);
 
@@ -208,21 +208,21 @@ describe("Party Settings, Vault Secrets, Step-Up Auth & Hoogeveen Wijk Distribut
     // 1. Non-admin rejected with 403
     const nonAdminRes = await requestJson(baseUrl, "PUT", "/api/admin/party-settings/sensitive", {
       headers: { Authorization: `Bearer ${memberToken}` },
-      body: { currentPassword: adminPassword, donationIban: "NL91 RBRB 0823 4192 11" },
+      body: { currentPassword: adminPassword, donationIban: "NL91 ABNA 0417 1643 00" },
     });
     expect(nonAdminRes.status).toBe(403);
 
     // 2. Wrong password rejected
     const wrongPwRes = await requestJson(baseUrl, "PUT", "/api/admin/party-settings/sensitive", {
       headers: { Authorization: `Bearer ${adminToken}` },
-      body: { currentPassword: "WrongPassword123!", donationIban: "NL91 RBRB 0823 4192 11" },
+      body: { currentPassword: "WrongPassword123!", donationIban: "NL91 ABNA 0417 1643 00" },
     });
     expect(wrongPwRes.status).toBe(403);
 
     // 3. Valid password but missing 2FA code rejected with requiresTwoFactor
     const noTotpRes = await requestJson(baseUrl, "PUT", "/api/admin/party-settings/sensitive", {
       headers: { Authorization: `Bearer ${adminToken}` },
-      body: { currentPassword: adminPassword, donationIban: "NL91 RBRB 0823 4192 11" },
+      body: { currentPassword: adminPassword, donationIban: "NL91 ABNA 0417 1643 00" },
     });
     expect(noTotpRes.status).toBe(400);
     expect(noTotpRes.json?.requiresTwoFactor).toBe(true);

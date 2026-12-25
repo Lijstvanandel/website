@@ -111,7 +111,7 @@ export const DEFAULT_PARTY_SETTINGS: PublicPartySettings = {
   primaryColor: DEFAULT_HEX_PRIMARY,
   accentColor: DEFAULT_HEX_ACCENT,
   surfaceTone: "dark",
-  donationIban: "NL91 RBRB 0823 4192 11",
+  donationIban: "",
   donationAccountHolder: "Onafhankelijk Steenwijkerland",
   donationDescription: "Vrijwillige donatie Onafhankelijk Steenwijkerland",
   stripePublishableKey: "",

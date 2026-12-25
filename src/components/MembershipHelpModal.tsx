@@ -16,7 +16,7 @@ interface MembershipHelpModalProps {
 export function MembershipHelpModal({
   isOpen,
   onClose,
-  bankIban = "NL91 RBRB 0823 4192 11",
+  bankIban = "",
   bankAccountName = "Onafhankelijk Steenwijkerland",
   amount = 25.0,
   customTitle,
@@ -26,7 +26,7 @@ export function MembershipHelpModal({
   const [copiedAmount, setCopiedAmount] = useState(false);
   const [copiedRef, setCopiedRef] = useState(false);
 
-  if (!isOpen) return null;
+  if (!isOpen || !bankIban) return null;
 
   const formattedAmount = `€${amount.toFixed(2).replace(".", ",")}`;
   const title = customTitle || "Lukt het lid worden niet?";

@@ -98,59 +98,6 @@ export interface BestuurData {
   organisatieDocs?: OrganisatieDoc[];
 }
 
-const defaultDocs: OrganisatieDoc[] = [
-  { 
-    id: "doc-statuten", 
-    titel: "Statuten", 
-    beschrijving: "Officiële verenigingsstatuten conform de Wet bestuur en toezicht rechtspersonen (WBTR).",
-    category: "Statutair",
-    fileName: "statuten_osl.pdf",
-    fileUrl: "/api/document/view?file=statuten_osl.pdf",
-    fileSize: "1.2 MB",
-    datum: "2026-01-15"
-  },
-  { 
-    id: "doc-huishoudelijk", 
-    titel: "Huishoudelijk Reglement", 
-    beschrijving: "Interne werkwijzen, rechten van leden, contributiebepalingen en vergaderordes.",
-    category: "Reglement",
-    fileName: "huishoudelijk_reglement.pdf",
-    fileUrl: "/api/document/view?file=huishoudelijk_reglement.pdf",
-    fileSize: "850 KB",
-    datum: "2026-02-01"
-  },
-  { 
-    id: "doc-integriteit", 
-    titel: "Integriteitscode", 
-    beschrijving: "Gedragscode en integriteitsprotocol voor bestuursleden, fractieleden en kandidaten.",
-    category: "Integriteit",
-    fileName: "integriteitscode_osl.pdf",
-    fileUrl: "/api/document/view?file=integriteitscode_osl.pdf",
-    fileSize: "420 KB",
-    datum: "2026-02-20"
-  },
-  { 
-    id: "doc-bestuursreglement", 
-    titel: "Bestuursreglement", 
-    beschrijving: "Bevoegdhedenverdeling, besluitvorming, volmachten en protocol tegenstrijdig belang.",
-    category: "Bestuurlijk",
-    fileName: "bestuursreglement.pdf",
-    fileUrl: "/api/document/view?file=bestuursreglement.pdf",
-    fileSize: "620 KB",
-    datum: "2026-03-05"
-  },
-  { 
-    id: "doc-kandidaatstelling", 
-    titel: "Kandidaatstellingsreglement", 
-    beschrijving: "Procedure, selectiecriteria en profielschetsen voor de kieslijst gemeenteraadsverkiezingen.",
-    category: "Verkiezingen",
-    fileName: "kandidaatstellingsreglement.pdf",
-    fileUrl: "/api/document/view?file=kandidaatstellingsreglement.pdf",
-    fileSize: "510 KB",
-    datum: "2026-04-10"
-  },
-];
-
 const Bestuur = () => {
   const { user } = useAuth();
   const { settings: party, isDefaultOsl } = usePartySettings();
@@ -197,9 +144,7 @@ const Bestuur = () => {
 
             const docParam = searchParams.get("doc");
             if (docParam) {
-              const allDocs = (data.organisatieDocs && data.organisatieDocs.length > 0)
-                ? data.organisatieDocs
-                : defaultDocs;
+              const allDocs = data.organisatieDocs || [];
               const matched = allDocs.find((d: OrganisatieDoc) => {
                 const docTitel = String(d?.titel || "").toLowerCase();
                 const dp = String(docParam || "").toLowerCase();
@@ -260,24 +205,13 @@ const Bestuur = () => {
     const s = boardData.secretary;
     members.push({
       id: "secretaris",
-      naam: s.name || (isDefaultOsl ? "Anja ter Horst" : "Secretaris"),
-      voornaam: s.name?.split(" ")[0] || (isDefaultOsl ? "Anja" : ""),
+      naam: s.name || "Secretaris",
+      voornaam: s.name?.split(" ")[0] || "",
       rol: s.roleTitle || "Secretaris",
       img: s.img || placeholder,
       bio: s.bio || s.description || `Bestuurslid van ${partyLabel}. Betrokken bij organisatie, leden en lokale verankering van de partij.`,
       email: s.email || (isDefaultOsl ? "secretariaat@onafhankelijksteenwijkerland.nl" : fallbackEmail),
       socials: s.socials || { instagram: "", facebook: "", linkedin: "" }
-    });
-  } else if (isDefaultOsl) {
-    members.push({
-      id: "secretaris",
-      naam: "Anja ter Horst",
-      voornaam: "Anja",
-      rol: "Secretaris",
-      img: placeholder,
-      bio: "Bestuurslid van Onafhankelijk Steenwijkerland (OSL). Betrokken bij organisatie, leden en lokale verankering van de partij.",
-      email: "secretariaat@onafhankelijksteenwijkerland.nl",
-      socials: { instagram: "#", facebook: "#", linkedin: "#" }
     });
   }
 
@@ -323,9 +257,7 @@ const Bestuur = () => {
     });
   }
 
-  const docs = (boardData?.organisatieDocs && boardData.organisatieDocs.length > 0)
-    ? boardData.organisatieDocs
-    : (isDefaultOsl ? defaultDocs : []);
+  const docs = boardData?.organisatieDocs || [];
 
   const pageTitle = boardData?.boardTitle || "Bestuur";
   const pageIntro = boardData?.pageIntro || boardData?.boardSubtitle || `Het bestuur bewaakt de koers van ${partyLabel}, zorgt voor een gezonde organisatie en vormt de schakel tussen leden, fractie en samenleving.`;
@@ -469,6 +401,9 @@ const Bestuur = () => {
           </div>
 
           <div className="space-y-2.5">
+            {boardData && docs.length === 0 && (
+              <p className="text-xs text-muted-foreground">Er zijn nog geen documenten gepubliceerd.</p>
+            )}
             {docs.map((doc) => {
               const targetUrl = getSafeDocumentUrl(doc.fileUrl, doc.fileName, doc.href);
               const hasDownload = Boolean(
@@ -550,15 +485,17 @@ const Bestuur = () => {
             })}
           </div>
 
-          <div className="p-3.5 rounded-lg bg-muted/30 border border-border/60 text-xs text-muted-foreground space-y-2">
-            <div className="flex items-center gap-1.5 font-semibold text-foreground">
-              <ShieldCheck className="w-3.5 h-3.5 text-accent" />
-              <span>Transparante Verenigingsstructuur</span>
+          {docs.length > 0 && (
+            <div className="p-3.5 rounded-lg bg-muted/30 border border-border/60 text-xs text-muted-foreground space-y-2">
+              <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                <ShieldCheck className="w-3.5 h-3.5 text-accent" />
+                <span>Transparante Verenigingsstructuur</span>
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                Alle reglementen zijn getoetst aan de Wet bestuur en toezicht rechtspersonen (WBTR) en vastgesteld door de Algemene Ledenvergadering.
+              </p>
             </div>
-            <p className="text-[11px] leading-relaxed">
-              Alle reglementen zijn getoetst aan de Wet bestuur en toezicht rechtspersonen (WBTR) en vastgesteld door de Algemene Ledenvergadering.
-            </p>
-          </div>
+          )}
         </aside>
       </div>
 
